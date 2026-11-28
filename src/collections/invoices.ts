@@ -12,6 +12,7 @@ import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
 import { generateInvoiceNumber } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
+import { runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
 
@@ -339,11 +340,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           if (operation === 'create') {
             logger.info(`Invoice created: ${doc.number}`)
 
-            // If invoice has a linked payment, update the payment to link back to this invoice
+            // If invoice has a linked payment, update the payment to link back to this invoice.
+            // Creating the invoice locks the payment row until this request's transaction ends
+            // (the invoice points at it), so the payment is updated inside that transaction.
             if (doc.payment) {
-              try {
-                const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
-
+              const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
+              await runHookSideEffect(req, async () => {
                 logger.info(`Linking payment ${paymentId} back to invoice ${doc.id}`)
 
                 await req.payload.update({
@@ -356,29 +358,29 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                     invoice: doc.id,
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   } as any,
+                  req,
                 })
 
                 logger.info(`Payment ${paymentId} linked to invoice ${doc.id}`)
-              } catch (error) {
-                logger.error(`Failed to link payment to invoice: ${String(error)}`)
-                // Don't throw - invoice is already created
-              }
+              }, (error) => logger.error(`Failed to link payment to invoice: ${String(error)}`))
             }
           }
 
           // If invoice status changes to paid, ensure linked payment is also marked as paid
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
           if (statusChanged && doc.status === 'paid' && doc.payment) {
-            try {
-              const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
-
-              // Fetch the payment to check its status
+            const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
+            await runHookSideEffect(req, async () => {
+              // Fetch the payment to check its status. Read inside this request's transaction:
+              // when the payment's own hook marked this invoice paid, the payment's new status
+              // is not committed yet and only visible there.
               const payment = await req.payload.findByID({
                 // The payments slug is configurable: without generated types CollectionSlug is plain string
                 // and the cast looks redundant to ESLint, but tsc needs it when the host app has generated types
                 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
                 collection: paymentsSlug as CollectionSlug,
                 id: paymentId,
+                req,
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               }) as any
 
@@ -403,14 +405,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                     status: 'succeeded',
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   } as any,
+                  req,
                 })
 
                 logger.info(`Payment ${paymentId} marked as succeeded`)
               }
-            } catch (error) {
-              logger.error(`Failed to update payment status: ${String(error)}`)
-              // Don't throw - invoice update is already complete
-            }
+            }, (error) => logger.error(`Failed to update payment status: ${String(error)}`))
           }
         },
       ] satisfies CollectionAfterChangeHook<Invoice>[],
@@ -428,6 +428,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                 const customer = await req.payload.findByID({
                   collection: customerRelationSlug as never,
                   id: data.customer as never,
+                  req,
                 })
 
                 // Extract customer info using the provided callback

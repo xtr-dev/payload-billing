@@ -23,7 +23,6 @@ import {
 import { testProvider } from '../src/providers'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
-import { testFailingOnPostgres } from './helpers/knownPostgresDefects'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const sqlitePath = path.join(
@@ -144,8 +143,7 @@ describe('refunds sent through the jobs queue', () => {
       depth: 0,
     })) as unknown as Refund
 
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('a refund created like the admin panel does is queued, and running the queue sends it', async () => {
+  test('a refund created like the admin panel does is queued, and running the queue sends it', async () => {
     const payment = await paidPayment()
     const reserved = (await payload.create({
       collection: 'refunds',

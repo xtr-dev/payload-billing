@@ -49,6 +49,13 @@ function assertSameRequest(existing: Refund, args: RefundPaymentArgs): Refund {
  * refund has its provider id and `processing` / `succeeded` / `failed` status (or `pending` if the provider could not be reached, in which
  * case {@link processPendingRefunds} retries it). Rejects when the payment is not refundable
  * or the amount exceeds what is left.
+ *
+ * Takes no `req` on purpose: the reservation has to be committed before the provider is asked
+ * to pay, so it is created in a transaction of its own that ends when the create returns. Call
+ * this after your own transaction has committed, not from inside it (for example not from a
+ * hook of the request that marks an order as returned). Inside an open transaction the refund
+ * would be paid out even if that transaction rolls back afterwards, and on a database with row
+ * locks the call waits forever when the transaction has changed the payment being refunded.
  */
 export async function refundPayment(payload: Payload, args: RefundPaymentArgs): Promise<Refund> {
   const pluginConfig = billing(payload)
@@ -89,7 +96,10 @@ export async function refundPayment(payload: Payload, args: RefundPaymentArgs): 
   return core.processRefund(payload, pluginConfig, reserved.id)
 }
 
-/** Retry the provider call of one refund still `pending` (see {@link core.processRefund}). */
+/**
+ * Retry the provider call of one refund still `pending` (see {@link core.processRefund}). Works
+ * on committed data only: a refund created in a transaction that is still open is not found.
+ */
 export const processRefund = (payload: Payload, refundId: Refund['id']) =>
   core.processRefund(payload, billing(payload), refundId)
 

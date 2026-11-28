@@ -205,6 +205,8 @@ describe('payments afterChange hook', () => {
       collection: 'invoices',
       id: 'inv1',
       data: { status: 'paid' },
+      // The hook's request, so the update joins the transaction of the request that triggered it
+      req: expect.objectContaining({ payload }),
     })
   })
 
@@ -217,6 +219,7 @@ describe('payments afterChange hook', () => {
       collection: 'bills',
       id: 'inv1',
       data: { status: 'paid' },
+      req: expect.objectContaining({ payload }),
     })
   })
 

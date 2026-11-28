@@ -1,4 +1,4 @@
-import type { Payload, Where } from 'payload'
+import type { Payload, PayloadRequest, Where } from 'payload'
 import type { BillingPluginConfig } from '../plugin/config'
 import type { Payment } from '../plugin/types/payments'
 import type { Refund } from '../plugin/types/refunds'
@@ -72,7 +72,16 @@ export function getProvider(pluginConfig: BillingPluginConfig, key: string): Pay
 }
 
 /**
- * Sum refunds of a payment by status group (in cents).
+ * The request a helper is called for, when there is one. Passing it makes the helper's reads and
+ * writes part of that request's transaction: they see what the request has written but not yet
+ * committed, and its writes are committed or rolled back together with the request. Without it
+ * the helper works on committed data, on a connection of its own.
+ */
+type RequestOption = Partial<PayloadRequest>
+
+/**
+ * Sum refunds of a payment by status group (in cents). Pass `req` from inside a hook, so the
+ * refund that the request is saving is counted too.
  */
 export async function sumRefunds(
   payload: Payload,
@@ -80,6 +89,7 @@ export async function sumRefunds(
   id: Payment['id'],
   statuses: RefundStatus[],
   excludeRefundId?: Refund['id'],
+  req?: RequestOption,
 ): Promise<number> {
   const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
   // Reads at most 1000 refunds of one payment. A payment with more than that would be under-counted
@@ -89,6 +99,7 @@ export async function sumRefunds(
     depth: 0,
     limit: 1000,
     pagination: false,
+    req,
     where: {
       and: [
         { payment: { equals: id } },
@@ -106,12 +117,15 @@ export async function sumRefunds(
  *
  * This is only a fast, friendly check and is check-then-create, so it cannot stop two concurrent
  * refunds. That is processRefund's reserve, verify, send step, which runs before any provider call.
+ *
+ * Pass `req` from inside a hook, so refunds the same request has already written count as well.
  */
 export async function validateRefundRequest(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   payment: Payment,
   data: { amount?: number | null; currency?: string | null },
+  req?: RequestOption,
 ): Promise<{ amount: number; currency: string }> {
   if (payment.status === 'refunded') {
     throw new Error(`Payment ${payment.id} is already fully refunded`)
@@ -123,7 +137,7 @@ export async function validateRefundRequest(
   if (currency !== payment.currency.toUpperCase()) {
     throw new Error(`Refund currency ${currency} does not match payment currency ${payment.currency}`)
   }
-  const remaining = payment.amount - (await sumRefunds(payload, pluginConfig, payment.id, RESERVING_STATUSES))
+  const remaining = payment.amount - (await sumRefunds(payload, pluginConfig, payment.id, RESERVING_STATUSES, undefined, req))
   const amount = data.amount ?? remaining
   if (!Number.isInteger(amount) || amount < 1) {
     throw new Error(remaining < 1 ? `Payment ${payment.id} is already fully refunded` : 'Refund amount must be a positive integer (in cents)')
@@ -204,6 +218,13 @@ export async function submitRefundToProvider(
  *
  * Also the sweep for refunds left `pending` by a transient error. Safe to call repeatedly and
  * concurrently: the provider dedupes on the refund's idempotency key.
+ *
+ * Takes no `req` on purpose. Everything here has to work on committed data: the verify step
+ * must see other requests' reservations and they must see this one, and money sent by the
+ * provider cannot be rolled back, so the provider's answer is stored in a write of its own
+ * rather than in a transaction the caller might still abort. For the same reason a caller with
+ * an open transaction must commit it before calling this: a refund created in that transaction
+ * is not visible here until then (the lookup throws NotFound).
  */
 export async function processRefund(
   payload: Payload,
@@ -352,21 +373,27 @@ export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPlu
 /**
  * Derive the payment's refunded / partially_refunded status from its succeeded refunds.
  * Only touches payments that are paid or already (partially) refunded.
+ *
+ * Pass `req` when the refund whose status changed is being saved by that request (the refunds
+ * collection's afterChange hook does): inside a transaction that refund is only visible to the
+ * request itself, and the payment row is locked by it, so without `req` the sum would miss the
+ * refund and the payment update would wait for a lock the request holds.
  */
 export async function updatePaymentRefundStatus(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   id: Payment['id'],
+  req?: RequestOption,
 ): Promise<void> {
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-  const payment = (await payload.findByID({ collection: paymentsSlug, depth: 0, id: toPayloadId(id) })) as Payment
+  const payment = (await payload.findByID({ collection: paymentsSlug, depth: 0, id: toPayloadId(id), req })) as Payment
   if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
     return
   }
-  const refunded = await sumRefunds(payload, pluginConfig, payment.id, ['succeeded'])
+  const refunded = await sumRefunds(payload, pluginConfig, payment.id, ['succeeded'], undefined, req)
   const next: Payment['status'] =
     refunded >= payment.amount ? 'refunded' : refunded > 0 ? 'partially_refunded' : 'succeeded'
   if (next !== payment.status) {
-    await payload.update({ collection: paymentsSlug, data: { status: next }, id: toPayloadId(payment.id) })
+    await payload.update({ collection: paymentsSlug, data: { status: next }, id: toPayloadId(payment.id), req })
   }
 }

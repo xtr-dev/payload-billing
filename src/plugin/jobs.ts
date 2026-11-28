@@ -59,6 +59,8 @@ export function createRefundTasks(
       if (pluginConfig.disabled) {
         return { output: {} }
       }
+      // Without `req`: the job runner gives a task no transaction, and processRefund must read
+      // and write committed data around the provider call.
       const refund = await core.processRefund(
         req.payload,
         pluginConfig,

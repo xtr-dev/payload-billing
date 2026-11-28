@@ -15,6 +15,7 @@ Provider webhooks keep payment, invoice and refund statuses in sync.
 - [Configuration](#configuration): [Customers](#customer-management), [Collections](#collection-slugs-and-extensions), [Access Control](#access-control)
 - [Collections](#collections): [Payments](#payments), [Invoices](#invoices), [Refunds](#refunds)
 - [Refunds](#issuing-a-refund)
+- [Transactions](#transactions)
 - [Webhooks](#webhooks)
 - [API Reference](#api-reference)
 - [Troubleshooting](#troubleshooting)
@@ -442,10 +443,21 @@ refund.status      // 'processing' until Mollie settles it, then 'succeeded' | '
   one. This needs no database transactions or locks, but it does need a committed write to be visible
   to the next read: true for a single primary at read-committed or stronger, **not** for lagging
   read replicas or Mongo reads from secondaries. If your Payload reads go to a replica, two
-  concurrent refunds can both pass verification; point Payload at the primary. The tests only cover
-  single-connection SQLite. Creating a `pending` refund document by hand **only reserves it**: send it with
+  concurrent refunds can both pass verification; point Payload at the primary. The tests run on
+  SQLite and Postgres. Creating a `pending` refund document by hand **only reserves it**: send it with
   `processRefund(payload, refund.id)`, let `processPendingRefunds` pick it up, or turn on
   [`refundJobs`](#refunds-from-the-admin-panel).
+- **Call it outside your own transaction:** `refundPayment`, `processRefund` and
+  `processPendingRefunds` take no `req`, because they must work on committed data: the reservation
+  has to be visible to other requests before the provider is asked to pay, and a payout cannot be
+  rolled back. Call them after your transaction has committed, not from a hook of the request
+  that is still saving your order. Inside an open transaction the refund would be paid even if
+  that transaction rolls back afterwards, and on Postgres the call waits forever if the
+  transaction has changed the payment being refunded. To make a refund part of your own
+  transaction, create the refund document with your `req` instead (`payload.create({ collection:
+  'refunds', data, req })`) with [`refundJobs`](#refunds-from-the-admin-panel) on: the job is
+  queued in the same transaction and sends the refund once it has committed. Without `refundJobs`,
+  call `processRefund` after the commit; before it, the refund is not found.
 - **Validation:** the payment must be `succeeded` / `partially_refunded`, and the amount may not
   exceed what is left after pending, processing and succeeded refunds.
 - **Status:** Mollie's `queued`/`pending`/`processing` map to `processing`, `refunded` to
@@ -506,8 +518,12 @@ billingPlugin({
 refund reserves a real payout (or, with a `providerId`, marks it `succeeded`), so if you open
 `collections.refunds.access.create` keep it limited to staff.
 
-**Hooks** (e.g. to email the buyer and alert staff). They run once per status transition, and an
-error thrown in one is logged, never rolls the refund back:
+**Hooks** (e.g. to email the buyer and alert staff). They run once per status transition, inside
+the request that changes the refund and before its transaction commits, so pass the `req` they
+receive to any Payload call that should be part of it. An error thrown in one is logged and does
+not roll the refund back, with one exception: a Payload call made with that `req` that fails has
+already rolled the transaction back, and then the request fails (see
+[Transactions](#transactions)).
 
 ```typescript
 billingPlugin({
@@ -548,6 +564,24 @@ await payload.create({
 })
 // The payment becomes 'partially_refunded' (or 'refunded' for the full amount)
 ```
+
+## Transactions
+
+The collection hooks keep related documents in step: a refund is added to its payment's `refunds`
+and moves the payment to `partially_refunded` / `refunded`, an invoice created with a `payment`
+links that payment back, and a payment and its invoice mark each other paid. These writes use the
+request that triggered them, so on a database with transactions (Postgres, MongoDB on a replica
+set, SQLite with `transactionOptions`) they are committed or rolled back together with the
+document being saved.
+
+If one of these writes fails there, the whole request fails and nothing is stored: Payload rolls
+the transaction back as soon as an operation in it fails, so there is no saved document left to
+return. On a database without transactions (SQLite by default, MongoDB without a replica set) the
+failure is logged and the document you saved is kept, as before.
+
+On MongoDB two requests that change the same payment at the same time (two refunds of one payment,
+for example) can now collide: MongoDB aborts one of them with a write conflict instead of letting
+the later write silently overwrite the earlier one. Retry the failed request.
 
 ## Webhooks
 
@@ -625,6 +659,16 @@ type PaymentProvider = {
 - **Mollie "invalid URL":** Mollie needs public HTTPS URLs. Set a [server URL](#server-url), for
   example an ngrok URL during development.
 - **Invoice not marked paid:** the payment needs `invoice` set and must reach `succeeded`.
+- **Postgres, version 0.7.0 or older: creating a refund or an invoice with `payment` set hangs, or
+  a refunded payment stays `succeeded`:** upgrade. Those versions updated the payment on a second
+  database connection, outside the request's transaction. That update waited for a row lock the
+  request itself held (the request never returns and two pool connections stay busy; with
+  `lock_timeout` set you get `canceling statement due to lock timeout` in the log and a payment
+  without the refund or invoice link), and the payment's status was derived without seeing the
+  refund being saved, so it never became `refunded` / `partially_refunded`. `refundPayment` calls
+  with the same idempotency key in parallel timed out for the same reason. The stale status also
+  happened on MongoDB replica sets. A payment left `succeeded` by an older version is corrected
+  the next time one of its refunds changes status.
 - **Test checkout says "session not found":** test sessions live in memory and are lost on restart.
   Create a new payment.
 
@@ -651,8 +695,8 @@ DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:post
 docker stop billing-test-postgres
 ```
 
-A few tests are expected to fail on Postgres and are reported as "expected fail";
-`dev/helpers/knownPostgresDefects.ts` explains why.
+The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
+its own request fails after a few seconds instead of hanging the run.
 
 See [dev/README.md](./dev/README.md) for the demo app. Pull request titles use conventional-commit
 form. Releases run from the manual Release workflow (xtr-dev/changelog), so don't bump the version

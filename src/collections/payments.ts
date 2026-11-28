@@ -8,6 +8,7 @@ import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
+import { runHookSideEffect } from '../utils/sideEffect'
 
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
@@ -187,10 +188,12 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
 
           if (paymentSucceeded && (operation === 'create' || statusChanged)) {
             // If payment has a linked invoice, update the invoice status to paid
+            // `req` keeps the invoice update in this request's transaction, so the invoice is
+            // paid exactly when the payment's new status is committed, and the invoice's own
+            // hook can see that status.
             if (doc.invoice) {
-              try {
-                const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
-
+              const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
+              await runHookSideEffect(req, async () => {
                 logger.info(`Payment ${doc.id} succeeded, updating invoice ${invoiceId} to paid`)
 
                 await req.payload.update({
@@ -199,13 +202,11 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                   data: {
                     status: 'paid',
                   },
+                  req,
                 })
 
                 logger.info(`Invoice ${invoiceId} marked as paid`)
-              } catch (error) {
-                logger.error(`Failed to update invoice status: ${error}`)
-                // Don't throw - we don't want to fail the payment update
-              }
+              }, (error) => logger.error(`Failed to update invoice status: ${error}`))
             }
           }
         },

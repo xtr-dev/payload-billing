@@ -9,8 +9,15 @@ import { updatePaymentRefundStatus, validateRefundRequest } from '../providers/r
 import { createContextLogger } from '../utils/logger'
 import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
+import { runHookSideEffect } from '../utils/sideEffect'
 
-async function onRefundStatusChanged(
+/**
+ * Calls the host's refund callbacks for a status change. Runs as the last step of the refunds
+ * collection's afterChange hook, after the plugin's own writes for the request, so a callback
+ * that notifies someone is not reached when one of those writes fails the request. The request's
+ * transaction is still open at that point: the callbacks get `req` and can join it.
+ */
+async function callRefundStatusCallbacks(
   req: PayloadRequest,
   pluginConfig: BillingPluginConfig,
   refund: Refund,
@@ -19,15 +26,6 @@ async function onRefundStatusChanged(
   const logger = createContextLogger(req.payload, 'Refunds Collection')
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const paymentId = typeof refund.payment === 'object' ? refund.payment.id : refund.payment
-
-  // Refunded / partially_refunded on the payment follows from the succeeded refunds
-  if (refund.status === 'succeeded' || previousStatus === 'succeeded') {
-    try {
-      await updatePaymentRefundStatus(req.payload, pluginConfig, paymentId)
-    } catch (error) {
-      logger.error(`Failed to update payment ${paymentId} refund status: ${error}`)
-    }
-  }
 
   const hooks = pluginConfig.hooks
   const callbacks = [
@@ -38,18 +36,22 @@ async function onRefundStatusChanged(
   if (callbacks.length === 0) {return}
 
   let payment: Payment | null = null
-  try {
-    payment = (await req.payload.findByID({ collection: paymentsSlug, depth: 0, id: paymentId })) as Payment
-  } catch (error) {
-    logger.error(`Failed to load payment ${paymentId} for refund hooks: ${error}`)
-  }
+  await runHookSideEffect(
+    req,
+    async () => {
+      payment = (await req.payload.findByID({ collection: paymentsSlug, depth: 0, id: paymentId, req })) as Payment
+    },
+    (error) => logger.error(`Failed to load payment ${paymentId} for refund hooks: ${error}`),
+  )
   for (const callback of callbacks) {
-    try {
-      await callback({ payload: req.payload, payment, previousStatus, refund, req })
-    } catch (error) {
+    await runHookSideEffect(
+      req,
+      async () => {
+        await callback({ payload: req.payload, payment, previousStatus, refund, req })
+      },
       // A failing email must not undo a refund
-      logger.error(`Refund hook failed for refund ${refund.id}: ${error}`)
-    }
+      (error) => logger.error(`Refund hook failed for refund ${refund.id}: ${error}`),
+    )
   }
 }
 
@@ -190,37 +192,57 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
     hooks: {
       afterChange: [
         async ({ doc, operation, previousDoc, req }) => {
+          const logger = createContextLogger(req.payload, 'Refunds Collection')
+          const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
           const previousStatus: Refund['status'] | null = operation === 'create' ? null : (previousDoc?.status ?? null)
-          if (previousStatus !== doc.status) {
-            await onRefundStatusChanged(req, pluginConfig, doc as Refund, previousStatus)
+          const statusChanged = previousStatus !== doc.status
+
+          // Refunded / partially_refunded on the payment follows from the succeeded refunds.
+          // `req` puts the reads and the payment update in this request's transaction: only
+          // there is the refund being saved visible, and the payment row is locked by it.
+          if (statusChanged && (doc.status === 'succeeded' || previousStatus === 'succeeded')) {
+            await runHookSideEffect(
+              req,
+              () => updatePaymentRefundStatus(req.payload, pluginConfig, paymentId, req),
+              (error) => logger.error(`Failed to update payment ${paymentId} refund status: ${error}`),
+            )
           }
           // A new reservation, or one released by clearing `manual`, goes to the refund job
           if (operation === 'create' || (previousDoc?.manual && !doc.manual)) {
             await queueRefundJob(req, pluginConfig, doc as Refund)
           }
           if (operation === 'create') {
-            const logger = createContextLogger(req.payload, 'Refunds Collection')
-            logger.info(`Refund created: ${doc.id} for payment: ${typeof doc.payment === 'object' ? doc.payment.id : doc.payment}`)
+            logger.info(`Refund created: ${doc.id} for payment: ${paymentId}`)
 
-            // Update the related payment's refund relationship
-            try {
-              const payment = await req.payload.findByID({
-                id: typeof doc.payment === 'string' ? doc.payment : doc.payment.id,
-                collection: paymentsSlug,
-              }) as Payment
+            // Add the refund to the payment's list of refunds. Creating the refund locks the
+            // payment row until this request's transaction ends (the refund points at it), so
+            // the payment can only be updated from inside that transaction, hence `req`.
+            await runHookSideEffect(
+              req,
+              async () => {
+                // depth 0 keeps the list as ids, which is the form the update takes
+                const payment = await req.payload.findByID({
+                  id: paymentId,
+                  collection: paymentsSlug,
+                  depth: 0,
+                  req,
+                }) as Payment
 
-              const refundIds = Array.isArray(payment.refunds) ? payment.refunds : []
-              await req.payload.update({
-                id: typeof doc.payment === 'string' ? doc.payment : doc.payment.id,
-                collection: paymentsSlug,
-                data: {
-                  refunds: [...refundIds, doc.id],
-                },
-              })
-            } catch (error) {
-              const logger = createContextLogger(req.payload, 'Refunds Collection')
-              logger.error(`Failed to update payment refunds: ${error}`)
-            }
+                const refundIds = Array.isArray(payment.refunds) ? payment.refunds : []
+                await req.payload.update({
+                  id: paymentId,
+                  collection: paymentsSlug,
+                  data: {
+                    refunds: [...refundIds, doc.id],
+                  },
+                  req,
+                })
+              },
+              (error) => logger.error(`Failed to update payment refunds: ${error}`),
+            )
+          }
+          if (statusChanged) {
+            await callRefundStatusCallbacks(req, pluginConfig, doc as Refund, previousStatus)
           }
         },
       ],
@@ -249,8 +271,9 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
                 collection: paymentsSlug,
                 depth: 0,
                 id: typeof data.payment === 'object' ? data.payment.id : data.payment,
+                req,
               })) as Payment
-              const { amount, currency } = await validateRefundRequest(req.payload, pluginConfig, payment, data)
+              const { amount, currency } = await validateRefundRequest(req.payload, pluginConfig, payment, data, req)
               data.amount = amount
               data.currency = currency
               data.idempotencyKey = data.idempotencyKey || randomUUID()

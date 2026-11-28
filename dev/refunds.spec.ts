@@ -16,7 +16,6 @@ import type { Payment, Refund } from '../src/index'
 import { processPendingRefunds, processRefund, refundPayment, syncOpenRefunds } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
 import { testProvider } from '../src/providers/test'
-import { testFailingOnPostgres } from './helpers/knownPostgresDefects'
 
 let payload: Payload
 let events: string[]
@@ -59,8 +58,7 @@ const reload = async (id: Payment['id']) =>
   (await payload.findByID({ id, collection: 'payments', depth: 0 })) as unknown as Payment
 
 describe('refunding through the provider', () => {
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('creating a pending refund only reserves it; processRefund sends it and stores the provider id', async () => {
+  test('creating a pending refund only reserves it; processRefund sends it and stores the provider id', async () => {
     const payment = await paidPayment()
     const reserved = (await payload.create({
       collection: 'refunds',
@@ -77,8 +75,7 @@ describe('refunding through the provider', () => {
     expect((await reload(payment.id)).status).toBe('refunded')
   })
 
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('a partial refund makes the payment partially_refunded, the rest makes it refunded', async () => {
+  test('a partial refund makes the payment partially_refunded, the rest makes it refunded', async () => {
     const payment = await paidPayment(5000)
     await refundPayment(payload, { amount: 2000, paymentId: payment.id })
     expect((await reload(payment.id)).status).toBe('partially_refunded')
@@ -131,8 +128,7 @@ describe('refunding through the provider', () => {
     expect(refund.failureReason).toMatch(/rejected/)
   })
 
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('a processing refund is settled later through the provider endpoint, firing the hooks once', async () => {
+  test('a processing refund is settled later through the provider endpoint, firing the hooks once', async () => {
     const payment = await paidPayment()
     const refund = await refundPayment(payload, {
       metadata: { testScenario: 'refund-processing' },
@@ -164,8 +160,7 @@ describe('refunding through the provider', () => {
     ])
   })
 
-  // The first refund's transaction is held up by its hook's write to the payment, and the second create, waiting on the unique idempotency key, runs into the lock timeout.
-  testFailingOnPostgres('retrying with the same idempotency key returns the first refund and pays out once', async () => {
+  test('retrying with the same idempotency key returns the first refund and pays out once', async () => {
     const payment = await paidPayment(5000)
     const [a, b] = await Promise.all([
       refundPayment(payload, { amount: 5000, idempotencyKey: 'order-42', paymentId: payment.id }),
@@ -214,8 +209,7 @@ describe('refunding through the provider', () => {
         data: { amount, currency: 'EUR', idempotencyKey: randomUUID(), payment: paymentId, status: 'pending' },
       })) as unknown as Refund
 
-    // The refund's hook derives the payment status without seeing the refund that is being saved.
-    testFailingOnPostgres('a refund that exceeds what other refunds took is failed without calling the provider', async () => {
+    test('a refund that exceeds what other refunds took is failed without calling the provider', async () => {
       const payment = await paidPayment(5000)
       const winner = await refundPayment(payload, { amount: 4000, paymentId: payment.id })
       expect(winner.status).toBe('succeeded')
@@ -268,8 +262,7 @@ describe('refunding through the provider', () => {
     })
   })
 
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('a refund recorded with its own providerId is not sent to the provider again', async () => {
+  test('a refund recorded with its own providerId is not sent to the provider again', async () => {
     const payment = await paidPayment()
     const refund = (await payload.create({
       collection: 'refunds',

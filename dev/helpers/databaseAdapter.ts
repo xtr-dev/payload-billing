@@ -68,12 +68,12 @@ export const databaseAdapter = ({ name, sqliteUrl }: DatabaseAdapterArgs) => {
     return postgresAdapter({
       pool: {
         connectionString: testDatabaseUri(name),
-        // A write the plugin sends on another connection than the request's transaction can
-        // need a row that transaction has locked. The transaction is waiting for that write,
-        // so neither ever finishes, and Postgres does not see it as a deadlock because only
-        // one of the two waits inside the database. With a lock timeout the write fails after
-        // a few seconds instead, and the test reports what went wrong rather than timing out
-        // with two connections left stuck.
+        // Guards against a hook writing on another connection than its request's transaction
+        // (a nested Local API call without `req`). Such a write can need a row the transaction
+        // has locked while the transaction waits for the hook, so neither ever finishes, and
+        // Postgres does not see it as a deadlock because only one of the two waits inside the
+        // database. With a lock timeout the write fails after a few seconds instead, and the
+        // test reports what went wrong rather than timing out with two connections left stuck.
         options: '-c lock_timeout=3000',
       },
     })

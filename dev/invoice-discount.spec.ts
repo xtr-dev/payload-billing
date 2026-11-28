@@ -13,7 +13,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Payment } from '../src/plugin/types/payments'
 
 import { refundPayment } from '../src/refunds'
-import { testFailingOnPostgres } from './helpers/knownPostgresDefects'
 
 let payload: Payload
 
@@ -135,8 +134,7 @@ describe('invoice discountAmount', () => {
     ).rejects.toThrow(/Discount cannot exceed the invoice subtotal/)
   })
 
-  // The refund's hook derives the payment status without seeing the refund that is being saved.
-  testFailingOnPostgres('a payment for the discounted total marks the invoice paid and can be refunded', async () => {
+  test('a payment for the discounted total marks the invoice paid and can be refunded', async () => {
     const invoice = await createInvoice({ discountAmount: 560 })
     expect(invoice.amount).toBe(5040)
 

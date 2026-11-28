@@ -56,6 +56,8 @@ describe('invoice afterChange payment settlement', () => {
       collection: 'payments',
       id: 'pay1',
       data: { status: 'succeeded' },
+      // The hook's request, so the update joins the transaction of the request that triggered it
+      req: expect.objectContaining({ payload }),
     })
   })
 })

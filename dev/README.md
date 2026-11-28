@@ -9,6 +9,8 @@ pnpm dev   # http://localhost:3000, sign in with dev@payloadcms.com / test
 ```
 
 - Database: SQLite at `dev/payload.sqlite` (tests use a temporary file). Delete the file to re-seed.
+  With `DATABASE_ADAPTER=postgres` and `DATABASE_URI` set, the demo runs on that Postgres database
+  instead.
 - Config (`payload.config.ts`): the test provider with `customUiRoute: '/test-payment'`, and an
   `invoices` extension that adds a `customMessage` field copied from the payment's
   `metadata.customMessage`.

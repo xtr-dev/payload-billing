@@ -632,12 +632,27 @@ type PaymentProvider = {
 
 ```bash
 pnpm install
-pnpm dev          # demo app from dev/ on http://localhost:3000 (dev@payloadcms.com / test)
-pnpm test         # vitest (dev/*.spec.ts, SQLite)
+pnpm dev            # demo app from dev/ on http://localhost:3000 (dev@payloadcms.com / test)
+pnpm test           # vitest (dev/*.spec.ts, SQLite)
+pnpm test:postgres  # the same tests on a Postgres server, see below
 pnpm typecheck
 pnpm lint
-pnpm test:pack    # build and check the packed exports
+pnpm test:pack      # build and check the packed exports
 ```
+
+`pnpm test:postgres` needs a running Postgres server and `DATABASE_URI` set to a connection string
+for it. The user must be allowed to create databases: every Payload instance the tests start gets a
+database of its own, named `pb_test_…`, and the run drops them afterwards. Nothing is written to
+the database named in the URI.
+
+```bash
+docker run --rm -d --name billing-test-postgres -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:16
+DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:postgres
+docker stop billing-test-postgres
+```
+
+A few tests are expected to fail on Postgres and are reported as "expected fail";
+`dev/helpers/knownPostgresDefects.ts` explains why.
 
 See [dev/README.md](./dev/README.md) for the demo app. Pull request titles use conventional-commit
 form. Releases run from the manual Release workflow (xtr-dev/changelog), so don't bump the version

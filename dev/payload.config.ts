@@ -1,4 +1,3 @@
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import os from 'os'
 import path from 'path'
@@ -6,6 +5,7 @@ import { buildConfig } from 'payload'
 import sharp from 'sharp'
 import { fileURLToPath } from 'url'
 
+import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 import { seed } from './seed'
 import billingPlugin from '../src/plugin'
@@ -53,11 +53,8 @@ const buildConfigWithSQLite = () => {
       },
       // Note: No customers collection - the demo uses direct customerInfo fields on invoices
     ],
-    db: sqliteAdapter({
-      client: {
-        url: resolveSqliteUrl(),
-      },
-    }),
+    // SQLite unless DATABASE_ADAPTER=postgres; then the SQLite file is not used.
+    db: databaseAdapter({ name: 'dev', sqliteUrl: resolveSqliteUrl() }),
     editor: lexicalEditor(),
     email: testEmailAdapter,
     onInit: async (payload) => {

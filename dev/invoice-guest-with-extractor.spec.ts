@@ -6,7 +6,6 @@
 // Own sqlite so a parallel getPayload spec cannot SQLITE_BUSY this file.
 import type { CollectionSlug, Payload } from 'payload'
 
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,6 +17,7 @@ import type { CustomerInfoExtractor } from '../src/plugin/config'
 
 import billingPlugin from '../src/plugin'
 import { testProvider } from '../src/providers'
+import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -56,11 +56,7 @@ describe('invoices with a customerInfoExtractor', () => {
           ],
         },
       ],
-      db: sqliteAdapter({
-        client: {
-          url: `file:${sqlitePath}`,
-        },
-      }),
+      db: databaseAdapter({ name: 'invoice-guest-with-extractor', sqliteUrl: `file:${sqlitePath}` }),
       email: testEmailAdapter,
       graphQL: {
         disable: true,

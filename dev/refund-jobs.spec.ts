@@ -5,7 +5,6 @@
 // Own sqlite so a parallel getPayload spec cannot SQLITE_BUSY this file.
 import type { Config, Payload } from 'payload'
 
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,7 +21,9 @@ import {
   refundPayment,
 } from '../src/index'
 import { testProvider } from '../src/providers'
+import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
+import { testFailingOnPostgres } from './helpers/knownPostgresDefects'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const sqlitePath = path.join(
@@ -88,7 +89,7 @@ describe('refunds sent through the jobs queue', () => {
 
   beforeAll(async () => {
     const config = await buildConfig({
-      db: sqliteAdapter({ client: { url: `file:${sqlitePath}` } }),
+      db: databaseAdapter({ name: 'refund-jobs', sqliteUrl: `file:${sqlitePath}` }),
       email: testEmailAdapter,
       graphQL: { disable: true },
       plugins: [
@@ -143,7 +144,8 @@ describe('refunds sent through the jobs queue', () => {
       depth: 0,
     })) as unknown as Refund
 
-  test('a refund created like the admin panel does is queued, and running the queue sends it', async () => {
+  // The refund's hook derives the payment status without seeing the refund that is being saved.
+  testFailingOnPostgres('a refund created like the admin panel does is queued, and running the queue sends it', async () => {
     const payment = await paidPayment()
     const reserved = (await payload.create({
       collection: 'refunds',

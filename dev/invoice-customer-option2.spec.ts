@@ -9,7 +9,6 @@
 // Own sqlite so a parallel getPayload spec cannot SQLITE_BUSY this file.
 import type { CollectionSlug, Field, Payload } from 'payload'
 
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { createInvoicesCollection } from '../src/collections/invoices'
 import billingPlugin from '../src/plugin'
 import { testProvider } from '../src/providers'
+import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const SNAPSHOT_FIELDS = ['name', 'email'] as const
@@ -108,11 +108,7 @@ describe('README Option 2 invoice create', () => {
           ],
         },
       ],
-      db: sqliteAdapter({
-        client: {
-          url: `file:${sqlitePath}`,
-        },
-      }),
+      db: databaseAdapter({ name: 'invoice-customer-option2', sqliteUrl: `file:${sqlitePath}` }),
       email: testEmailAdapter,
       graphQL: {
         disable: true,

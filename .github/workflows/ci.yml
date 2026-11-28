@@ -55,3 +55,48 @@ jobs:
 
       - name: ${{ matrix.task.name }}
         run: ${{ matrix.task.run }}
+
+  # The same tests on a Postgres server. Postgres is the adapter that always runs Payload's
+  # operations in a transaction, so this is where work the plugin does outside the request's
+  # transaction shows up: it waits on a lock the transaction holds, or does not see what the
+  # transaction has not committed yet. It is a job of its own because only this run needs
+  # the database service.
+  postgres:
+    name: Test (Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The plugin has no point fields, so the image needs no PostGIS.
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        # Holds the steps back until the server accepts connections.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test (Postgres)
+        run: pnpm test:postgres
+        env:
+          # Only used to reach the server: the tests create their own databases on it and
+          # drop them afterwards (dev/helpers/postgresGlobalSetup.ts).
+          DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres

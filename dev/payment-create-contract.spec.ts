@@ -1,6 +1,5 @@
 import type { Payload } from 'payload'
 
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Payment } from '../src/index'
 import billingPlugin from '../src/plugin'
 import { testProvider } from '../src/providers'
+import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -30,11 +30,7 @@ let createBeforeInitError: unknown
 beforeAll(async () => {
   const config = await buildConfig({
     collections: [],
-    db: sqliteAdapter({
-      client: {
-        url: `file:${sqlitePath}`,
-      },
-    }),
+    db: databaseAdapter({ name: 'payment-create-contract', sqliteUrl: `file:${sqlitePath}` }),
     email: testEmailAdapter,
     graphQL: {
       disable: true,

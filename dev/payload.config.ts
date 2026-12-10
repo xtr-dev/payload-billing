@@ -53,7 +53,7 @@ const buildConfigWithSQLite = () => {
       },
       // Note: No customers collection - the demo uses direct customerInfo fields on invoices
     ],
-    // SQLite unless DATABASE_ADAPTER=postgres; then the SQLite file is not used.
+    // SQLite unless DATABASE_ADAPTER selects Postgres or MongoDB; then the SQLite file is not used.
     db: databaseAdapter({ name: 'dev', sqliteUrl: resolveSqliteUrl() }),
     editor: lexicalEditor(),
     email: testEmailAdapter,
@@ -136,6 +136,10 @@ const buildConfigWithSQLite = () => {
     secret: process.env.PAYLOAD_SECRET || 'test-secret_key',
     sharp,
     typescript: {
+      // Payload would otherwise rewrite payload-types.ts whenever it starts outside production,
+      // test runs included, and with the ids of whichever database that run uses (strings on
+      // MongoDB, numbers on SQL). The file is refreshed on purpose with `pnpm generate:types`.
+      autoGenerate: false,
       outputFile: path.resolve(dirname, 'payload-types.ts'),
     },
   })

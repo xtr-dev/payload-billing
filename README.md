@@ -480,7 +480,7 @@ refund.status      // 'processing' until Mollie settles it, then 'succeeded' | '
   to the next read: true for a single primary at read-committed or stronger, **not** for lagging
   read replicas or Mongo reads from secondaries. If your Payload reads go to a replica, two
   concurrent refunds can both pass verification; point Payload at the primary. The tests run on
-  SQLite and Postgres. Creating a `pending` refund document by hand **only reserves it**: send it with
+  SQLite, Postgres and a MongoDB replica set. Creating a `pending` refund document by hand **only reserves it**: send it with
   `processRefund(payload, refund.id)`, let `processPendingRefunds` pick it up, or turn on
   [`refundJobs`](#refunds-from-the-admin-panel).
 - **Call it outside your own transaction:** `refundPayment`, `processRefund` and
@@ -772,6 +772,7 @@ pnpm install
 pnpm dev            # demo app from dev/ on http://localhost:3000 (dev@payloadcms.com / test)
 pnpm test           # vitest (dev/*.spec.ts, SQLite)
 pnpm test:postgres  # the same tests on a Postgres server, see below
+pnpm test:mongo     # the same tests on an in-memory MongoDB replica set, see below
 pnpm typecheck
 pnpm lint
 pnpm test:pack      # build and check the packed exports
@@ -790,6 +791,13 @@ docker stop billing-test-postgres
 
 The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
 its own request fails after a few seconds instead of hanging the run.
+
+`pnpm test:mongo` needs nothing running: it starts a single-node MongoDB replica set with
+[mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server) (which downloads the
+server binary on first use) and stops it after the run. A replica set, because only then does
+Payload's MongoDB adapter use transactions, which is where the plugin behaves differently from the
+SQLite run. A test that cannot apply to one of the databases is skipped there, with a comment in
+the spec file saying why.
 
 See [dev/README.md](./dev/README.md) for the demo app. Pull request titles use conventional-commit
 form. Releases run from the manual Release workflow (xtr-dev/changelog), so don't bump the version

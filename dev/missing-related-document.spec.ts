@@ -5,7 +5,7 @@
 // "paid" webhook would be refused because someone deleted an invoice.
 //
 // Any other failure of the same side effects still fails the request on a database with
-// transactions (the Postgres run) and is logged on one without (SQLite's default).
+// transactions (the Postgres and MongoDB runs) and is logged on one without (SQLite's default).
 import type { CollectionBeforeChangeHook, Payload } from 'payload'
 
 import { rm } from 'fs/promises'
@@ -20,7 +20,7 @@ import { useBillingPlugin } from '../src/plugin/index'
 import { updateInvoiceOnPaymentSuccess, updatePaymentStatus } from '../src/providers/utils'
 import { getPluginLogger } from '../src/utils/logger'
 import { stopEnforcingForeignKeys } from './helpers/danglingReference'
-import { usesPostgres } from './helpers/databaseAdapter'
+import { usesTransactions } from './helpers/databaseAdapter'
 
 let payload: Payload
 let warnings: string[]
@@ -226,7 +226,7 @@ describe('an invoice that exists but cannot be updated', () => {
   }
 
   // Only an adapter with transactions takes the payment's new status back
-  test.runIf(usesPostgres)('with transactions, the payment is not marked succeeded either', async () => {
+  test.runIf(usesTransactions)('with transactions, the payment is not marked succeeded either', async () => {
     const payment = await createPayment()
     const invoice = await createInvoiceFor(payment)
 
@@ -239,7 +239,7 @@ describe('an invoice that exists but cannot be updated', () => {
     expect((await reloadPayment(payment.id)).status).toBe('pending')
   })
 
-  test.runIf(!usesPostgres)('without transactions, the payment is marked succeeded and the failure is logged', async () => {
+  test.runIf(!usesTransactions)('without transactions, the payment is marked succeeded and the failure is logged', async () => {
     const payment = await createPayment()
     const invoice = await createInvoiceFor(payment)
     const errors: string[] = []

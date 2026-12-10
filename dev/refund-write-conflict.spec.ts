@@ -206,15 +206,24 @@ describe('refunds of one payment that succeed at the same moment', () => {
     for (let round = 0; round < 5; round++) {
       const payment = await paidPayment(5000)
 
-      const refunds = await Promise.all([
+      const outcomes = await Promise.allSettled([
         refundPayment(payload, { amount: 3000, idempotencyKey: `over-a-${payment.id}`, paymentId: payment.id }),
         refundPayment(payload, { amount: 3000, idempotencyKey: `over-b-${payment.id}`, paymentId: payment.id }),
       ])
 
-      // One of them is refused, or both when each saw the other's reservation
+      // The second request is turned away in one of two ways. When the first reservation was
+      // already stored, the early check rejects the call. When both reserved before either
+      // looked, the verification marks a refund `failed`: one of them, or both when each saw
+      // the other's reservation.
+      const refunds = outcomes.flatMap((outcome) => (outcome.status === 'fulfilled' ? [outcome.value] : []))
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          expect(String(outcome.reason)).toContain('exceeds the 2000 still refundable')
+        }
+      }
       const paidOut = refunds.filter((refund) => refund.status === 'succeeded')
       expect(paidOut.length).toBeLessThanOrEqual(1)
-      expect(refunds.filter((refund) => refund.status === 'failed').length).toBe(2 - paidOut.length)
+      expect(refunds.filter((refund) => refund.status === 'failed').length).toBe(refunds.length - paidOut.length)
       expect(await succeededTotal(payment.id)).toBe(paidOut.length * 3000)
       expect(await paymentStatus(payment.id)).toBe(paidOut.length === 1 ? 'partially_refunded' : 'succeeded')
     }

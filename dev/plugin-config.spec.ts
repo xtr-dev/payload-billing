@@ -50,7 +50,8 @@ describe('billingPlugin', () => {
     expect(findCollection(result, 'billing-payments')).toBeDefined()
     expect(findCollection(result, 'bills')).toBeDefined()
     expect(findField(result, 'billing-payments', 'invoice')?.relationTo).toBe('bills')
-    expect(findField(result, 'billing-payments', 'refunds')?.relationTo).toBe('refunds')
+    // `refunds` is a join on the refunds collection's `payment` field
+    expect(findField(result, 'billing-payments', 'refunds')).toMatchObject({ type: 'join', collection: 'refunds', on: 'payment' })
   })
 
   test('extend replaces the registered collection with the extended one', () => {

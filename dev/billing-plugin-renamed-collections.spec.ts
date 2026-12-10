@@ -24,6 +24,14 @@ const relationTo = (config: Config, collectionSlug: string, fieldName: string) =
   return field?.relationTo
 }
 
+/** The collection a join field reads from, and the field in it that points back. */
+const joinTarget = (config: Config, collectionSlug: string, fieldName: string) => {
+  const field = findCollection(config, collectionSlug)?.fields.find(
+    (candidate) => 'name' in candidate && candidate.name === fieldName,
+  ) as (Field & { collection?: string; on?: string }) | undefined
+  return { collection: field?.collection, on: field?.on, type: field?.type }
+}
+
 describe('billingPlugin renamed collections', () => {
   test('object-form slugs for payments, invoices and refunds are the registered collections and every relationTo, with no default slug remaining', () => {
     const result = billingPlugin({
@@ -41,14 +49,14 @@ describe('billingPlugin renamed collections', () => {
     ])
 
     expect(relationTo(result, 'orders', 'invoice')).toBe('bills')
-    expect(relationTo(result, 'orders', 'refunds')).toBe('credits')
+    expect(joinTarget(result, 'orders', 'refunds')).toEqual({ type: 'join', collection: 'credits', on: 'payment' })
     expect(relationTo(result, 'bills', 'payment')).toBe('orders')
     expect(relationTo(result, 'credits', 'payment')).toBe('orders')
 
     const used = [
       ...(result.collections?.map((collection) => collection.slug) ?? []),
       relationTo(result, 'orders', 'invoice'),
-      relationTo(result, 'orders', 'refunds'),
+      joinTarget(result, 'orders', 'refunds').collection,
       relationTo(result, 'bills', 'payment'),
       relationTo(result, 'credits', 'payment'),
     ]

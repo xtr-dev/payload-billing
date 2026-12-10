@@ -59,7 +59,19 @@ export interface Payment {
     | number
     | boolean
     | null;
-  refunds?: (Id | Refund)[] | null;
+  /**
+   * The payment's refunds, oldest first. A join: computed on read from the refunds whose
+   * `payment` is this payment, never stored and ignored when written. Holds at most the
+   * join's limit (10 unless the read asks for another, see `joins` in Payload's Local API);
+   * `hasNextPage` tells whether there are more, and `totalDocs` is there when the read asked
+   * for a count. Absent on the document that create and update return, and when the read left
+   * it out (`joins: false`, `select`).
+   */
+  refunds?: {
+    docs?: (Id | Refund)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
   /**
    * Version number for optimistic locking (auto-incremented on updates)
    */

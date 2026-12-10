@@ -19,6 +19,7 @@ Provider webhooks keep payment, invoice and refund statuses in sync.
 - [Webhooks](#webhooks)
 - [API Reference](#api-reference)
 - [Troubleshooting](#troubleshooting)
+- [Upgrading](#upgrading)
 - [Development](#development)
 
 ## Installation
@@ -307,7 +308,7 @@ operation keeps the default.
 | `returnToken` | Random token set on create, read-only |
 | `invoice` | Linked invoice |
 | `providerData` | `{ raw, timestamp, provider }`: the provider's response, read-only |
-| `refunds` | The payment's refunds, read-only |
+| `refunds` | The payment's refunds as a [join](#reading-a-payments-refunds): `{ docs, hasNextPage }`, computed on read, not stored |
 | `version` | Bumped on every update for optimistic locking |
 
 - Creating a payment calls the provider's `initPayment`. An invalid amount or currency is rejected.
@@ -318,6 +319,41 @@ operation keeps the default.
   database, so it also holds without a replica set (no transactions).
 - Redirect URL priority: `payment.redirectUrl` > the provider's `redirectUrl` / `returnUrl` > the
   provider's default.
+
+#### Reading a payment's refunds
+
+`payment.refunds` is a Payload [join field](https://payloadcms.com/docs/fields/join) on the refunds
+collection's `payment` relationship. Nothing is stored on the payment: every read looks the refunds
+up, so the list always matches the refunds collection.
+
+```typescript
+const payment = await payload.findByID({ collection: 'payments', id, depth: 0 })
+payment.refunds // { docs: [refundId, …], hasNextPage: false }, oldest first
+
+// Refund documents instead of ids: depth 1 or higher
+// More than 10, or all of them: ask for another limit (0 = no limit)
+const full = await payload.findByID({
+  collection: 'payments',
+  id,
+  depth: 1,
+  joins: { refunds: { limit: 0 } },
+})
+```
+
+- `docs` holds at most 10 refunds unless the read sets `joins.refunds.limit`; `hasNextPage` is
+  `true` when there are more. `joins.refunds` also takes `sort`, `where`, `page` and `count`
+  (which adds `totalDocs`). Over REST: `?joins[refunds][limit]=0`.
+- `docs` are ids at `depth: 0` and refund documents from `depth: 1`.
+- The field is missing from the document that `payload.create` and `payload.update` return, and
+  therefore from `doc` in your own `afterChange` hooks, and from reads with `joins: false` or a
+  `select` that leaves it out. Read the payment again, or query the refunds collection:
+  `payload.find({ collection: 'refunds', where: { payment: { equals: id } } })`.
+- It cannot be written. `refunds` in the data of a create or update is ignored; a refund belongs
+  to a payment through its own `payment` field.
+- Payments can be queried by their refunds: `where: { 'refunds.status': { equals: 'failed' } }`.
+
+The plugin itself never reads this field: refund totals, the refundable amount and the payment's
+`refunded` / `partially_refunded` status are computed from the refunds collection.
 
 **Finding the payment on your return page (`{returnToken}`).** The return URL is sent to the
 provider while the payment is being created, before it has a database id, so there is no
@@ -567,9 +603,9 @@ await payload.create({
 
 ## Transactions
 
-The collection hooks keep related documents in step: a refund is added to its payment's `refunds`
-and moves the payment to `partially_refunded` / `refunded`, an invoice created with a `payment`
-links that payment back, and a payment and its invoice mark each other paid. These writes use the
+The collection hooks keep related documents in step: a refund that succeeds moves its payment to
+`partially_refunded` / `refunded`, an invoice created with a `payment` links that payment back, and
+a payment and its invoice mark each other paid. These writes use the
 request that triggered them, so on a database with transactions (Postgres, MongoDB on a replica
 set, SQLite with `transactionOptions`) they are committed or rolled back together with the
 document being saved.
@@ -588,9 +624,11 @@ deleting an invoice clears `payment.invoice`, and a payment that has refunds can
 refund without a `providerId` still needs its payment: it is a request to pay money back, and is
 rejected when there is no payment to refund.
 
-On MongoDB two requests that change the same payment at the same time (two refunds of one payment,
-for example) can now collide: MongoDB aborts one of them with a write conflict instead of letting
-the later write silently overwrite the earlier one. Retry the failed request.
+On MongoDB two requests that change the same payment at the same time (two refunds of one payment
+that both succeed, for example) can collide: MongoDB aborts one of them with a write conflict
+instead of letting the later write silently overwrite the earlier one. Retry the failed request.
+Creating a refund no longer writes to its payment, so refunds that are only being reserved or
+recorded as `pending` / `processing` do not collide.
 
 ## Webhooks
 
@@ -668,6 +706,9 @@ type PaymentProvider = {
 - **Mollie "invalid URL":** Mollie needs public HTTPS URLs. Set a [server URL](#server-url), for
   example an ngrok URL during development.
 - **Invoice not marked paid:** the payment needs `invoice` set and must reach `succeeded`.
+- **After upgrading from 0.7.0 or older on MongoDB, updating a payment that has refunds fails with
+  `Cannot set properties of undefined (setting '0')`:** the payment still holds the refund list
+  those versions stored. Remove it as described under [Upgrading](#upgrading).
 - **Postgres, version 0.7.0 or older: creating a refund or an invoice with `payment` set hangs, or
   a refunded payment stays `succeeded`:** upgrade. Those versions updated the payment on a second
   database connection, outside the request's transaction. That update waited for a row lock the
@@ -680,6 +721,49 @@ type PaymentProvider = {
   the next time one of its refunds changes status.
 - **Test checkout says "session not found":** test sessions live in memory and are lost on restart.
   Create a new payment.
+
+## Upgrading
+
+### From 0.7.0 or older: `payment.refunds` is a join
+
+Up to 0.7.0 the payment stored a list of refund ids in `refunds`, which a hook rewrote for every
+new refund. It is now a join field (see [Reading a payment's refunds](#reading-a-payments-refunds)).
+No refund is lost: the refunds collection always had each refund's `payment`, and the join reads
+that.
+
+**Your code.** `payment.refunds` was an array of ids (or refund documents) and is now
+`{ docs, hasNextPage }`. Replace `payment.refunds` with `payment.refunds?.docs ?? []`, and mind the
+limit of 10 and the cases where the field is absent. Code that wrote the list can drop that write.
+
+**Postgres and SQLite.** The stored list lived in the `payments_rels` table (column `refunds_id`),
+which the schema no longer has. With migrations (production), create and run one after upgrading:
+
+```bash
+pnpm payload migrate:create payment_refunds_join
+pnpm payload migrate
+```
+
+The generated migration drops `payments_rels` (or only its `refunds_id` column, when you extended
+the payments collection with another relationship that uses the table) and with it the stored
+lists. Without the migration the table stays behind unused, which does no harm. In development,
+where the adapter pushes the schema, Payload asks you to confirm dropping the table.
+
+**MongoDB.** There is no schema to migrate, but the stored arrays stay in the payment documents and
+**must be removed**. Reads are fine (the join replaces the stored value), but updating a payment
+that still has a non-empty stored list fails with `Cannot set properties of undefined (setting
+'0')`, and so does reading it with `joins: false`. Deploy this together with the new version, as a
+[migration](https://payloadcms.com/docs/database/migrations) or a one-off script:
+
+```typescript
+// `payments` is your payments collection slug
+await payload.db.collections.payments.collection.updateMany(
+  { refunds: { $exists: true } },
+  { $unset: { refunds: '' } },
+)
+```
+
+or in `mongosh`: `db.payments.updateMany({ refunds: { $exists: true } }, { $unset: { refunds: '' } })`.
+Instances still running 0.7.0 keep writing the list, so run it again once they are gone.
 
 ## Development
 

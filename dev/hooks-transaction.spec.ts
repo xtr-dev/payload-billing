@@ -1,5 +1,5 @@
-// The collection hooks update related documents (a payment's refund list and refund status, the
-// link between an invoice and its payment) as part of the request that triggers them. On a
+// The collection hooks update related documents (a payment's refund status, the link between
+// an invoice and its payment) as part of the request that triggers them. On a
 // database with transactions that means: the related write is committed or rolled back together
 // with the document being saved, and a request never waits on a row lock it holds itself.
 // The Postgres run (`pnpm test:postgres`) exercises the transactional half; SQLite, which runs
@@ -14,7 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
 import type { Invoice, Payment, Refund } from '../src/index'
 
-import { refundPayment } from '../src/index'
+import { processRefund, refundPayment } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
 import { runHookSideEffect } from '../src/utils/sideEffect'
 import { usesPostgres } from './helpers/databaseAdapter'
@@ -50,6 +50,9 @@ const paidPayment = async (amount = 5000) => {
 
 const reload = async (id: Payment['id']) =>
   (await payload.findByID({ id, collection: 'payments', depth: 0 })) as unknown as Payment
+
+/** The ids in the payment's `refunds` join, as read at depth 0. */
+const refundIdsOn = (payment: Payment) => payment.refunds?.docs ?? []
 
 const refundsOf = async (id: Payment['id']) =>
   (await payload.find({ collection: 'refunds', depth: 0, where: { payment: { equals: id } } }))
@@ -137,21 +140,21 @@ describe('runHookSideEffect', () => {
 })
 
 describe('related documents are written in the request that triggers them', () => {
-  test('every refund is added to its payment, and the payment status follows partial and full refunds', async () => {
+  test('every refund shows on its payment, and the payment status follows partial and full refunds', async () => {
     const payment = await paidPayment(5000)
 
     const first = await refundPayment(payload, { amount: 2000, paymentId: payment.id })
     let stored = await reload(payment.id)
-    expect(stored.refunds).toEqual([first.id])
+    expect(refundIdsOn(stored)).toEqual([first.id])
     expect(stored.status).toBe('partially_refunded')
 
     const second = await refundPayment(payload, { paymentId: payment.id })
     stored = await reload(payment.id)
-    expect(stored.refunds).toEqual([first.id, second.id])
+    expect(refundIdsOn(stored)).toEqual([first.id, second.id])
     expect(stored.status).toBe('refunded')
   })
 
-  test('parallel refunds with one idempotency key pay out once and leave one refund on the payment', async () => {
+  test('parallel refunds with one idempotency key pay out once and show one refund on the payment', async () => {
     const payment = await paidPayment(5000)
     const results = await Promise.all(
       [1, 2, 3].map(() => refundPayment(payload, { idempotencyKey: `parallel-${payment.id}`, paymentId: payment.id })),
@@ -161,13 +164,7 @@ describe('related documents are written in the request that triggers them', () =
     expect(await refundsOf(payment.id)).toHaveLength(1)
     const stored = await reload(payment.id)
     expect(stored.status).toBe('refunded')
-    // Without transactions a caller that lost the race can find the winner's refund and settle
-    // it while the winner's request is still adding it to the payment. The two payment updates
-    // then overlap and the later one can write back the list it read before. With transactions
-    // the loser waits for the winner's commit, so the list is checked there only.
-    if (usesPostgres) {
-      expect(stored.refunds).toEqual([results[0].id])
-    }
+    expect(refundIdsOn(stored)).toEqual([results[0].id])
   })
 
   test('an invoice created with a payment links the payment back, and paying the invoice settles the payment', async () => {
@@ -227,13 +224,35 @@ describe.runIf(usesPostgres)('with transactions, a failing side effect fails the
           data: { amount: 5000, currency: 'EUR', payment: payment.id, providerId: `re_${payment.id}`, status: 'succeeded' } as any,
         }),
       ).rejects.toThrow('payment update refused')
-      await expect(refundPayment(payload, { paymentId: payment.id })).rejects.toThrow('payment update refused')
     })
 
     expect(await refundsOf(payment.id)).toHaveLength(0)
     const stored = await reload(payment.id)
     expect(stored.status).toBe('succeeded')
-    expect(stored.refunds ?? []).toEqual([])
+    expect(refundIdsOn(stored)).toEqual([])
+  })
+
+  test('a refund whose result cannot be stored stays a pending reservation that a retry completes', async () => {
+    const payment = await paidPayment(5000)
+
+    // Reserving the refund does not write to the payment, so it commits. The provider then
+    // pays, and storing that answer fails together with the payment's status update.
+    await whilePaymentUpdatesFail(payment.id, async () => {
+      await expect(refundPayment(payload, { paymentId: payment.id })).rejects.toThrow('payment update refused')
+    })
+
+    const [reserved] = await refundsOf(payment.id)
+    expect(reserved).toMatchObject({ amount: 5000, status: 'pending' })
+    expect(reserved.providerId ?? null).toBeNull()
+    expect((await reload(payment.id)).status).toBe('succeeded')
+
+    // The retry sends the same idempotency key, so the provider does not pay a second time
+    const retried = await processRefund(payload, reserved.id)
+    expect(retried.status).toBe('succeeded')
+    expect(await refundsOf(payment.id)).toHaveLength(1)
+    const stored = await reload(payment.id)
+    expect(stored.status).toBe('refunded')
+    expect(refundIdsOn(stored)).toEqual([reserved.id])
   })
 
   test('an invoice whose payment cannot be linked back is not stored', async () => {
@@ -272,7 +291,7 @@ describe.runIf(usesPostgres)('with transactions, a failing side effect fails the
     expect(await refundsOf(payment.id)).toHaveLength(0)
     const stored = await reload(payment.id)
     expect(stored.status).toBe('succeeded')
-    expect(stored.refunds ?? []).toEqual([])
+    expect(refundIdsOn(stored)).toEqual([])
   })
 })
 

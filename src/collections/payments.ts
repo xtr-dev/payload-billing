@@ -137,14 +137,19 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       },
     },
     {
+      // Not stored on the payment: Payload computes it on read from the refunds whose
+      // `payment` field points here. A list kept on the payment had to be rewritten by a hook
+      // on every refund, and two refunds saved at the same moment could each write back the
+      // list they had read, losing the other's entry.
       name: 'refunds',
-      type: 'relationship',
+      type: 'join',
       admin: {
-        position: 'sidebar',
-        readOnly: true,
+        defaultColumns: ['amount', 'currency', 'status', 'createdAt'],
+        description: 'Refunds of this payment, oldest first',
       },
-      hasMany: true,
-      relationTo: refundsSlug,
+      collection: refundsSlug,
+      defaultSort: 'createdAt',
+      on: 'payment',
     },
     {
       name: 'version',

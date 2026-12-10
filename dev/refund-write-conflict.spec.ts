@@ -18,6 +18,7 @@ import type { Payment, Refund } from '../src/index'
 
 import { processRefund, refundPayment } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
+import { applyProviderRefund } from '../src/providers/refunds'
 import { usesTransactions } from './helpers/databaseAdapter'
 import { isTransientTransactionError } from '../src/utils/transientError'
 
@@ -330,6 +331,31 @@ describe('deriving the payment status next to another request', () => {
 
       expect(conflicts).toBe(2)
       expect(refund.status).toBe('succeeded')
+      expect(await paymentStatus(payment.id)).toBe('refunded')
+    },
+  )
+
+  test.skipIf(!usesTransactions)(
+    'a refund reported by the provider is applied again when taking the payment was a write conflict',
+    async () => {
+      const payment = await paidPayment(5000)
+      const refund = await processingRefund(payment, 5000)
+      const realUpdateOne = payload.db.updateOne.bind(payload.db)
+      let conflicts = 0
+      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
+        if (takesPayment(args) && conflicts++ === 0) {throw writeConflict()}
+        return realUpdateOne(args)
+      }) as any)
+
+      const applied = await applyProviderRefund(payload, useBillingPlugin(payload)!.config, payment, {
+        amount: 5000,
+        currency: 'EUR',
+        providerId: refund.providerId as string,
+        status: 'succeeded',
+      })
+
+      expect(conflicts).toBe(2)
+      expect(applied).toMatchObject({ id: refund.id, status: 'succeeded' })
       expect(await paymentStatus(payment.id)).toBe('refunded')
     },
   )

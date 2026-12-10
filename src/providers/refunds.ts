@@ -319,8 +319,32 @@ export async function processPendingRefunds(payload: Payload, pluginConfig: Bill
  * provider refund id, then on the idempotency key (a document whose submit succeeded at the
  * provider but whose providerId was never stored). Unknown refunds, e.g. made by staff in
  * the provider dashboard, are recorded.
+ *
+ * On MongoDB the write is aborted with a write conflict when another refund of the payment
+ * settles at that moment, because both requests write the payment before deriving its status.
+ * Nothing was stored then, so the whole step is run again after a short wait, starting with
+ * the lookup. The webhook that calls this answers the provider with success either way, so an
+ * error here would not make the provider report the refund again.
  */
 export async function applyProviderRefund(
+  payload: Payload,
+  pluginConfig: BillingPluginConfig,
+  payment: Payment,
+  reported: ProviderRefund,
+): Promise<Refund | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await applyProviderRefundOnce(payload, pluginConfig, payment, reported)
+    } catch (error) {
+      const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
+      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
+      await wait(delay)
+    }
+  }
+}
+
+/** One attempt of {@link applyProviderRefund}: looks the refund up and writes what changed. */
+async function applyProviderRefundOnce(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   payment: Payment,

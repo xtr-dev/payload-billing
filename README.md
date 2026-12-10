@@ -502,7 +502,13 @@ refund.status      // 'processing' until Mollie settles it, then 'succeeded' | '
   move forward, so a late webhook can't undo a later state. Without webhooks, poll with
   `syncOpenRefunds(payload)`.
 - **Payment status:** follows the succeeded refunds (`partially_refunded` / `refunded`). Mollie keeps
-  reporting such a payment as `paid`; the webhook no longer resets it to `succeeded`.
+  reporting such a payment as `paid`; the webhook no longer resets it to `succeeded`. Refunds of one
+  payment that succeed at the same moment are all counted: in a database transaction the request
+  that settles a refund first writes the payment (only its `updatedAt`), so a second request waits
+  for the first on Postgres, and is aborted with a write conflict on MongoDB. `refundPayment` and
+  `processRefund` run that request again themselves. Your own `payload.update` of a refund's
+  status can get that write conflict on MongoDB; repeat it. The wait on Postgres assumes the
+  default isolation level, read committed.
 - **Idempotency:** every refund has an `idempotencyKey` (yours, or generated) that is sent to
   Mollie as `Idempotency-Key` and stored in the refund's metadata, and `refundPayment` with a key
   you've used returns the existing refund, also when several calls with that key run at the same

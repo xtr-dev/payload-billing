@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import type { Payment, Refund } from '../src/index'
 
+import { usesMongoDB } from './helpers/databaseAdapter'
+
 let payload: Payload
 
 beforeAll(async () => {
@@ -166,3 +168,25 @@ describe('payment.refunds', () => {
     expect(found.docs.map((doc) => doc.id)).toEqual([payment.id])
   })
 })
+
+// Only MongoDB keeps a value the schema no longer has: the list of refund ids that versions up
+// to 0.7.0 stored on the payment stays in the document. On the SQL adapters it lived in a table
+// of its own, which the upgrade migration drops, so there is nothing to test there.
+describe.runIf(usesMongoDB)('a payment that still holds the refund list of an older version', () => {
+  test('reads and updates normally once the stored list is unset, as the upgrade notes say', async () => {
+    const payment = await paidPayment()
+    const refund = await recordRefund(payment, 100)
+    const model = (payload.db as any).collections.payments
+    // What 0.7.0 left in the document; goes past Payload, which has no way to store it any more
+    await model.collection.updateOne({ _id: model.base.Types.ObjectId.createFromHexString(String(payment.id)) }, {
+      $set: { refunds: [model.base.Types.ObjectId.createFromHexString(String(refund.id))] },
+    })
+
+    // The upgrade step from the README
+    await model.collection.updateMany({ refunds: { $exists: true } }, { $unset: { refunds: '' } })
+
+    await payload.update({ id: payment.id, collection: 'payments', data: { description: 'After the upgrade' } as any })
+    expect((await read(payment.id)).refunds).toEqual({ docs: [refund.id], hasNextPage: false })
+  })
+})
+

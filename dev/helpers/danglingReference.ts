@@ -2,7 +2,7 @@ import type { Payload } from 'payload'
 
 import { sql } from '@payloadcms/db-postgres'
 
-import { usesPostgres } from './databaseAdapter'
+import { usesMongoDB, usesPostgres } from './databaseAdapter'
 
 /**
  * Makes this Payload instance's database stop enforcing foreign keys, so that deleting a
@@ -15,6 +15,11 @@ import { usesPostgres } from './databaseAdapter'
  * that runs after it.
  */
 export async function stopEnforcingForeignKeys(payload: Payload): Promise<void> {
+  // MongoDB has no foreign keys to begin with
+  if (usesMongoDB) {
+    return
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = payload.db as any
 

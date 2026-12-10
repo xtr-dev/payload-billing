@@ -21,6 +21,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # MongoDB server version that mongodb-memory-server downloads for "Test (MongoDB)".
+  # Pinned so the cached binary below stays valid until this line changes.
+  MONGOMS_VERSION: 7.0.14
+
 jobs:
   check:
     name: ${{ matrix.task.name }}
@@ -35,6 +40,13 @@ jobs:
             run: pnpm lint
           - name: Test
             run: pnpm test
+          # The same tests on an in-memory MongoDB replica set. A replica set is what makes
+          # Payload's MongoDB adapter use transactions; there a hook's writes join the
+          # request's transaction and concurrent writes to one document end in a write
+          # conflict, neither of which the SQLite run shows.
+          - name: Test (MongoDB)
+            run: pnpm test:mongo
+            mongodb: true
           - name: Build and verify packed exports
             run: pnpm test:pack
     steps:
@@ -53,8 +65,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Saves downloading the MongoDB server binary (about 100 MB) on every run.
+      - name: Cache MongoDB binary
+        if: matrix.task.mongodb
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mongodb-binaries
+          key: mongodb-binaries-${{ runner.os }}-${{ env.MONGOMS_VERSION }}
+
       - name: ${{ matrix.task.name }}
         run: ${{ matrix.task.run }}
+        env:
+          # Where mongodb-memory-server keeps its download; only "Test (MongoDB)" uses it.
+          MONGOMS_DOWNLOAD_DIR: ${{ runner.temp }}/mongodb-binaries
 
   # The same tests on a Postgres server. Postgres is the adapter that always runs Payload's
   # operations in a transaction, so this is where work the plugin does outside the request's

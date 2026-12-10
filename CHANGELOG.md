@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.0](https://github.com/xtr-dev/payload-billing/compare/v0.7.0...v0.8.0) - 2026-12-10
+
+### Breaking
+- **payments:** derive payment.refunds with a join field ([#126](https://github.com/xtr-dev/payload-billing/issues/126)) ([8ad99ee](https://github.com/xtr-dev/payload-billing/commit/8ad99eea6a5fe1e48d327f0a96ed94d4e2828ab2))
+- run hook side effects inside the request's transaction ([#124](https://github.com/xtr-dev/payload-billing/issues/124)) ([21a6a71](https://github.com/xtr-dev/payload-billing/commit/21a6a71dd7ca02aa2dacb8f16228810664ba2e25))
+
+### Fixes
+- **refunds:** parallel refundPayment calls with one idempotency key return one refund on MongoDB ([#128](https://github.com/xtr-dev/payload-billing/issues/128)) ([cf45a42](https://github.com/xtr-dev/payload-billing/commit/cf45a4268b2a7bc7df0c2145dbedf77839fe6f70))
+- save a payment, invoice or refund whose related document no longer exists ([#125](https://github.com/xtr-dev/payload-billing/issues/125)) ([db5d007](https://github.com/xtr-dev/payload-billing/commit/db5d00710e2bf1a0020a83d60cb4c4fc433d09cf))
+
+### Other
+- run the integration tests on a MongoDB replica set ([#127](https://github.com/xtr-dev/payload-billing/issues/127)) ([14362be](https://github.com/xtr-dev/payload-billing/commit/14362beb4b1d932d6bba5b827f96cd71df3600fd))
+- run the integration tests on Postgres ([#123](https://github.com/xtr-dev/payload-billing/issues/123)) ([188a8d8](https://github.com/xtr-dev/payload-billing/commit/188a8d8169ace185556ec551a3c258c41f97c2cf))
+
 ## [0.7.0](https://github.com/xtr-dev/payload-billing/compare/v0.6.0...v0.7.0) - 2026-11-28
 
 ### Features

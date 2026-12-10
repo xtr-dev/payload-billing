@@ -579,6 +579,15 @@ the transaction back as soon as an operation in it fails, so there is no saved d
 return. On a database without transactions (SQLite by default, MongoDB without a replica set) the
 failure is logged and the document you saved is kept, as before.
 
+A related document that no longer exists is not such a failure. When a payment succeeds and its
+invoice has been deleted, when an invoice is marked paid (or created) and its payment is gone, or
+when a refund changes and its payment is gone, the plugin logs a warning, skips the update and
+saves your document; refund callbacks then get `payment: null`. This matters on MongoDB, which
+keeps the id of a deleted document in the documents that point at it. On Postgres and SQLite
+deleting an invoice clears `payment.invoice`, and a payment that has refunds cannot be deleted. A
+refund without a `providerId` still needs its payment: it is a request to pay money back, and is
+rejected when there is no payment to refund.
+
 On MongoDB two requests that change the same payment at the same time (two refunds of one payment,
 for example) can now collide: MongoDB aborts one of them with a write conflict instead of letting
 the later write silently overwrite the earlier one. Retry the failed request.

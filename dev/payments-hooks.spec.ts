@@ -26,6 +26,9 @@ const createPayload = () => {
     logger: {
       child: vi.fn(() => logger),
     },
+    // The linked invoice exists unless a test says otherwise; the afterChange hook looks it
+    // up before updating it.
+    findByID: vi.fn(({ id }) => Promise.resolve({ id })),
     update: vi.fn(),
   } as any
 }
@@ -246,6 +249,18 @@ describe('payments afterChange hook', () => {
       doc: { id: 'pay1', status: 'succeeded' },
     })
 
+    expect(payload.update).not.toHaveBeenCalled()
+  })
+
+  test('skips the invoice update when the invoice does not exist', async () => {
+    const payload = createPayload()
+    payload.findByID.mockResolvedValue(null)
+
+    await runAfterChange({ payload })
+
+    expect(payload.findByID).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'inv1', collection: 'invoices', disableErrors: true }),
+    )
     expect(payload.update).not.toHaveBeenCalled()
   })
 

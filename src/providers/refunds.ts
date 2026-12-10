@@ -405,6 +405,68 @@ export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPlu
 }
 
 /**
+ * How often a request without a transaction derives the payment's status again after writing
+ * it. One more round is enough whenever a concurrent refund got in between; the limit only
+ * stops refunds that keep changing from holding one request forever.
+ */
+const MAX_STATUS_ROUNDS = 5
+
+/** True when `req` carries a database transaction that the request's reads and writes join. */
+const inTransaction = (req?: RequestOption): req is { transactionID: number | string } & RequestOption =>
+  // Only a string or number identifies a transaction. On an adapter without transactions
+  // Payload leaves a promise that resolved to null here, which is not one.
+  typeof req?.transactionID === 'string' || typeof req?.transactionID === 'number'
+
+/**
+ * Makes the transaction of `req` the only one that can derive the status of this payment until
+ * it ends, by writing the payment document before anything is summed.
+ *
+ * Without it, two requests that settle the last two refunds of a payment at the same moment
+ * each sum the succeeded refunds without the other's refund, which is not committed yet, and
+ * both leave the payment `partially_refunded` although it is refunded in full. With it:
+ *
+ * - Postgres makes the second transaction wait at this write for the row lock of the first.
+ *   Under read committed (the adapter's default) the statements after the wait see what the
+ *   first one committed, so the second sum includes both refunds.
+ * - MongoDB aborts the second transaction with a write conflict, whether the first is still
+ *   open or committed after the second one's snapshot was taken. The caller runs the request
+ *   again (`storeRefundOutcome` does), and that run reads both refunds.
+ *
+ * The write goes straight to the database adapter, so no hook of the payments collection runs,
+ * and it only sets `updatedAt`: any other field could put back a value that another request
+ * changed since this one read the payment.
+ *
+ * A failed write has broken the transaction on the database's side (MongoDB aborts it on a
+ * write conflict, Postgres refuses every further statement), so it is rolled back and taken
+ * off `req` here, as Payload does when a Local API call fails. Callers see from the missing
+ * transaction that the request as a whole has failed.
+ */
+async function lockPaymentForRefundStatus(
+  payload: Payload,
+  paymentsSlug: CollectionSlug,
+  id: Payment['id'],
+  req: { transactionID: number | string } & RequestOption,
+): Promise<void> {
+  try {
+    await payload.db.updateOne({
+      id: toPayloadId(id),
+      collection: paymentsSlug,
+      data: { updatedAt: new Date().toISOString() },
+      req,
+      returning: false,
+    })
+  } catch (error) {
+    try {
+      await payload.db.rollbackTransaction(req.transactionID)
+    } catch {
+      // The database may have ended the transaction already; the write's error is what counts
+    }
+    delete (req as RequestOption).transactionID
+    throw error
+  }
+}
+
+/**
  * Derive the payment's refunded / partially_refunded status from its succeeded refunds.
  * Only touches payments that are paid or already (partially) refunded. A payment that does not
  * exist (deleted while its refunds were kept) is skipped with a warning.
@@ -413,6 +475,17 @@ export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPlu
  * collection's afterChange hook does): inside a transaction that refund is only visible to the
  * request itself, and the payment row is locked by it, so without `req` the sum would miss the
  * refund and the payment update would wait for a lock the request holds.
+ *
+ * Refunds of one payment can settle in several requests at the same moment, and the status has
+ * to come out as the sum of all of them:
+ *
+ * - In a transaction the payment is locked first (see `lockPaymentForRefundStatus`), so the
+ *   requests derive the status one after the other, each seeing the refunds of those before it.
+ * - Without a transaction (SQLite by default, MongoDB without a replica set) every write is
+ *   visible to everyone at once, but another request's refund can land between this request's
+ *   sum and its status write, which would then store a status that is already out of date. So
+ *   after writing, the status is derived again until it matches what is stored. Whichever
+ *   request writes the status last has summed after every refund was stored.
  */
 export async function updatePaymentRefundStatus(
   payload: Payload,
@@ -421,28 +494,42 @@ export async function updatePaymentRefundStatus(
   req?: RequestOption,
 ): Promise<void> {
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-  // disableErrors: a missing payment comes back as null instead of a NotFound error, which
-  // would end the transaction of `req` and with it the refund that request is saving.
-  const payment = (await payload.findByID({
-    id: toPayloadId(id),
-    collection: paymentsSlug,
-    depth: 0,
-    disableErrors: true,
-    req,
-  })) as null | Payment
-  if (!payment) {
-    createContextLogger(payload, 'Refunds').warn(
-      `Payment ${id} does not exist; its refund status was not updated`,
-    )
-    return
-  }
-  if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
-    return
-  }
-  const refunded = await sumRefunds(payload, pluginConfig, payment.id, ['succeeded'], undefined, req)
-  const next: Payment['status'] =
-    refunded >= payment.amount ? 'refunded' : refunded > 0 ? 'partially_refunded' : 'succeeded'
-  if (next !== payment.status) {
+  let locked = false
+  for (let round = 0; round < MAX_STATUS_ROUNDS; round++) {
+    // disableErrors: a missing payment comes back as null instead of a NotFound error, which
+    // would end the transaction of `req` and with it the refund that request is saving.
+    const payment = (await payload.findByID({
+      id: toPayloadId(id),
+      collection: paymentsSlug,
+      depth: 0,
+      disableErrors: true,
+      req,
+    })) as null | Payment
+    if (!payment) {
+      createContextLogger(payload, 'Refunds').warn(
+        `Payment ${id} does not exist; its refund status was not updated`,
+      )
+      return
+    }
+    if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
+      return
+    }
+    if (inTransaction(req) && !locked) {
+      await lockPaymentForRefundStatus(payload, paymentsSlug, payment.id, req)
+      locked = true
+      // Read the payment again: while this request waited for the lock, the one that held it
+      // may have changed the status.
+      continue
+    }
+    const refunded = await sumRefunds(payload, pluginConfig, payment.id, ['succeeded'], undefined, req)
+    const next: Payment['status'] =
+      refunded >= payment.amount ? 'refunded' : refunded > 0 ? 'partially_refunded' : 'succeeded'
+    if (next === payment.status) {
+      return
+    }
     await payload.update({ collection: paymentsSlug, data: { status: next }, id: toPayloadId(payment.id), req })
+    if (locked) {
+      return
+    }
   }
 }

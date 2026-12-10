@@ -18,6 +18,7 @@ import type { Payment, Refund } from '../src/index'
 
 import { processRefund, refundPayment } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
+import { usesTransactions } from './helpers/databaseAdapter'
 import { isTransientTransactionError } from '../src/utils/transientError'
 
 let payload: Payload
@@ -115,12 +116,223 @@ describe('parallel refundPayment calls', () => {
     expect(first.id).not.toBe(second.id)
     expect([first.status, second.status]).toEqual(['succeeded', 'succeeded'])
     expect((await refundsOf(payment.id)).map((refund) => refund.status)).toEqual(['succeeded', 'succeeded'])
-    // The payment's status is left out on purpose. Both refunds update it from their own
-    // request; MongoDB aborts one of the two writes and the retry sees both refunds, but under
-    // Postgres's read-committed isolation each request sums the succeeded refunds without the
-    // other's uncommitted one, so the payment can end as `partially_refunded` until one of its
-    // refunds changes again.
+    expect(await paymentStatus(payment.id)).toBe('refunded')
   })
+})
+
+// A payment's refunded / partially_refunded status is derived from the sum of its succeeded
+// refunds by the request that settles a refund. When two refunds settle at the same moment,
+// each request has to count the other's refund as well, whichever database it runs on: with
+// transactions neither sees what the other has not committed yet.
+describe('refunds of one payment that succeed at the same moment', () => {
+  /**
+   * Makes the requests that settle `count` refunds overlap. `onRefundSucceeded` runs at the end
+   * of the refund's afterChange hook, after the payment's status was derived and, on a database
+   * with transactions, before the request commits. Every request is held there until all of them
+   * have arrived, so none commits before the others have derived the status. A request that
+   * (correctly) cannot get that far while another is still open never arrives, so the hold also
+   * ends after `holdMs`.
+   */
+  const holdSucceededRefundsTogether = (count: number, holdMs = 150) => {
+    let arrived = 0
+    let release: () => void = () => {}
+    const allArrived = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    useBillingPlugin(payload)!.config.hooks = {
+      onRefundSucceeded: async () => {
+        arrived++
+        if (arrived >= count) {release()}
+        await Promise.race([allArrived, new Promise((resolve) => setTimeout(resolve, holdMs))])
+      },
+    }
+  }
+
+  const succeededTotal = async (id: Payment['id']) =>
+    (await refundsOf(id))
+      .filter((refund) => refund.status === 'succeeded')
+      .reduce((sum, refund) => sum + refund.amount, 0)
+
+  test('two partial refunds that together cover the payment leave it refunded', async () => {
+    const payment = await paidPayment(5000)
+    holdSucceededRefundsTogether(2)
+
+    const refunds = await Promise.all([
+      refundPayment(payload, { amount: 2000, idempotencyKey: `held-a-${payment.id}`, paymentId: payment.id }),
+      refundPayment(payload, { amount: 3000, idempotencyKey: `held-b-${payment.id}`, paymentId: payment.id }),
+    ])
+
+    expect(refunds.map((refund) => refund.status)).toEqual(['succeeded', 'succeeded'])
+    expect(await succeededTotal(payment.id)).toBe(5000)
+    expect(await paymentStatus(payment.id)).toBe('refunded')
+  })
+
+  test('the last two refunds of an already partially refunded payment leave it refunded', async () => {
+    // Neither request changes the status it sees (partially_refunded stays partially_refunded
+    // when it counts only its own refund), so neither writes the payment unless it first makes
+    // sure it is the only one deriving the status.
+    const payment = await paidPayment(5000)
+    await refundPayment(payload, { amount: 1000, paymentId: payment.id })
+    expect(await paymentStatus(payment.id)).toBe('partially_refunded')
+    holdSucceededRefundsTogether(2)
+
+    const refunds = await Promise.all([
+      refundPayment(payload, { amount: 2000, idempotencyKey: `last-a-${payment.id}`, paymentId: payment.id }),
+      refundPayment(payload, { amount: 2000, idempotencyKey: `last-b-${payment.id}`, paymentId: payment.id }),
+    ])
+
+    expect(refunds.map((refund) => refund.status)).toEqual(['succeeded', 'succeeded'])
+    expect(await succeededTotal(payment.id)).toBe(5000)
+    expect(await paymentStatus(payment.id)).toBe('refunded')
+  })
+
+  test('three refunds settling together are all counted', async () => {
+    const payment = await paidPayment(6000)
+    holdSucceededRefundsTogether(3)
+
+    const refunds = await Promise.all(
+      ['a', 'b', 'c'].map((name) =>
+        refundPayment(payload, { amount: 2000, idempotencyKey: `three-${name}-${payment.id}`, paymentId: payment.id }),
+      ),
+    )
+
+    expect(refunds.map((refund) => refund.status)).toEqual(['succeeded', 'succeeded', 'succeeded'])
+    expect(await paymentStatus(payment.id)).toBe('refunded')
+  })
+
+  test('two refunds that together exceed the payment are never both paid out', async () => {
+    // Repeated, because which of the two requests reserves and verifies first differs per run
+    for (let round = 0; round < 5; round++) {
+      const payment = await paidPayment(5000)
+
+      const refunds = await Promise.all([
+        refundPayment(payload, { amount: 3000, idempotencyKey: `over-a-${payment.id}`, paymentId: payment.id }),
+        refundPayment(payload, { amount: 3000, idempotencyKey: `over-b-${payment.id}`, paymentId: payment.id }),
+      ])
+
+      // One of them is refused, or both when each saw the other's reservation
+      const paidOut = refunds.filter((refund) => refund.status === 'succeeded')
+      expect(paidOut.length).toBeLessThanOrEqual(1)
+      expect(refunds.filter((refund) => refund.status === 'failed').length).toBe(2 - paidOut.length)
+      expect(await succeededTotal(payment.id)).toBe(paidOut.length * 3000)
+      expect(await paymentStatus(payment.id)).toBe(paidOut.length === 1 ? 'partially_refunded' : 'succeeded')
+    }
+  })
+})
+
+// What keeps the status right differs per database: in a transaction the request first takes
+// the payment (a write of its own to the payment document), without one it derives the status
+// again after writing it. These tests drive each mechanism directly.
+describe('deriving the payment status next to another request', () => {
+  /** Records a refund the provider is still working on, so settling it involves no provider call. */
+  const processingRefund = async (payment: Payment, amount: number) =>
+    (await payload.create({
+      collection: 'refunds',
+      data: {
+        amount,
+        currency: 'EUR',
+        payment: payment.id,
+        providerId: `re_status_${payment.id}_${amount}`,
+        status: 'processing',
+      } as any,
+      depth: 0,
+    })) as unknown as Refund
+
+  const settle = (refund: Refund) =>
+    payload.update({ id: refund.id, collection: 'refunds', data: { status: 'succeeded' } as any, depth: 0 })
+
+  /** True for the adapter call that takes the payment before the refunds are summed. */
+  const takesPayment = (args: { collection: string; data: Record<string, unknown> }) =>
+    args.collection === 'payments' && Object.keys(args.data).join() === 'updatedAt'
+
+  test.skipIf(usesTransactions)(
+    'without transactions, a status written after another refund settled is derived again',
+    async () => {
+      const payment = await paidPayment(5000)
+      const first = await processingRefund(payment, 2000)
+      const second = await processingRefund(payment, 3000)
+      const realUpdate = payload.update.bind(payload)
+      let statusWrites = 0
+      // The second refund settles after the first request has summed (2000 of 5000) and before
+      // it writes `partially_refunded`, which then replaces the `refunded` of the second.
+      vi.spyOn(payload, 'update').mockImplementation((async (args: any) => {
+        if (args.collection === 'payments' && args.data.status && statusWrites++ === 0) {
+          await settle(second)
+          expect(await paymentStatus(payment.id)).toBe('refunded')
+        }
+        return realUpdate(args)
+      }) as any)
+
+      await settle(first)
+
+      expect(await paymentStatus(payment.id)).toBe('refunded')
+    },
+  )
+
+  test.skipIf(!usesTransactions)('in a transaction, the payment is taken before the refunds are summed', async () => {
+    const payment = await paidPayment(5000)
+    const refund = await processingRefund(payment, 5000)
+    const order: string[] = []
+    const realUpdateOne = payload.db.updateOne.bind(payload.db)
+    vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
+      if (takesPayment(args)) {order.push('take payment')}
+      return realUpdateOne(args)
+    }) as any)
+    const realFind = payload.find.bind(payload)
+    vi.spyOn(payload, 'find').mockImplementation((async (args: any) => {
+      if (args.collection === 'refunds') {order.push('sum refunds')}
+      return realFind(args)
+    }) as any)
+
+    await settle(refund)
+
+    expect(order).toEqual(['take payment', 'sum refunds'])
+    expect(await paymentStatus(payment.id)).toBe('refunded')
+  })
+
+  test.skipIf(!usesTransactions)(
+    'in a transaction, a refund is not settled when the payment cannot be taken',
+    async () => {
+      const payment = await paidPayment(5000)
+      const refund = await processingRefund(payment, 5000)
+      const realUpdateOne = payload.db.updateOne.bind(payload.db)
+      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
+        if (takesPayment(args)) {throw new Error('payment is busy')}
+        return realUpdateOne(args)
+      }) as any)
+
+      await expect(settle(refund)).rejects.toThrow('payment is busy')
+
+      // The request was rolled back as a whole: no succeeded refund next to a payment that
+      // does not count it
+      expect((await refundsOf(payment.id)).map((stored) => stored.status)).toEqual(['processing'])
+      expect(await paymentStatus(payment.id)).toBe('succeeded')
+    },
+  )
+
+  test.skipIf(!usesTransactions)(
+    'processRefund stores the provider\'s answer again when taking the payment was a write conflict',
+    async () => {
+      const payment = await paidPayment(5000)
+      const reserved = (await payload.create({
+        collection: 'refunds',
+        data: { amount: 5000, payment: payment.id } as any,
+        depth: 0,
+      })) as unknown as Refund
+      const realUpdateOne = payload.db.updateOne.bind(payload.db)
+      let conflicts = 0
+      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
+        if (takesPayment(args) && conflicts++ === 0) {throw writeConflict()}
+        return realUpdateOne(args)
+      }) as any)
+
+      const refund = await processRefund(payload, reserved.id)
+
+      expect(conflicts).toBe(2)
+      expect(refund.status).toBe('succeeded')
+      expect(await paymentStatus(payment.id)).toBe('refunded')
+    },
+  )
 })
 
 describe('refundPayment when reserving the refund is aborted as a transient transaction error', () => {

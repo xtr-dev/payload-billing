@@ -8,7 +8,7 @@ import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
-import { runHookSideEffect } from '../utils/sideEffect'
+import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
@@ -194,6 +194,12 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
               await runHookSideEffect(req, async () => {
+                // The payment is paid whether or not its invoice still exists: a deleted invoice
+                // leaves nothing to mark, and must not make the status update fail.
+                if (!(await findSideEffectTarget(req, invoicesSlug, invoiceId))) {
+                  logger.warn(`Payment ${doc.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`)
+                  return
+                }
                 logger.info(`Payment ${doc.id} succeeded, updating invoice ${invoiceId} to paid`)
 
                 await req.payload.update({

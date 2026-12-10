@@ -12,9 +12,9 @@ import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
 import { generateInvoiceNumber } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
-import { runHookSideEffect } from '../utils/sideEffect'
+import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
-import type { Invoice } from '../plugin/types/index'
+import type { Invoice, Payment } from '../plugin/types/index'
 
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
@@ -346,6 +346,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             if (doc.payment) {
               const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
               await runHookSideEffect(req, async () => {
+                // Only a database without foreign keys stores an invoice that points at a missing
+                // payment. There is no payment to link back then, and the invoice is kept.
+                if (!(await findSideEffectTarget(req, paymentsSlug, paymentId))) {
+                  logger.warn(`Invoice ${doc.id} points at payment ${paymentId}, which does not exist; no payment was linked back`)
+                  return
+                }
                 logger.info(`Linking payment ${paymentId} back to invoice ${doc.id}`)
 
                 await req.payload.update({
@@ -374,15 +380,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               // Fetch the payment to check its status. Read inside this request's transaction:
               // when the payment's own hook marked this invoice paid, the payment's new status
               // is not committed yet and only visible there.
-              const payment = await req.payload.findByID({
-                // The payments slug is configurable: without generated types CollectionSlug is plain string
-                // and the cast looks redundant to ESLint, but tsc needs it when the host app has generated types
-                // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
-                collection: paymentsSlug as CollectionSlug,
-                id: paymentId,
-                req,
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              }) as any
+              const payment = await findSideEffectTarget<Payment>(req, paymentsSlug, paymentId)
+              if (!payment) {
+                // The invoice is paid whether or not its payment document still exists
+                logger.warn(`Invoice ${doc.id} was marked paid, but its payment ${paymentId} does not exist; no payment was updated`)
+                return
+              }
 
               // Do not overwrite a provider-reported terminal payment status.
               const terminalPaymentStatuses = [
@@ -392,7 +395,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                 'refunded',
                 'partially_refunded',
               ]
-              if (payment && !terminalPaymentStatuses.includes(payment.status)) {
+              if (!terminalPaymentStatuses.includes(payment.status)) {
                 logger.info(`Invoice ${doc.id} marked as paid, updating payment ${paymentId}`)
 
                 await req.payload.update({

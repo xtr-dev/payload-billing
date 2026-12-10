@@ -1,4 +1,4 @@
-import type { PayloadRequest } from 'payload'
+import type { CollectionSlug, PayloadRequest } from 'payload'
 
 /**
  * Runs work a collection hook does next to the document being saved (updating a related
@@ -36,4 +36,35 @@ export async function runHookSideEffect(
     }
     onIgnoredError(error)
   }
+}
+
+/**
+ * Loads the document a hook's side effect is about to change, or returns null when it does not
+ * exist (deleted since the relationship was stored, on a database that keeps the dangling id,
+ * or never there).
+ *
+ * A side effect asks this first instead of letting its update find out: an update of a missing
+ * document throws NotFound, and Payload ends the request's transaction before that error can be
+ * caught, which takes the document being saved down with it (see {@link runHookSideEffect}). A
+ * read that finds nothing leaves the transaction open. With nothing to keep in step, the side
+ * effect is skipped with a warning and the triggering write goes through; a payment that a
+ * provider reports as paid must not be refused because its invoice was deleted.
+ *
+ * Any other failure (the read itself failing, the update being rejected) is not handled here
+ * and follows the rule of `runHookSideEffect`.
+ */
+export async function findSideEffectTarget<T>(
+  req: PayloadRequest,
+  collection: CollectionSlug,
+  id: number | string,
+): Promise<null | T> {
+  const doc = await req.payload.findByID({
+    id,
+    collection,
+    depth: 0,
+    // Returns null for a missing document instead of throwing
+    disableErrors: true,
+    req,
+  })
+  return (doc ?? null) as null | T
 }

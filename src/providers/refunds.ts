@@ -372,7 +372,8 @@ export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPlu
 
 /**
  * Derive the payment's refunded / partially_refunded status from its succeeded refunds.
- * Only touches payments that are paid or already (partially) refunded.
+ * Only touches payments that are paid or already (partially) refunded. A payment that does not
+ * exist (deleted while its refunds were kept) is skipped with a warning.
  *
  * Pass `req` when the refund whose status changed is being saved by that request (the refunds
  * collection's afterChange hook does): inside a transaction that refund is only visible to the
@@ -386,7 +387,21 @@ export async function updatePaymentRefundStatus(
   req?: RequestOption,
 ): Promise<void> {
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-  const payment = (await payload.findByID({ collection: paymentsSlug, depth: 0, id: toPayloadId(id), req })) as Payment
+  // disableErrors: a missing payment comes back as null instead of a NotFound error, which
+  // would end the transaction of `req` and with it the refund that request is saving.
+  const payment = (await payload.findByID({
+    id: toPayloadId(id),
+    collection: paymentsSlug,
+    depth: 0,
+    disableErrors: true,
+    req,
+  })) as null | Payment
+  if (!payment) {
+    createContextLogger(payload, 'Refunds').warn(
+      `Payment ${id} does not exist; its refund status was not updated`,
+    )
+    return
+  }
   if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
     return
   }

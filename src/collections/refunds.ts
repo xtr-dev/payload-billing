@@ -9,7 +9,7 @@ import { updatePaymentRefundStatus, validateRefundRequest } from '../providers/r
 import { createContextLogger } from '../utils/logger'
 import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
-import { runHookSideEffect } from '../utils/sideEffect'
+import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
 /**
  * Calls the host's refund callbacks for a status change. Runs as the last step of the refunds
@@ -39,7 +39,9 @@ async function callRefundStatusCallbacks(
   await runHookSideEffect(
     req,
     async () => {
-      payment = (await req.payload.findByID({ collection: paymentsSlug, depth: 0, id: paymentId, req })) as Payment
+      // A refund can outlive its payment on a database without foreign keys; the callbacks
+      // then get `payment: null`.
+      payment = await findSideEffectTarget<Payment>(req, paymentsSlug, paymentId)
     },
     (error) => logger.error(`Failed to load payment ${paymentId} for refund hooks: ${error}`),
   )
@@ -221,12 +223,14 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
               req,
               async () => {
                 // depth 0 keeps the list as ids, which is the form the update takes
-                const payment = await req.payload.findByID({
-                  id: paymentId,
-                  collection: paymentsSlug,
-                  depth: 0,
-                  req,
-                }) as Payment
+                const payment = await findSideEffectTarget<Payment>(req, paymentsSlug, paymentId)
+                if (!payment) {
+                  // Only a refund recorded with a provider refund id gets here without its
+                  // payment (a reservation is checked against the payment before it is stored).
+                  // The record of money that went back is kept.
+                  logger.warn(`Refund ${doc.id} points at payment ${paymentId}, which does not exist; no payment was updated`)
+                  return
+                }
 
                 const refundIds = Array.isArray(payment.refunds) ? payment.refunds : []
                 await req.payload.update({

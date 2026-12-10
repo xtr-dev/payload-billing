@@ -264,7 +264,8 @@ export async function updatePaymentStatus(
 }
 
 /**
- * Update invoice status when payment succeeds
+ * Update invoice status when payment succeeds. Does nothing, apart from a warning, when the
+ * payment's invoice no longer exists.
  */
 export async function updateInvoiceOnPaymentSuccess(
   payload: Payload,
@@ -277,6 +278,22 @@ export async function updateInvoiceOnPaymentSuccess(
   const invoiceId = typeof payment.invoice === 'object'
     ? payment.invoice.id
     : payment.invoice
+
+  // The webhook that reports a paid payment must be handled to the end (refund sync, the
+  // provider's acknowledgement) even when the invoice was deleted, so a missing invoice is
+  // looked for first instead of letting the update throw NotFound.
+  const invoice = await payload.findByID({
+    id: toPayloadId(invoiceId),
+    collection: invoicesCollection,
+    depth: 0,
+    disableErrors: true,
+  })
+  if (!invoice) {
+    createContextLogger(payload, 'Payment Update').warn(
+      `Payment ${payment.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`,
+    )
+    return
+  }
 
   await payload.update({
     collection: invoicesCollection,

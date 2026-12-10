@@ -118,6 +118,9 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
         admin: {
           position: 'sidebar',
         },
+        // The payment's `refunds` join and the refundable-amount checks look refunds up by
+        // payment. The SQL adapters index a relationship column anyway; MongoDB only does when asked.
+        index: true,
         relationTo: paymentsSlug,
         required: true,
       },
@@ -215,35 +218,6 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
           }
           if (operation === 'create') {
             logger.info(`Refund created: ${doc.id} for payment: ${paymentId}`)
-
-            // Add the refund to the payment's list of refunds. Creating the refund locks the
-            // payment row until this request's transaction ends (the refund points at it), so
-            // the payment can only be updated from inside that transaction, hence `req`.
-            await runHookSideEffect(
-              req,
-              async () => {
-                // depth 0 keeps the list as ids, which is the form the update takes
-                const payment = await findSideEffectTarget<Payment>(req, paymentsSlug, paymentId)
-                if (!payment) {
-                  // Only a refund recorded with a provider refund id gets here without its
-                  // payment (a reservation is checked against the payment before it is stored).
-                  // The record of money that went back is kept.
-                  logger.warn(`Refund ${doc.id} points at payment ${paymentId}, which does not exist; no payment was updated`)
-                  return
-                }
-
-                const refundIds = Array.isArray(payment.refunds) ? payment.refunds : []
-                await req.payload.update({
-                  id: paymentId,
-                  collection: paymentsSlug,
-                  data: {
-                    refunds: [...refundIds, doc.id],
-                  },
-                  req,
-                })
-              },
-              (error) => logger.error(`Failed to update payment refunds: ${error}`),
-            )
           }
           if (statusChanged) {
             await callRefundStatusCallbacks(req, pluginConfig, doc as Refund, previousStatus)

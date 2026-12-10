@@ -163,10 +163,7 @@ describe('a refund whose payment was deleted', () => {
 
     const stored = (await payload.findByID({ id: refund.id, collection: 'refunds', depth: 0 })) as unknown as Refund
     expect(stored.status).toBe('succeeded')
-    expect(warnings).toEqual([
-      `[Refunds] Payment ${payment.id} does not exist; its refund status was not updated`,
-      `[Refunds Collection] Refund ${refund.id} points at payment ${payment.id}, which does not exist; no payment was updated`,
-    ])
+    expect(warnings).toEqual([`[Refunds] Payment ${payment.id} does not exist; its refund status was not updated`])
   })
 
   test('cannot be reserved for payout, because there is no payment to refund', async () => {

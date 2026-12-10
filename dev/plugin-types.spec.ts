@@ -12,8 +12,10 @@ describe('exported document types', () => {
     expectTypeOf<Refund['payment']>().toEqualTypeOf<Id | Payment>()
   })
 
-  test('Payment.refunds entries use Id', () => {
-    expectTypeOf<NonNullable<Payment['refunds']>[number]>().toEqualTypeOf<Id | Refund>()
+  test('Payment.refunds is a join result whose entries use Id', () => {
+    type Refunds = NonNullable<Payment['refunds']>
+    expectTypeOf<NonNullable<Refunds['docs']>[number]>().toEqualTypeOf<Id | Refund>()
+    expectTypeOf<Refunds['hasNextPage']>().toEqualTypeOf<boolean | undefined>()
   })
 })
 

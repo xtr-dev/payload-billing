@@ -6,6 +6,7 @@ import { useBillingPlugin } from './plugin/index'
 import { extractSlug, toPayloadId } from './plugin/utils'
 import * as core from './providers/refunds'
 import { SKIP_REFUND_JOB_CONTEXT } from './plugin/jobs'
+import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from './utils/transientError'
 
 export type RefundPaymentArgs = {
   /** The payment to refund (our document id, not the provider's). */
@@ -70,27 +71,39 @@ export async function refundPayment(payload: Payload, args: RefundPaymentArgs): 
     if (existing) {return core.processRefund(payload, pluginConfig, assertSameRequest(existing, args).id)}
   }
 
-  let reserved: Refund
-  try {
-    reserved = (await payload.create({
-      collection: refundsSlug,
-      // Sent right below, so the refunds collection must not also queue a refund job for it
-      context: { [SKIP_REFUND_JOB_CONTEXT]: true },
-      data: {
-        amount: args.amount,
-        description: args.description,
-        idempotencyKey: args.idempotencyKey,
-        metadata: args.metadata,
-        payment: toPayloadId(args.paymentId),
-        reason: args.reason,
-        status: 'pending',
-      } as any,
-    })) as Refund
-  } catch (error) {
-    // Two callers with the same key raced: the unique key rejected the loser, who gets the winner's refund
-    const raced = args.idempotencyKey ? await findByKey(args.idempotencyKey) : null
-    if (raced) {return core.processRefund(payload, pluginConfig, assertSameRequest(raced, args).id)}
-    throw error
+  const reservation = {
+    amount: args.amount,
+    description: args.description,
+    idempotencyKey: args.idempotencyKey,
+    metadata: args.metadata,
+    payment: toPayloadId(args.paymentId),
+    reason: args.reason,
+    status: 'pending',
+  }
+
+  let reserved: Refund | undefined
+  for (let attempt = 0; !reserved; attempt++) {
+    try {
+      reserved = (await payload.create({
+        collection: refundsSlug,
+        // Sent right below, so the refunds collection must not also queue a refund job for it
+        context: { [SKIP_REFUND_JOB_CONTEXT]: true },
+        data: reservation as any,
+      })) as Refund
+    } catch (error) {
+      // Two callers with the same key raced: the unique key rejected the loser, who gets the winner's refund
+      const raced = args.idempotencyKey ? await findByKey(args.idempotencyKey) : null
+      if (raced) {return core.processRefund(payload, pluginConfig, assertSameRequest(raced, args).id)}
+
+      // On MongoDB the loser is not told "duplicate key" while the winner's insert is still
+      // uncommitted: its transaction is aborted with a write conflict, and the winner's refund
+      // is not visible yet. Nothing was stored, so the reservation is tried again after a short
+      // wait: by then it either meets the committed refund (found above on the next round) or,
+      // when the winner failed after all, goes through.
+      const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
+      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
+      await wait(delay)
+    }
   }
   // The reservation has committed; now verify it against concurrent refunds and send it
   return core.processRefund(payload, pluginConfig, reserved.id)

@@ -505,7 +505,9 @@ refund.status      // 'processing' until Mollie settles it, then 'succeeded' | '
   reporting such a payment as `paid`; the webhook no longer resets it to `succeeded`.
 - **Idempotency:** every refund has an `idempotencyKey` (yours, or generated) that is sent to
   Mollie as `Idempotency-Key` and stored in the refund's metadata, and `refundPayment` with a key
-  you've used returns the existing refund. A webhook + sweep retry can't pay out twice.
+  you've used returns the existing refund, also when several calls with that key run at the same
+  time (on every database, MongoDB replica sets included). A webhook + sweep retry can't pay out
+  twice.
 - **Provider errors:** a 4xx rejection stores the refund as `failed` with `failureReason`; a network
   or 5xx error leaves it `pending` for `processPendingRefunds(payload)` (run it from a cron/job).
 - **Sweeps:** `processPendingRefunds` and `syncOpenRefunds` work through every matching refund,
@@ -626,9 +628,13 @@ rejected when there is no payment to refund.
 
 On MongoDB two requests that change the same payment at the same time (two refunds of one payment
 that both succeed, for example) can collide: MongoDB aborts one of them with a write conflict
-instead of letting the later write silently overwrite the earlier one. Retry the failed request.
-Creating a refund no longer writes to its payment, so refunds that are only being reserved or
-recorded as `pending` / `processing` do not collide.
+instead of letting the later write silently overwrite the earlier one. `refundPayment`,
+`processRefund` and the refund sweeps handle that themselves: they wait briefly and try again, so
+parallel `refundPayment` calls with one idempotency key all return the same refund, and a
+provider's answer is stored even when another refund of the payment settles at that moment. Your
+own writes (`payload.update` on a payment or refund, a refund recorded with `payload.create`) are
+not retried for you: retry the failed request. Creating a refund does not write to its payment, so
+refunds that are only being reserved or recorded as `pending` / `processing` do not collide.
 
 ## Webhooks
 

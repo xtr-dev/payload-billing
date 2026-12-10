@@ -1,4 +1,4 @@
-import type { Payload, PayloadRequest, Where } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
 import type { BillingPluginConfig } from '../plugin/config'
 import type { Payment } from '../plugin/types/payments'
 import type { Refund } from '../plugin/types/refunds'
@@ -6,6 +6,7 @@ import type { PaymentProvider, ProviderRefund } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { createContextLogger } from '../utils/logger'
+import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from '../utils/transientError'
 
 type RefundStatus = Refund['status']
 
@@ -217,7 +218,9 @@ export async function submitRefundToProvider(
  * both pass verification and the over-refund race is back.
  *
  * Also the sweep for refunds left `pending` by a transient error. Safe to call repeatedly and
- * concurrently: the provider dedupes on the refund's idempotency key.
+ * concurrently: the provider dedupes on the refund's idempotency key, and of two calls that
+ * store the outcome at the same moment the one MongoDB aborts returns what the other stored
+ * (see `storeRefundOutcome`).
  *
  * Takes no `req` on purpose. Everything here has to work on committed data: the verify step
  * must see other requests' reservations and they must see this one, and money sent by the
@@ -247,22 +250,53 @@ export async function processRefund(
     await sumRefunds(payload, pluginConfig, payment.id, RESERVING_STATUSES, refund.id)
   )
   if (reservedByOthers + refund.amount > payment.amount) {
-    return (await payload.update({
-      collection: refundsSlug,
-      data: {
-        failureReason: `Exceeds the refundable amount of payment ${payment.id} (other refunds reserve ${reservedByOthers} of ${payment.amount})`,
-        status: 'failed',
-      } as any,
-      id: toPayloadId(refund.id),
-    })) as Refund
+    return storeRefundOutcome(payload, refundsSlug, refund.id, {
+      failureReason: `Exceeds the refundable amount of payment ${payment.id} (other refunds reserve ${reservedByOthers} of ${payment.amount})`,
+      status: 'failed',
+    })
   }
 
   const result = await submitRefundToProvider(payload, pluginConfig, payment, refund)
-  return (await payload.update({
-    collection: refundsSlug,
-    data: result,
-    id: toPayloadId(refund.id),
-  })) as Refund
+  return storeRefundOutcome(payload, refundsSlug, refund.id, result)
+}
+
+/**
+ * Writes what processRefund found out about a reserved refund (the provider's answer, or that
+ * it exceeds the refundable amount) to the refund document.
+ *
+ * On MongoDB this write, which also updates the payment's status from the refunds hook, is
+ * aborted with a write conflict when another transaction changes the same refund or payment at
+ * that moment: a second processRefund call for the same refund (two `refundPayment` calls with
+ * one idempotency key, a job next to the sweep), or another refund of the payment settling.
+ * The provider has already been asked by then, so the answer must not be dropped: after a
+ * short wait the refund is read again. If the other call has stored its outcome meanwhile
+ * (the provider gives both the same answer for one idempotency key), that refund is the result;
+ * otherwise the write is repeated.
+ */
+async function storeRefundOutcome(
+  payload: Payload,
+  refundsSlug: CollectionSlug,
+  refundId: Refund['id'],
+  data: Partial<Pick<Refund, 'failureReason' | 'providerData' | 'providerId' | 'status'>>,
+): Promise<Refund> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return (await payload.update({
+        collection: refundsSlug,
+        data: data as any,
+        id: toPayloadId(refundId),
+      })) as Refund
+    } catch (error) {
+      const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
+      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
+      await wait(delay)
+
+      const current = (await payload.findByID({ id: toPayloadId(refundId), collection: refundsSlug, depth: 0 })) as Refund
+      if (current.providerId || current.status !== 'pending') {
+        return current
+      }
+    }
+  }
 }
 
 /**

@@ -161,10 +161,7 @@ describe('refunding through the provider', () => {
     ])
   })
 
-  // Skipped on MongoDB: of two calls that start together, the one that loses the race for the
-  // idempotency key is aborted with a write conflict instead of a duplicate-key error, and
-  // refundPayment gives that error to its caller.
-  test.skipIf(usesMongoDB)('retrying with the same idempotency key returns the first refund and pays out once', async () => {
+  test('retrying with the same idempotency key returns the first refund and pays out once', async () => {
     const payment = await paidPayment(5000)
     const [a, b] = await Promise.all([
       refundPayment(payload, { amount: 5000, idempotencyKey: 'order-42', paymentId: payment.id }),

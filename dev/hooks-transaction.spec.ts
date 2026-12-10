@@ -18,7 +18,7 @@ import type { Invoice, Payment, Refund } from '../src/index'
 import { processRefund, refundPayment } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
 import { runHookSideEffect } from '../src/utils/sideEffect'
-import { usesMongoDB, usesTransactions } from './helpers/databaseAdapter'
+import { usesTransactions } from './helpers/databaseAdapter'
 
 let payload: Payload
 
@@ -170,10 +170,7 @@ describe('related documents are written in the request that triggers them', () =
     expect(stored.status).toBe('refunded')
   })
 
-  // Skipped on MongoDB: there the call that loses the race for the idempotency key is not
-  // told "duplicate key" but aborted with a write conflict while the winner's insert is still
-  // uncommitted, and refundPayment gives that error to its caller.
-  test.skipIf(usesMongoDB)('parallel refunds with one idempotency key pay out once and show one refund on the payment', async () => {
+  test('parallel refunds with one idempotency key pay out once and show one refund on the payment', async () => {
     const payment = await paidPayment(5000)
     const results = await Promise.all(
       [1, 2, 3].map(() => refundPayment(payload, { idempotencyKey: `parallel-${payment.id}`, paymentId: payment.id })),

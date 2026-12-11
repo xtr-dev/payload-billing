@@ -8,7 +8,7 @@ import type { Payment } from '../plugin/types/payments'
 import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
-import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
+import { settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
@@ -220,9 +220,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
 
           if (paymentSucceeded && (operation === 'create' || statusChanged)) {
-            // A payment that succeeds marks its linked invoice paid, provided it covers it.
-            // `req` keeps the invoice update in this request's transaction, so the invoice is
-            // paid exactly when the payment's new status is committed.
+            // A payment that succeeds settles its linked invoice, provided it covers it.
+            // `req` keeps the invoice update in this request's transaction, so the invoice
+            // changes exactly when the payment's new status is committed.
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
               await runHookSideEffect(req, async () => {
@@ -235,26 +235,31 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                 }
 
                 // The payment keeps its `succeeded` status either way: that is what the provider
-                // collected. Only the invoice stays as it is when the payment is in another
-                // currency or for less than the invoice's total.
-                const mismatch = invoiceSettlementMismatch(doc, invoice)
-                if (mismatch) {
-                  logger.warn(mismatch)
+                // collected. What it means for the invoice (paid, only recorded on an invoice
+                // that was closed, or nothing) is decided in one place for every route.
+                const settlement = settleInvoice(doc, invoice)
+                if (settlement.warning) {
+                  logger.warn(settlement.warning)
+                }
+                if (!settlement.data) {
                   return
                 }
-
-                logger.info(`Payment ${doc.id} succeeded, updating invoice ${invoiceId} to paid`)
 
                 await req.payload.update({
                   collection: invoicesSlug,
                   id: invoiceId,
-                  data: {
-                    status: 'paid',
-                  },
+                  // The id type differs per database (number or string), which the generated
+                  // collection types of a host cannot express for a relationship written by id
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  data: settlement.data as any,
                   req,
                 })
 
-                logger.info(`Invoice ${invoiceId} marked as paid`)
+                logger.info(
+                  settlement.data.status === 'paid'
+                    ? `Payment ${doc.id} succeeded, invoice ${invoiceId} marked as paid`
+                    : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
+                )
               }, (error) => logger.error(`Failed to update invoice status: ${error}`))
             }
           }

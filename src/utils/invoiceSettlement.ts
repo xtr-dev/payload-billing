@@ -11,6 +11,20 @@ type SettlingPayment = Pick<Payment, 'amount' | 'currency' | 'id'>
  */
 type SettledInvoice = { currency?: null | string } & Pick<Invoice, 'amount' | 'id'>
 
+/** The fields that additionally decide what a covering payment changes on its invoice. */
+type InvoiceToSettle = { paidAt?: null | string; payment?: Invoice['payment']; status?: Invoice['status'] | null } & SettledInvoice
+
+/** Statuses a host gives an invoice to close it without payment. */
+const CLOSED_STATUSES: Array<Invoice['status']> = ['void', 'uncollectible']
+
+/** What a succeeded payment means for its invoice, see {@link settleInvoice}. */
+export type InvoiceSettlement = {
+  /** The fields to write to the invoice, or null when the invoice is left as it is. */
+  data: { paidAt?: string; payment: Payment['id']; status?: 'paid' } | null
+  /** The sentence to log as a warning, or null when nothing is out of the ordinary. */
+  warning: null | string
+}
+
 /** A currency code as it is compared: surrounding spaces and letter case carry no meaning. */
 const normalizeCurrency = (currency: null | string | undefined): string =>
   typeof currency === 'string' ? currency.trim().toUpperCase() : ''
@@ -64,4 +78,84 @@ export function invoiceSettlementMismatch(payment: SettlingPayment, invoice: Set
     `Payment ${payment.id} (${describe(payment.amount, payment.currency)}) succeeded, but does not cover its invoice ` +
     `${invoice.id} (${describe(invoice.amount, invoice.currency)}); the invoice was not marked paid`
   )
+}
+
+/**
+ * Decides what a payment that has succeeded changes on the invoice it is linked to. Every place
+ * that updates an invoice because of a payment asks this function (the payments collection
+ * hook, and the step the provider webhooks and the test provider take after a status write), so
+ * the outcome does not depend on the route by which the success arrived.
+ *
+ * - A payment that does not cover the invoice changes nothing (see
+ *   {@link invoiceSettlementMismatch}).
+ * - An invoice that is `void` or `uncollectible` keeps its status. A host closed it on purpose,
+ *   and a late payment (the customer still had the checkout open) is no reason to reopen it
+ *   behind the host's back. The money did arrive though, so the invoice records it in `payment`
+ *   and `paidAt`, with a warning. A closed invoice with a payment is what a host looks for to
+ *   decide between refunding the payment and changing the status.
+ * - Any other invoice becomes `paid` and points at the payment.
+ * - An invoice records one payment. Once it records a payment that paid (it is `paid`, or closed
+ *   with a `paidAt`), a second payment that succeeds for it is a double payment: the invoice is
+ *   left as it is and the warning names both payments, so the second can be refunded. An invoice
+ *   that is still open may point at a payment that was started and never paid; that pointer is
+ *   replaced by the payment that does pay. When the open invoice has a `paidAt` (it was reopened
+ *   after recording a payment), the replacement is logged as well.
+ * - Applying the same payment twice changes nothing the second time, so a webhook that is
+ *   delivered again, or a hook followed by the webhook's own step, writes the invoice once.
+ */
+export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle, now: Date = new Date()): InvoiceSettlement {
+  const mismatch = invoiceSettlementMismatch(payment, invoice)
+  if (mismatch) {
+    return { data: null, warning: mismatch }
+  }
+
+  const recorded =
+    typeof invoice.payment === 'object' && invoice.payment !== null ? invoice.payment.id : invoice.payment
+  const hasRecorded = recorded !== null && recorded !== undefined
+  const recordsThis = hasRecorded && String(recorded) === String(payment.id)
+  const recordsOther = hasRecorded && !recordsThis
+  const subject = `Payment ${payment.id} (${payment.amount} ${payment.currency}) succeeded for invoice ${invoice.id}`
+
+  if (invoice.status && CLOSED_STATUSES.includes(invoice.status)) {
+    if (recordsThis && invoice.paidAt) {
+      return { data: null, warning: null }
+    }
+    if (recordsOther && invoice.paidAt) {
+      return {
+        data: null,
+        warning: `${subject}, which is ${invoice.status} and already records payment ${recorded}; the invoice was left as it is`,
+      }
+    }
+    return {
+      data: { paidAt: now.toISOString(), payment: payment.id },
+      warning:
+        `${subject}, which is ${invoice.status}; the invoice keeps that status, and its payment and paidAt record the money. ` +
+        'Refund the payment or change the status of the invoice',
+    }
+  }
+
+  if (invoice.status === 'paid') {
+    if (recordsThis) {
+      return { data: null, warning: null }
+    }
+    if (recordsOther) {
+      return {
+        data: null,
+        warning: `${subject}, which is already paid by payment ${recorded}; the invoice was left as it is`,
+      }
+    }
+    // Marked paid by hand, without a payment: the payment that arrives for it is recorded
+    return { data: { payment: payment.id, status: 'paid' }, warning: null }
+  }
+
+  if (recordsOther) {
+    return {
+      // A new paid date: the one the invoice may have belongs to the payment being replaced
+      data: { paidAt: now.toISOString(), payment: payment.id, status: 'paid' },
+      warning: invoice.paidAt
+        ? `${subject}, which recorded payment ${recorded} before; the invoice is now paid by payment ${payment.id}`
+        : null,
+    }
+  }
+  return { data: { payment: payment.id, status: 'paid' }, warning: null }
 }

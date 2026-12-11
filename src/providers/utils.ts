@@ -8,7 +8,7 @@ import type { BillingPluginConfig } from '../plugin/config'
 import type { ProviderData } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
-import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
+import { settleInvoice } from '../utils/invoiceSettlement'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 
@@ -356,11 +356,13 @@ export function paymentWriteConflict(paymentId: string | number): Error {
 }
 
 /**
- * Marks the payment's invoice paid, and points the invoice at the payment, after a provider
- * reported the payment as succeeded. The invoice is left as it is, with a warning, when it no
- * longer exists or when the payment does not cover it: another currency, or an amount below the
- * invoice's total (see {@link invoiceSettlementMismatch}, which the payments collection hook
- * asks too).
+ * Settles the payment's invoice after a provider reported the payment as succeeded: marks it
+ * paid and points it at the payment, or, for an invoice that was voided or written off, only
+ * records the payment on it. What applies is decided by {@link settleInvoice}, which the
+ * payments collection hook asks too. That hook has normally done the work already when this
+ * runs; this step makes up for a hook whose invoice update failed on a database without
+ * transactions, where such a failure does not undo the payment's status. The invoice is left as
+ * it is, with a warning, when it no longer exists or the payment does not cover it.
  */
 export async function updateInvoiceOnPaymentSuccess(
   payload: Payload,
@@ -391,32 +393,23 @@ export async function updateInvoiceOnPaymentSuccess(
     return
   }
 
-  // Not an error for the webhook: the payment was collected and is recorded as such. The
-  // invoice gets neither the `paid` status nor the link to a payment that does not settle it.
-  const mismatch = invoiceSettlementMismatch(payment, invoice)
-  if (mismatch) {
-    logger.warn(mismatch)
-    return
+  // A warning is not an error for the webhook: the payment was collected and is recorded as
+  // such. A provider reports a paid payment more than once (Mollie calls its webhook again for
+  // every change on the payment, and any provider delivers an event again when the first
+  // delivery was answered with an error); an invoice this payment has already settled comes
+  // back without data, so its hooks, and a host's that may send a receipt, run once.
+  const settlement = settleInvoice(payment, invoice)
+  if (settlement.warning) {
+    logger.warn(settlement.warning)
   }
-
-  // A provider reports a paid payment more than once: Mollie calls its webhook again for every
-  // change on the payment, and any provider delivers an event again when the first delivery was
-  // answered with an error. An invoice that is already paid by this payment is left untouched,
-  // so its hooks (and a host's, which may send a receipt) run once per invoice, not per delivery.
-  const linkedPayment = typeof invoice.payment === 'object' && invoice.payment !== null
-    ? invoice.payment.id
-    : invoice.payment
-  if (invoice.status === 'paid' && linkedPayment != null && String(linkedPayment) === String(payment.id)) {
+  if (!settlement.data) {
     return
   }
 
   await payload.update({
     collection: invoicesCollection,
     id: toPayloadId(invoiceId),
-    data: {
-      status: 'paid',
-      payment: toPayloadId(payment.id)
-    }
+    data: { ...settlement.data, payment: toPayloadId(payment.id) },
   })
 }
 

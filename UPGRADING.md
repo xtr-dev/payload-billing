@@ -63,6 +63,46 @@ answers 400 with the reason and the admin panel shows it. The same cases are ref
   directly (`refundPayment` with a reused idempotency key, `syncPaymentFromProvider` for a provider
   that cannot sync, an uninitialized plugin). Those are plain errors as before.
 
+### A void or uncollectible invoice is no longer marked paid
+
+A payment that covers its invoice marked the invoice `paid` whatever the invoice's status was, so
+a customer who completed a checkout that was still open reopened an invoice you had voided or
+written off. Such an invoice now keeps its status. The payment is `succeeded` as before, the
+invoice gets that payment in `payment` and the time in `paidAt`, and a warning is logged:
+
+```
+Payment 12 (10000 EUR) succeeded for invoice 7, which is void; the invoice keeps that status, and its payment and paidAt record the money. Refund the payment or change the status of the invoice
+```
+
+- Code that treats "the payment succeeded" as "the invoice is paid" should read the invoice's
+  status. Fulfilment queued from a payments hook still runs for such a payment.
+- Find the invoices this happened to and decide per invoice: refund the payment, or set the
+  status to `paid`.
+
+  ```typescript
+  const lateMoney = await payload.find({
+    collection: 'invoices',
+    where: {
+      and: [{ status: { in: ['void', 'uncollectible'] } }, { payment: { exists: true } }],
+    },
+  })
+  ```
+
+  The query also returns an invoice that was paid first and voided afterwards. Invoices that an
+  older version marked `paid` this way stay `paid`.
+- The admin panel shows `payment` and `paidAt` on every invoice that has a value for them, not
+  only on paid ones. No migration is needed.
+
+### An invoice keeps the payment that paid it
+
+`invoice.payment` is now set whenever a covering payment becomes `succeeded`, also when you update
+the payment yourself; before, only the Mollie and Stripe webhooks set it. In return it is not
+overwritten any more: when a second payment succeeds for an invoice that is already paid by
+another payment, the webhooks used to point the invoice at the second one. The invoice now keeps
+the first, and a warning names both payments so that the second can be refunded. An `open` or
+`draft` invoice that points at a payment that never paid is still taken over by the payment that
+succeeds.
+
 ### The test provider sets `invoice.payment`
 
 A paid scenario of the test provider marked the invoice `paid` but left `invoice.payment` empty,

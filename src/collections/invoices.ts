@@ -295,7 +295,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'paidAt',
       type: 'date',
       admin: {
-        condition: (data) => data.status === 'paid',
+        // Also shown on an invoice that is not `paid` but has a value: a void or uncollectible
+        // invoice that a payment arrived for keeps its status and records the money here.
+        condition: (data) => data.status === 'paid' || !!data.paidAt,
+        description: 'When the invoice was paid, or when a payment arrived for an invoice that was already void or uncollectible',
         readOnly: true,
       },
     },
@@ -303,7 +306,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'payment',
       type: 'relationship',
       admin: {
-        condition: (data) => data.status === 'paid',
+        // Staff have to see the payment on a closed invoice to refund it or reopen the invoice
+        condition: (data) => data.status === 'paid' || !!data.payment,
+        description: 'The payment that paid the invoice. On a void or uncollectible invoice: a payment that arrived after the invoice was closed',
         position: 'sidebar',
       },
       relationTo: paymentsSlug,

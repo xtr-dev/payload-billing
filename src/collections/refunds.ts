@@ -241,9 +241,11 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
             }
 
             // No provider refund yet: this document is a reservation. Reject what clearly cannot
-            // be refunded now; the provider is called later by processRefund (refundPayment does
-            // both, and with refundJobs on afterChange queues a job for it), because the race-safe
-            // re-check must run after this reservation has committed.
+            // be refunded now, including a refund the plugin would have to send through a
+            // provider that cannot issue refunds (`data.manual` exempts a record kept by hand);
+            // the provider is called later by processRefund (refundPayment does both, and with
+            // refundJobs on afterChange queues a job for it), because the race-safe re-check
+            // must run after this reservation has committed.
             if (!data.providerId) {
               const payment = (await req.payload.findByID({
                 collection: paymentsSlug,

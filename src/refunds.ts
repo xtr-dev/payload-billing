@@ -48,8 +48,9 @@ function assertSameRequest(existing: Refund, args: RefundPaymentArgs): Refund {
  * the provider. Creating a `pending` refund document by hand only reserves it; send it with
  * {@link processRefund} or the sweep, or turn on the plugin's `refundJobs` option. The returned
  * refund has its provider id and `processing` / `succeeded` / `failed` status (or `pending` if the provider could not be reached, in which
- * case {@link processPendingRefunds} retries it). Rejects when the payment is not refundable
- * or the amount exceeds what is left.
+ * case {@link processPendingRefunds} retries it). Rejects when the payment is not refundable,
+ * the amount exceeds what is left, or the payment's provider cannot issue refunds (Stripe); no
+ * refund document is stored then.
  *
  * Takes no `req` on purpose: the reservation has to be committed before the provider is asked
  * to pay, so it is created in a transaction of its own that ends when the create returns. Call
@@ -116,7 +117,11 @@ export async function refundPayment(payload: Payload, args: RefundPaymentArgs): 
 export const processRefund = (payload: Payload, refundId: Refund['id']) =>
   core.processRefund(payload, billing(payload), refundId)
 
-/** Retry every refund still `pending` without a provider refund. Run it from a cron or job. */
+/**
+ * Retry every refund still `pending` without a provider refund. Run it from a cron or job.
+ * Returns the refunds it processed; one whose processing threw is logged, left `pending` for
+ * the next run and not returned, and does not stop the refunds after it.
+ */
 export const processPendingRefunds = (payload: Payload) => core.processPendingRefunds(payload, billing(payload))
 
 /** Pull a payment's refunds from its provider (poll alternative to the webhook). */

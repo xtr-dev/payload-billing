@@ -97,6 +97,8 @@ stripeProvider({
 ```
 
 Stripe refunds are not issued by the plugin yet: [record them](#recording-a-refund) with a `providerId`.
+For a Stripe payment, `refundPayment` and creating a refund without a `providerId` are rejected
+and store nothing, unless the refund is marked `manual`.
 
 ### Mollie
 
@@ -519,7 +521,12 @@ refund.status      // 'processing' until Mollie settles it, then 'succeeded' | '
   or 5xx error leaves it `pending` for `processPendingRefunds(payload)` (run it from a cron/job).
 - **Sweeps:** `processPendingRefunds` and `syncOpenRefunds` work through every matching refund,
   oldest first, not just one page. `syncOpenRefunds` only polls `processing` refunds with a
-  `providerId` (the only ones the provider can still move on).
+  `providerId` (the only ones the provider can still move on). `processPendingRefunds` returns the
+  refunds it processed. One whose processing throws is logged, stays `pending` for the next run
+  and is not returned; the refunds after it are still handled. A `pending` refund without a
+  `providerId` whose provider cannot issue refunds (one that 0.9.0 or earlier left behind for a
+  Stripe payment) is stored as `failed` with a `failureReason`, which frees its amount and calls
+  `onRefundFailed`.
 - **Manual refunds:** tick `manual` on a refund (field in the admin sidebar, or `manual: true` on
   create) to keep it as a record only: `processRefund`, `processPendingRefunds` and
   `syncOpenRefunds` skip it, so it is never paid out by the plugin. Use it for refunds handled by

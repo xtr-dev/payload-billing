@@ -6,8 +6,7 @@ Until 1.0, a minor version can contain breaking changes.
 
 ## To 0.11.0
 
-These changes are on `main` and not in a release yet. They apply when upgrading from 0.10.0 or
-older.
+These apply when upgrading from 0.10.0 or older.
 
 ### Webhooks answer 500 when an update cannot be stored
 

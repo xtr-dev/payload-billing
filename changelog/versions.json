@@ -3,6 +3,97 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.10.0",
+      "date": "2026-12-11",
+      "commit": "b8b6a89",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "feat",
+            "scope": "test-provider",
+            "description": "refuse to run in production and act on test payments only (#135)",
+            "commit": "b8b6a89",
+            "hash": "b8b6a8997578444d6afbcf08a4a50f0bf3c8179c",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": "invoices",
+            "description": "mark an invoice paid only when its payment covers it, and stop settling payments from invoices (#134)",
+            "commit": "9c856c2",
+            "hash": "9c856c29781b97163e31ddaf1e6887b935ad0b5f",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-Authored-By",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": "test-provider",
+            "description": "refuse to run in production and act on test payments only (#135)",
+            "commit": "b8b6a89",
+            "hash": "b8b6a8997578444d6afbcf08a4a50f0bf3c8179c",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "invoices",
+            "description": "mark an invoice paid only when its payment covers it, and stop settling payments from invoices (#134)",
+            "commit": "9c856c2",
+            "hash": "9c856c29781b97163e31ddaf1e6887b935ad0b5f",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-Authored-By",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "rewrite the README around a runnable quick start, provider matrix and security defaults (#133)",
+            "commit": "36a1c1d",
+            "hash": "36a1c1d247caf88523252a560a86d61df25a04e4",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.9.1",
       "date": "2026-12-11",
       "commit": "dad95ba",

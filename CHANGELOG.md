@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.0](https://github.com/xtr-dev/payload-billing/compare/v0.9.1...v0.10.0) - 2026-12-11
+
+### Breaking
+- **test-provider:** refuse to run in production and act on test payments only ([#135](https://github.com/xtr-dev/payload-billing/issues/135)) ([b8b6a89](https://github.com/xtr-dev/payload-billing/commit/b8b6a8997578444d6afbcf08a4a50f0bf3c8179c))
+- **invoices:** mark an invoice paid only when its payment covers it, and stop settling payments from invoices ([#134](https://github.com/xtr-dev/payload-billing/issues/134)) ([9c856c2](https://github.com/xtr-dev/payload-billing/commit/9c856c29781b97163e31ddaf1e6887b935ad0b5f))
+
+### Other
+- rewrite the README around a runnable quick start, provider matrix and security defaults ([#133](https://github.com/xtr-dev/payload-billing/issues/133)) ([36a1c1d](https://github.com/xtr-dev/payload-billing/commit/36a1c1d247caf88523252a560a86d61df25a04e4))
+
 ## [0.9.1](https://github.com/xtr-dev/payload-billing/compare/v0.9.0...v0.9.1) - 2026-12-11
 
 ### Fixes

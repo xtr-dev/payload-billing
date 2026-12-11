@@ -37,7 +37,10 @@ mark that payment paid, which marks its invoice paid. So with the provider enabl
 set to `production`:
 
 - Payload's initialization fails with an error that names the `allowInProduction` option.
-- Each endpoint answers 403, and creating a `provider: 'test'` payment throws.
+- Each endpoint answers 403, and creating a `provider: 'test'` payment throws. This check does not
+  depend on the failed initialization. A Next.js server keeps running after Payload's first
+  initialization has failed, and answers later requests without running the plugin's
+  initialization again.
 - `next build` and `payload generate:types` still work.
 
 Pass `allowInProduction: true` only on a production build that takes no real payments, such as a
@@ -196,6 +199,14 @@ mollieProvider({
   webhookUrl: `${process.env.PAYLOAD_SERVER_URL}/api/payload-billing/mollie/webhook`,
 })
 ```
+
+The plugin does not read `serverURL` from your Payload config:
+
+| Set | Result |
+|---|---|
+| Only `serverURL` | The test provider's `checkoutUrl` points at `http://localhost:3000`. In production, creating a Mollie payment throws for lack of a webhook URL |
+| Only `PAYLOAD_SERVER_URL` | The plugin works. Payload's `serverURL` stays empty |
+| Both, from one value | Write `serverURL: process.env.PAYLOAD_SERVER_URL` in your Payload config |
 
 The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is served
 under `/api`.

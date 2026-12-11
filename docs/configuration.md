@@ -116,6 +116,10 @@ billingPlugin({
 })
 ```
 
+- If customers sign up in the admin collection itself, the default lets each of them read and
+  write every billing document. The README has a config for that case, in which staff manage
+  billing and a customer reads their own invoices and payments:
+  [Set `access` before customers can sign in](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in).
 - `status` is an ordinary writable field on all three collections. Whoever may create or update
   payments can store `succeeded`, and access control is the only guard.
 - Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,

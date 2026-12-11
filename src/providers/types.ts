@@ -66,7 +66,12 @@ export type PaymentProvider = {
   /**
    * Fetch the payment's current state from the provider and apply it the same way the
    * provider's webhook does (status update, invoice, refunds). Returns whether the payment
-   * document was updated. Called by `syncPaymentFromProvider`.
+   * document was updated. Called by `syncPaymentFromProvider` and by `expirePendingPayments`.
+   *
+   * Return true also when the status that was stored equals the one the payment had. The expiry
+   * sweep reads false as "the provider's answer could not be stored" and then leaves the payment
+   * alone until its next run, so a provider that answers false for an unchanged payment would
+   * keep its payments from ever being expired.
    */
   syncPayment?: (payload: Payload, pluginConfig: BillingPluginConfig, payment: Payment) => Promise<boolean>
 }

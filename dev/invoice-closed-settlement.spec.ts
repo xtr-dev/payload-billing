@@ -57,7 +57,12 @@ const newPayment = async (amount = 10000, invoice?: Invoice) =>
     depth: 0,
   })) as unknown as Payment
 
-/** An invoice of 100 EUR in `status`, with a pending payment that points at it. */
+/**
+ * An invoice of 100 EUR in `status`, with two pending payments that point at it. The payments
+ * are started while the invoice is open and the invoice gets its status afterwards, which is
+ * how a closed or paid invoice comes to have an open payment: starting a payment for an invoice
+ * that is already void, uncollectible or paid is refused.
+ */
 const invoiceWithPayment = async (status: Invoice['status'], paid = 10000) => {
   const invoice = (await payload.create({
     collection: 'invoices',
@@ -66,11 +71,16 @@ const invoiceWithPayment = async (status: Invoice['status'], paid = 10000) => {
       currency: 'EUR',
       customerInfo: { name: 'Closed invoice', email: 'closed-invoice@example.com' },
       items: [{ description: 'Item', quantity: 1, unitAmount: 10000 }],
-      status,
+      status: 'open',
     } as any,
     depth: 0,
   })) as unknown as Invoice
-  return { invoice, payment: await newPayment(paid, invoice) }
+  const payment = await newPayment(paid, invoice)
+  const second = await newPayment(paid, invoice)
+  if (status !== 'open') {
+    await payload.update({ id: invoice.id, collection: 'invoices', data: { status } as any })
+  }
+  return { invoice, payment, second }
 }
 
 const reloadInvoice = async (invoice: Invoice) =>
@@ -148,12 +158,11 @@ describe.each([
   })
 
   test('does not replace the payment a void invoice already records', async () => {
-    const { invoice, payment: first } = await invoiceWithPayment('void')
+    const { invoice, payment: first, second } = await invoiceWithPayment('void')
     await succeed(first)
     const recorded = await reloadInvoice(invoice)
     warnings = []
 
-    const second = await newPayment(10000, invoice)
     await succeed(second)
 
     const stored = await reloadInvoice(invoice)
@@ -169,14 +178,13 @@ describe.each([
   })
 
   test('does not replace the payment that paid an invoice', async () => {
-    const { invoice, payment: first } = await invoiceWithPayment('open')
+    const { invoice, payment: first, second } = await invoiceWithPayment('open')
     await succeed(first)
     const paid = await reloadInvoice(invoice)
     expect(paid.status).toBe('paid')
     expect(paid.payment).toEqual(first.id)
     warnings = []
 
-    const second = await newPayment(10000, invoice)
     await succeed(second)
 
     const stored = await reloadInvoice(invoice)

@@ -104,6 +104,48 @@ export function canTransitionPayment(from: PaymentStatus | null | undefined, to:
   return PAYMENT_TRANSITIONS[from].includes(to)
 }
 
+/**
+ * `context` key under which {@link applyPaymentStatus} tells the payments collection that an
+ * update is a provider-reported status, so the collection's `beforeChange` hook can check the
+ * status once more against the document Payload read for that update. See
+ * {@link assertProviderStatusStillApplies}.
+ */
+export const PROVIDER_STATUS_WRITE_CONTEXT = 'billingProviderStatusWrite'
+
+/** Thrown inside a provider status write whose payment changed status since it was claimed. */
+export class StalePaymentStatusError extends Error {}
+
+/**
+ * The last check of a provider status write, run by the payments collection's `beforeChange`
+ * hook on the document Payload read immediately before writing: throws when that document's
+ * status may not move to the reported one any more.
+ *
+ * On a database with transactions this never throws, because the claim and the update share a
+ * transaction and nobody else can write the payment in between. Without transactions the claim
+ * (a version bump) and the status write are two writes, and a second writer that reads the
+ * payment between them holds a valid version too. Both then write, and the later write wins
+ * whatever it says: a `pending` that a poll read a moment earlier put back over `canceled`, or
+ * the expiry sweep's `canceled` over the `succeeded` of a webhook. Looking at the status again
+ * here shrinks that window from the whole update (the hooks of the payment and of its invoice)
+ * to the moment between Payload's read and its write.
+ */
+export function assertProviderStatusStillApplies(
+  context: Record<string, unknown> | undefined,
+  storedStatus: PaymentStatus | null | undefined,
+  nextStatus: PaymentStatus | undefined,
+): void {
+  const write = context?.[PROVIDER_STATUS_WRITE_CONTEXT] as ApplyPaymentStatusOptions | undefined
+  if (!write || !nextStatus) {
+    return
+  }
+  const allowed =
+    canTransitionPayment(storedStatus, nextStatus) &&
+    (!write.onlyFrom || (!!storedStatus && write.onlyFrom.includes(storedStatus)))
+  if (!allowed) {
+    throw new StalePaymentStatusError(`The payment became ${storedStatus} while its status ${nextStatus} was being stored`)
+  }
+}
+
 type ClaimResult = 'claimed' | 'conflict' | 'settled'
 
 /**
@@ -205,6 +247,17 @@ async function claimPaymentWrite(
  */
 export type PaymentStatusOutcome = 'conflict' | 'refused' | 'updated'
 
+/** Narrows when {@link applyPaymentStatus} writes. */
+export interface ApplyPaymentStatusOptions {
+  /**
+   * Write only when the payment's stored status is one of these, and answer `refused` otherwise.
+   * For a caller that decided on the status from a payment it read a moment ago (the expiry
+   * sweep cancels a payment it saw as `pending`): the general rule would also let it replace a
+   * `processing` status a webhook stored in between.
+   */
+  onlyFrom?: PaymentStatus[]
+}
+
 /**
  * Write a provider-reported status and provider data to a payment, with optimistic locking.
  * Returns what happened (see {@link PaymentStatusOutcome}) and throws when the write itself
@@ -228,7 +281,8 @@ export async function applyPaymentStatus(
   paymentId: string | number,
   status: Payment['status'],
   providerData: ProviderData<any>,
-  pluginConfig: BillingPluginConfig
+  pluginConfig: BillingPluginConfig,
+  options: ApplyPaymentStatusOptions = {},
 ): Promise<PaymentStatusOutcome> {
   const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const logger = createContextLogger(payload, 'Payment Update')
@@ -238,6 +292,14 @@ export async function applyPaymentStatus(
     collection: paymentsCollection,
     id: toPayloadId(paymentId),
   }) as Payment
+
+  // Checked on the same read the version comes from: the claim below only succeeds while the
+  // payment still has that version, so a payment that leaves `onlyFrom` after this line is
+  // not written either.
+  if (options.onlyFrom && !options.onlyFrom.includes(currentPayment.status)) {
+    logger.debug(`Payment ${paymentId} is ${currentPayment.status}, not ${options.onlyFrom.join(' or ')}; not moving it to ${status}`)
+    return 'refused'
+  }
 
   if (!canTransitionPayment(currentPayment.status, status)) {
     logger.warn(`Refusing to move payment ${paymentId} from ${currentPayment.status} to ${status}`)
@@ -278,6 +340,9 @@ export async function applyPaymentStatus(
           },
           version: currentVersion + 1
         },
+        // Lets the collection's beforeChange hook check the status against the document
+        // Payload reads for this update (see assertProviderStatusStillApplies)
+        context: { [PROVIDER_STATUS_WRITE_CONTEXT]: { onlyFrom: options.onlyFrom } },
         ...(req ? { req } : {}),
       })
 
@@ -293,6 +358,12 @@ export async function applyPaymentStatus(
         // Payload has already rolled the transaction back when its own update failed; the
         // error of the write is the one to report
       }
+    }
+    if (error instanceof StalePaymentStatusError) {
+      // Only reached without transactions: another writer stored a status between this call's
+      // claim and its write, and the reported status may not replace that one.
+      logger.warn(`${error.message}; payment ${paymentId} was not moved to ${status}`)
+      return 'refused'
     }
     throw error
   }

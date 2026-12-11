@@ -21,6 +21,12 @@ const CLOSED_STATUSES: Array<Invoice['status']> = ['void', 'uncollectible']
 export type InvoiceSettlement = {
   /** The fields to write to the invoice, or null when the invoice is left as it is. */
   data: { paidAt?: string; payment: Payment['id']; status?: 'paid' } | null
+  /**
+   * The id of the payment the invoice already records as the one that paid it, when this payment
+   * is a second one that succeeded for the same invoice; null otherwise. The customer has then
+   * paid twice, which is what the host's `onDuplicatePayment` callback is told about.
+   */
+  duplicateOf: null | Payment['id']
   /** The sentence to log as a warning, or null when nothing is out of the ordinary. */
   warning: null | string
 }
@@ -96,7 +102,8 @@ export function invoiceSettlementMismatch(payment: SettlingPayment, invoice: Set
  * - Any other invoice becomes `paid` and points at the payment.
  * - An invoice records one payment. Once it records a payment that paid (it is `paid`, or closed
  *   with a `paidAt`), a second payment that succeeds for it is a double payment: the invoice is
- *   left as it is and the warning names both payments, so the second can be refunded. An invoice
+ *   left as it is, the warning names both payments, and `duplicateOf` holds the payment the
+ *   invoice records, so the second can be refunded. An invoice
  *   that is still open may point at a payment that was started and never paid; that pointer is
  *   replaced by the payment that does pay. When the open invoice has a `paidAt` (it was reopened
  *   after recording a payment), the replacement is logged as well.
@@ -106,7 +113,7 @@ export function invoiceSettlementMismatch(payment: SettlingPayment, invoice: Set
 export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle, now: Date = new Date()): InvoiceSettlement {
   const mismatch = invoiceSettlementMismatch(payment, invoice)
   if (mismatch) {
-    return { data: null, warning: mismatch }
+    return { data: null, duplicateOf: null, warning: mismatch }
   }
 
   const recorded =
@@ -118,16 +125,18 @@ export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle
 
   if (invoice.status && CLOSED_STATUSES.includes(invoice.status)) {
     if (recordsThis && invoice.paidAt) {
-      return { data: null, warning: null }
+      return { data: null, duplicateOf: null, warning: null }
     }
     if (recordsOther && invoice.paidAt) {
       return {
         data: null,
+        duplicateOf: recorded,
         warning: `${subject}, which is ${invoice.status} and already records payment ${recorded}; the invoice was left as it is`,
       }
     }
     return {
       data: { paidAt: now.toISOString(), payment: payment.id },
+      duplicateOf: null,
       warning:
         `${subject}, which is ${invoice.status}; the invoice keeps that status, and its payment and paidAt record the money. ` +
         'Refund the payment or change the status of the invoice',
@@ -136,26 +145,28 @@ export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle
 
   if (invoice.status === 'paid') {
     if (recordsThis) {
-      return { data: null, warning: null }
+      return { data: null, duplicateOf: null, warning: null }
     }
     if (recordsOther) {
       return {
         data: null,
+        duplicateOf: recorded,
         warning: `${subject}, which is already paid by payment ${recorded}; the invoice was left as it is`,
       }
     }
     // Marked paid by hand, without a payment: the payment that arrives for it is recorded
-    return { data: { payment: payment.id, status: 'paid' }, warning: null }
+    return { data: { payment: payment.id, status: 'paid' }, duplicateOf: null, warning: null }
   }
 
   if (recordsOther) {
     return {
       // A new paid date: the one the invoice may have belongs to the payment being replaced
       data: { paidAt: now.toISOString(), payment: payment.id, status: 'paid' },
+      duplicateOf: null,
       warning: invoice.paidAt
         ? `${subject}, which recorded payment ${recorded} before; the invoice is now paid by payment ${payment.id}`
         : null,
     }
   }
-  return { data: { payment: payment.id, status: 'paid' }, warning: null }
+  return { data: { payment: payment.id, status: 'paid' }, duplicateOf: null, warning: null }
 }

@@ -16,8 +16,9 @@ billingPlugin({ providers: [/* ... */] })
 | `collections` | `{ payments?, invoices?, refunds? }` | slugs `payments`, `invoices`, `refunds` | Each a slug string or `{ slug?, access?, extend? }`, see [Collection slugs and extensions](#collection-slugs-and-extensions) |
 | `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
 | `customerInfoExtractor` | `(customer) => CustomerInfo \| Promise<CustomerInfo>` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
-| `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed? }` | none | Refund hooks only, see [refunds.md](./refunds.md#refund-hooks). For payments and invoices, add Payload collection hooks with `extend` |
+| `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed?, onDuplicatePayment? }` | none | The refund hooks, see [refunds.md](./refunds.md#refund-hooks), and `onDuplicatePayment`, called when a second payment succeeds for an invoice that is already paid, see [payments.md](./payments.md#two-payments-for-one-invoice). For anything else on payments and invoices, add Payload collection hooks with `extend` |
 | `refundJobs` | `boolean \| { queue?, sweepSchedule? }` | off | See [refunds.md](./refunds.md#refund-jobs) |
+| `pendingPaymentExpiry` | `boolean \| { afterHours?, queue?, schedule? }` | off | Cancels payments that stay `pending` for longer than `afterHours` (default 24), after asking the provider. See [payments.md](./payments.md#expire-pending-payments) |
 | `disabled` | `boolean` | `false` | Turns the plugin off without changing the database schema, for example in one environment. The collections stay in the schema, so stored data stays, but all access to them is denied, they are hidden in the admin panel, and their hooks, the endpoints and the providers are skipped |
 
 ## Customers
@@ -201,7 +202,7 @@ being saved. If one of them fails, the request fails and nothing is stored.
 That can leave a `succeeded` payment with an unpaid invoice. The plugin checks for this when
 Payload starts and logs one warning, for example on SQLite:
 
-```
+```text
 Writes spanning several documents are not atomic on this database (SQLite). Reported for: @xtr-dev/payload-billing. Set PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING=true to silence this warning.
 ```
 

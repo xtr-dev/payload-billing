@@ -551,8 +551,15 @@ PaymentIntent's client secret, and `returnToken` from them.
   later. Its dashboard shows those deliveries as failed. On a database without transactions a
   payments hook that threw is not run again for that payment, see
   [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
-- Payments that stay `pending` are not expired or cleaned up, and nothing prevents a double submit
-  of your checkout from creating two payments.
+- Payments that stay `pending` are not expired unless you turn on the `pendingPaymentExpiry`
+  option, which asks the provider before it cancels one. It cannot ask Stripe or the test
+  provider, so their payments stay `pending`. See
+  [Expire pending payments](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#expire-pending-payments).
+- A new payment for an invoice that is `paid`, `void` or `uncollectible` is refused with 400.
+  Nothing prevents a double submit of your checkout from creating two payments while the invoice
+  is still open, and both can be paid. The invoice keeps the first, the second stays `succeeded`,
+  and the plugin refunds nothing: it calls your `onDuplicatePayment` hook. See
+  [Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
 - A new payment's fields are validated before the provider is called, so a create that fails
   validation starts nothing at the provider. A create that fails after the provider call (the
   insert fails, or a hook of yours throws on a database with transactions) leaves a payment at
@@ -584,6 +591,9 @@ PaymentIntent's client secret, and `returnToken` from them.
   `succeeded`, and has to cover the invoice. The log names the payment and the invoice when they
   do not match. An invoice that is `void` or `uncollectible`, or that another payment has paid
   already, is not marked paid either; the log says which.
+- **`Invoice <id> is already paid; another payment for it would charge the customer twice`**, or
+  `Invoice <id> is void` / `is uncollectible`. A payment was created for an invoice that needs
+  none. For a `void` or `uncollectible` invoice you do want paid, set its status to `open` first.
 - **`Provider <key> not found.`** The provider is not in `providers`, or it is the test provider
   with `enabled: false`.
 - **Payload fails to start with an error about `testProvider`.** The test provider is enabled
@@ -601,7 +611,8 @@ Set `PAYLOAD_BILLING_LOG_LEVEL=debug` for more detail in the log.
 The `docs` folder is not in the npm package. The links go to GitHub.
 
 - [Payments](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md): statuses, the
-  return token, running work when a payment is paid, missed webhooks.
+  return token, running work when a payment is paid, missed webhooks, two payments for one
+  invoice, expiring pending payments.
 - [Providers](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md): options,
   endpoints and scenarios of each provider, the server URL, custom providers.
 - [Refunds](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md): issuing,

@@ -4,6 +4,48 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## Unreleased
+
+### A payment for a paid, void or uncollectible invoice is refused
+
+Creating a payment whose `invoice` is `paid`, `void` or `uncollectible` used to start a payment at
+the provider like any other. It is refused now, before the provider is called, with Payload's
+`APIError`, status 400, at the `invoice` field:
+
+```text
+Invoice 42 is already paid; another payment for it would charge the customer twice
+```
+
+- A checkout of yours that creates a payment for such an invoice gets this error instead of a
+  payment. Show the customer that the invoice is paid, or catch the error.
+- To take money for a `void` or `uncollectible` invoice, set its status to `open` first.
+- Payments without an invoice, and payments for a `draft` or `open` invoice, are created as before.
+  Updates of existing payments are not checked.
+
+### `onDuplicatePayment` hook
+
+Two payments that were both created while their invoice was open can still both be paid. As
+before, the invoice keeps the first, the second stays `succeeded`, and a warning is logged. The new
+`hooks.onDuplicatePayment` option is called for the second one, so that you can refund it or tell
+someone. Nothing changes without the hook. See
+[Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
+
+### Pending payments can be expired
+
+The new `pendingPaymentExpiry` option and the exported `expirePendingPayments` function cancel
+payments that have been `pending` for longer than a threshold (24 hours by default), after asking
+the provider whether they were paid. Both are off unless you use them, and there is no schema
+change, except that turning the option on adds Payload's jobs collection if your config had no
+jobs yet. Stripe and test provider payments are skipped, because those providers cannot be asked.
+See
+[Expire pending payments](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#expire-pending-payments).
+
+### For a custom provider with `syncPayment`
+
+`syncPayment` should return `true` whenever it stored the provider's status, also when that status
+equals the one the payment had. `expirePendingPayments` reads `false` as "could not store the
+answer" and leaves the payment `pending`. Nothing changes for `syncPaymentFromProvider`.
+
 ## To 0.11.2
 
 These apply when upgrading from 0.11.0 or older.
@@ -132,7 +174,7 @@ a customer who completed a checkout that was still open reopened an invoice you 
 written off. Such an invoice now keeps its status. The payment is `succeeded` as before, the
 invoice gets that payment in `payment` and the time in `paidAt`, and a warning is logged:
 
-```
+```text
 Payment 12 (10000 EUR) succeeded for invoice 7, which is void; the invoice keeps that status, and its payment and paidAt record the money. Refund the payment or change the status of the invoice
 ```
 
@@ -258,7 +300,7 @@ currency. Now it does so when it is in the invoice's currency (letter case is ig
 `amount` is at least the invoice's `amount`, the total after discount and tax. Otherwise the
 payment is still `succeeded`, the invoice keeps its status, and a warning is logged:
 
-```
+```text
 Payment 12 (1 USD) succeeded, but does not cover its invoice 7 (10000 EUR); the invoice was not marked paid
 ```
 

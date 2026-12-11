@@ -2,10 +2,13 @@ import type {
   CollectionAfterChangeHook,
   CollectionBeforeChangeHook,
   CollectionConfig,
+  CollectionSlug,
   Field,
   FieldHook,
   Option,
+  PayloadRequest,
 } from 'payload'
+import { deferUntilCommitted } from '@xtr-dev/payload-tx'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
@@ -20,6 +23,7 @@ import {
   watchForUnstoredPayment,
 } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
+import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
@@ -71,6 +75,104 @@ const withUniqueProviderOptions = (collection: CollectionConfig): CollectionConf
     }
   }),
 })
+
+/** What refuses a new payment for an invoice, per invoice status. See {@link refuseSettledInvoice}. */
+const INVOICE_REFUSALS: Partial<Record<Invoice['status'], (id: Invoice['id']) => string>> = {
+  paid: (id) => `Invoice ${id} is already paid; another payment for it would charge the customer twice`,
+  uncollectible: (id) =>
+    `Invoice ${id} is uncollectible; set its status back to open before starting a payment for it`,
+  void: (id) => `Invoice ${id} is void; set its status back to open before starting a payment for it`,
+}
+
+/**
+ * Refuses a new payment whose invoice needs no payment any more, before the provider is called
+ * for it.
+ *
+ * - A `paid` invoice has its money. A new payment for it puts a second checkout in front of the
+ *   customer, and paying that one is a double payment the invoice cannot record.
+ * - A `void` or `uncollectible` invoice was closed by the host on purpose. A payment that
+ *   succeeds for it does not reopen it (it is only recorded, with a warning that tells the host
+ *   to refund it or change the status), so starting one asks the customer for money the host has
+ *   said it no longer wants. A host that does want it sets the invoice back to `open` first.
+ *
+ * Only a create is refused, because only a create starts a payment at the provider. An update
+ * that links an existing payment to such an invoice is bookkeeping about money that has already
+ * moved or not moved, and stays possible. An invoice that does not exist is left to Payload's
+ * validation of the relationship.
+ *
+ * Two payments created while the invoice is still open both pass this check and can both be
+ * paid; that case is reported through the `onDuplicatePayment` hook when the second succeeds.
+ */
+async function refuseSettledInvoice(
+  req: PayloadRequest,
+  invoicesSlug: CollectionSlug,
+  linked: Payment['invoice'],
+): Promise<void> {
+  const invoiceId = typeof linked === 'object' && linked !== null ? linked.id : linked
+  if (invoiceId === null || invoiceId === undefined || invoiceId === '') {
+    return
+  }
+  const invoice = await findSideEffectTarget<Invoice>(req, invoicesSlug, invoiceId)
+  const refuse = invoice?.status ? INVOICE_REFUSALS[invoice.status] : undefined
+  if (invoice && refuse) {
+    throw refusal(refuse(invoice.id), { path: 'invoice' })
+  }
+}
+
+/**
+ * Tells the host's `onDuplicatePayment` hook that `payment` succeeded for an invoice that
+ * `paidById` had already paid.
+ *
+ * The hook is called after the request's transaction has committed, not inside it. A host is
+ * expected to refund the payment or alert someone from the hook, and neither can be taken back:
+ * when a later hook of the same request throws, the transaction is rolled back, the provider's
+ * webhook is answered with an error and delivered again, and the payment succeeds a second time.
+ * A hook called inside the transaction would then run twice for one double payment. After the
+ * commit the status is stored, and a repeated webhook is a same-status write that does not come
+ * here. On a database without transactions the status is stored already when this runs, so the
+ * hook is called at once.
+ *
+ * An error the hook throws is logged with both payment ids and goes no further: the payment was
+ * collected, and its status must not depend on the host's mail server. The hook is not called
+ * again for that payment.
+ */
+async function reportDuplicatePayment(
+  req: PayloadRequest,
+  pluginConfig: BillingPluginConfig,
+  paymentsSlug: CollectionSlug,
+  payment: Payment,
+  invoice: Invoice,
+  paidById: Payment['id'],
+): Promise<void> {
+  const onDuplicatePayment = pluginConfig.hooks?.onDuplicatePayment
+  if (!onDuplicatePayment) {
+    return
+  }
+  const logger = createContextLogger(req.payload, 'Payments Collection')
+  // Read inside the request: on a database without foreign keys the invoice can point at a
+  // payment that was deleted, and the hook then gets `paidBy: null`.
+  const paidBy = await findSideEffectTarget<Payment>(req, paymentsSlug, paidById)
+
+  const call = async (callbackReq: PayloadRequest) => {
+    try {
+      await onDuplicatePayment({ invoice, paidBy, payload: req.payload, payment, req: callbackReq })
+    } catch (error) {
+      logger.error(
+        `onDuplicatePayment hook failed for payment ${payment.id} (invoice ${invoice.id}, already paid by payment ${paidById}): ${error}`,
+      )
+    }
+  }
+
+  const deferral = await deferUntilCommitted(req.payload, req, call)
+  if (deferral.status === 'no-transaction') {
+    await call(req)
+  } else if (deferral.status === 'transaction-ended') {
+    logger.error(
+      `onDuplicatePayment hook was not called for payment ${payment.id} (invoice ${invoice.id}, already paid by payment ${paidById}): ` +
+      "the request's transaction ended before the payment was stored",
+    )
+  }
+}
 
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
@@ -279,9 +381,15 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         req,
       })
 
+      await refuseSettledInvoice(req, invoicesSlug, data.invoice)
+
       // Sync or async, and the provider fills in `data` itself (provider id, checkout URL).
       await provider.initPayment(req.payload, data)
       await watchForUnstoredPayment(req, data)
+    }
+
+    if (operation === 'update') {
+      assertProviderStatusStillApplies(context, originalDoc?.status, data.status)
     }
 
     // The token is fixed once issued; an update cannot set, change or clear it. A payment
@@ -363,6 +471,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                 const settlement = settleInvoice(doc, invoice)
                 if (settlement.warning) {
                   logger.warn(settlement.warning)
+                }
+                if (settlement.duplicateOf !== null) {
+                  await reportDuplicatePayment(req, pluginConfig, paymentsSlug, doc, invoice, settlement.duplicateOf)
                 }
                 if (!settlement.data) {
                   return

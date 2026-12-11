@@ -1,7 +1,8 @@
 # Payments
 
 How a payment's status is set, how to find a payment on your return page, how to run your own work
-when a payment is paid, and what to do when a webhook was missed. The
+when a payment is paid, and what to do when a webhook was missed, when an invoice is paid twice,
+or when a payment is never paid. The
 [README](https://github.com/xtr-dev/payload-billing#readme) covers setup.
 
 Two ids appear on this page. The **payment id** is the id of the Payload document (`payment.id`).
@@ -104,8 +105,9 @@ A provider's update never moves a payment back from a final status:
 PaymentIntent. This guard applies to webhooks, `syncPaymentFromProvider` and the test provider's
 scenarios. It does not apply to your own `payload.update` calls.
 
-The plugin does not expire or clean up payments that stay `pending`. Mollie reports a payment the
-customer abandoned as `expired`, which becomes `canceled`.
+Payments that stay `pending` are not expired unless you turn that on, see
+[Expire pending payments](#expire-pending-payments). Mollie reports a payment the customer
+abandoned as `expired`, which becomes `canceled`.
 
 ## The return token
 
@@ -266,10 +268,170 @@ logged, so check `status` and do not read a resolved promise as "updated". When 
 reached or storing the update fails, for example because a hook of yours throws, the call rejects
 with that error.
 
+**All `pending` payments at once.** `expirePendingPayments` does this for every payment that has
+been `pending` for longer than a threshold, and cancels the ones that are still unpaid. See
+[Expire pending payments](#expire-pending-payments).
+
 **Stripe.** The plugin cannot fetch a Stripe payment. Have Stripe deliver the event again, from its
 dashboard or CLI.
 
 **Test provider.** Open the payment's `checkoutUrl` again and pick a scenario.
+
+## Two payments for one invoice
+
+An invoice records one payment, in `invoice.payment`. The plugin handles a second payment for the
+same invoice in two ways, depending on when it is created.
+
+**The invoice is already settled.** Creating a payment whose `invoice` is `paid`, `void` or
+`uncollectible` is refused with HTTP 400 at the `invoice` field, before the provider is called, so
+no second checkout exists:
+
+```text
+Invoice 42 is already paid; another payment for it would charge the customer twice
+Invoice 42 is void; set its status back to open before starting a payment for it
+```
+
+To take money for a `void` or `uncollectible` invoice after all, set its status to `open` first.
+Only a create is refused. Updating an existing payment so that its `invoice` points at a paid
+invoice is allowed.
+
+**Both payments were created while the invoice was open**, for example by a double submit of your
+checkout. Both can be paid. When the second one succeeds:
+
+- The second payment becomes `succeeded`. The money was collected.
+- The invoice stays as it is and keeps pointing at the first payment.
+- A warning is logged that names both payments.
+- The `onDuplicatePayment` hook is called. The plugin refunds nothing by itself.
+
+```typescript
+import { billingPlugin, refundPayment } from '@xtr-dev/payload-billing'
+
+billingPlugin({
+  providers: [/* ... */],
+  hooks: {
+    onDuplicatePayment: async ({ payment, paidBy, invoice, payload, req }) => {
+      // payment: the one that just succeeded. paidBy: the one the invoice records, or null
+      // when that document no longer exists. Check paidBy.status: it may have been refunded.
+      if (paidBy?.status === 'succeeded') {
+        await refundPayment(payload, { paymentId: payment.id, idempotencyKey: `duplicate-${payment.id}` })
+      }
+    },
+  },
+})
+```
+
+| | |
+|---|---|
+| When it is called | A payment becomes `succeeded`, covers its invoice, and the invoice already records another payment: the invoice is `paid`, or it is `void` or `uncollectible` with a `paidAt`. By whatever route the status arrives: a webhook, `syncPaymentFromProvider`, the test provider, your own update |
+| How often | Once per payment. It is called after the new status is committed, so a webhook that fails afterwards and is delivered again does not call it a second time |
+| `req` | The request that stored the status, without its transaction, which has ended. What the hook writes is not undone by anything |
+| When the hook throws | The error is logged with both payment ids. The payment stays `succeeded`, a webhook is still answered 200, and the hook is not called again for that payment |
+
+`refundPayment` in the example works for Mollie and the test provider. Stripe payments cannot be
+refunded through the plugin, so alert someone instead.
+
+The hook is not called when the second payment does not cover the invoice (the log then says so),
+and not for a second payment that is still `pending`.
+
+To find double payments without the hook, or after a hook that threw, list the paid payments whose
+invoice records a different payment. A `where` clause cannot compare two documents, so the last
+step is a filter in your code:
+
+```typescript
+const { docs } = await payload.find({
+  collection: 'payments',
+  depth: 1, // payment.invoice is the invoice document, invoice.payment an id
+  pagination: false,
+  where: {
+    and: [
+      { status: { in: ['succeeded', 'partially_refunded'] } },
+      { 'invoice.payment': { exists: true } },
+    ],
+  },
+})
+const idOf = (value) => (typeof value === 'object' && value !== null ? value.id : value)
+const doublePayments = docs.filter(
+  (payment) => typeof payment.invoice === 'object' && idOf(payment.invoice.payment) !== payment.id,
+)
+```
+
+This also lists a paid payment that did not cover an invoice another payment paid.
+
+## Expire pending payments
+
+A customer who abandons a checkout leaves a payment that stays `pending`. The
+`pendingPaymentExpiry` option cancels such payments. It is off by default.
+
+```typescript
+billingPlugin({
+  providers: [/* ... */],
+  pendingPaymentExpiry: true, // or { afterHours: 24, queue: 'default', schedule: '0 * * * *' }
+})
+```
+
+| Option | Default | |
+|---|---|---|
+| `afterHours` | `24` | How long a payment may stay `pending`, counted from its `createdAt`. A positive number; fractions are allowed |
+| `queue` | `'default'` | The jobs queue the task runs in |
+| `schedule` | `'0 * * * *'` (every hour) | Cron for the task. `false` registers the task without a schedule |
+
+The option registers a [Payload jobs](https://payloadcms.com/docs/jobs-queue/overview) task,
+`billingExpirePendingPayments`. As with `refundJobs`, your app has to run the queue (`jobs.autoRun`,
+or a cron that calls `/api/payload-jobs/run`), and the option adds Payload's jobs collection to the
+schema if you had no jobs before. Without the jobs queue, call the function from your own cron:
+
+```typescript
+import { expirePendingPayments } from '@xtr-dev/payload-billing'
+
+const { canceled, updated, skipped, failed } = await expirePendingPayments(payload, { afterHours: 24 })
+```
+
+The function works with or without the option. `afterHours` defaults to the option's value, and to
+24 without the option.
+
+A payment whose webhook was missed is also `pending`, although it was paid. So for each payment
+that has been `pending` for longer than `afterHours`, the sweep asks the provider first:
+
+1. It calls the provider's `syncPayment`, the code behind `syncPaymentFromProvider`. Whatever the
+   provider reports is stored as its webhook would store it: a payment that was paid becomes
+   `succeeded` and marks its invoice paid.
+2. If the payment is still `pending` after that, the provider has confirmed it is unpaid, and the
+   payment is marked `canceled`. Its `providerData` gets an `expiredAt` timestamp, which tells this
+   cancel from one the provider reported.
+
+What one run returns:
+
+| Key | Contains |
+|---|---|
+| `canceled` | `Payment[]`: still unpaid at the provider, now `canceled` |
+| `updated` | `Payment[]`: the provider reported another status, which was stored |
+| `skipped` | `{ paymentId, reason }[]`: left as they are, see below |
+| `failed` | `{ paymentId, error }[]`: the provider could not be asked or a write failed. Logged, and tried again by the next run. The run continues with the next payment |
+
+What the sweep leaves alone:
+
+- **Payments of a provider that cannot be asked.** Only Mollie has `syncPayment`. Stripe payments
+  and test provider payments are listed in `skipped` on every run and stay `pending`. A
+  [custom provider](./providers.md#custom-providers) takes part when it has `syncPayment`.
+- **`processing` payments**, however old.
+- **Payments without a `providerId`.**
+- **A payment another writer changed during the run**, for example a webhook. It is listed in
+  `skipped` or, when the provider's status had been stored by then, in `updated`.
+
+Three things to know before turning it on:
+
+- **The payment is not canceled at the provider.** A customer who still has the checkout open can
+  pay a payment the sweep has canceled. That payment is not lost: the webhook moves it from
+  `canceled` to `succeeded` and its invoice is marked paid. If you created a new payment for the
+  invoice in the meantime and both get paid, that is a double payment, see
+  [Two payments for one invoice](#two-payments-for-one-invoice).
+- **Mollie reports a bank transfer that the customer has started as `pending`**, which is
+  `pending` here too, and a transfer can take days. With such payment methods, set `afterHours`
+  above the time you give customers to pay. Mollie expires its own payments, and the sweep stores
+  that as `canceled` whatever `afterHours` is.
+- **Your payments hooks see the change to `canceled`** like any other update. Two runs at the same
+  time do not cancel a payment twice. On a database without transactions that holds for runs in
+  one server process.
 
 ## Read a payment's refunds
 

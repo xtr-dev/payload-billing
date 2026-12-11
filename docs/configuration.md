@@ -15,7 +15,7 @@ billingPlugin({ providers: [/* ... */] })
 | `providers` | `PaymentProvider[]` | `[]` | See [providers.md](./providers.md). `undefined` and `null` entries are skipped, so `testProvider({ enabled: false })` can stay in the list |
 | `collections` | `{ payments?, invoices?, refunds? }` | slugs `payments`, `invoices`, `refunds` | Each a slug string or `{ slug?, access?, extend? }`, see [Collection slugs and extensions](#collection-slugs-and-extensions) |
 | `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
-| `customerInfoExtractor` | `(customer) => CustomerInfo` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
+| `customerInfoExtractor` | `(customer) => CustomerInfo \| Promise<CustomerInfo>` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
 | `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed? }` | none | Refund hooks only, see [refunds.md](./refunds.md#refund-hooks). For payments and invoices, add Payload collection hooks with `extend` |
 | `refundJobs` | `boolean \| { queue?, sweepSchedule? }` | off | See [refunds.md](./refunds.md#refund-jobs) |
 | `disabled` | `boolean` | `false` | Turns the plugin off without changing the database schema, for example in one environment. The collections stay in the schema, so stored data stays, but all access to them is denied, they are hidden in the admin panel, and their hooks, the endpoints and the providers are skipped |
@@ -57,9 +57,12 @@ const customerInfoExtractor: CustomerInfoExtractor = (customer) => ({
 billingPlugin({ customerRelationSlug: 'customers', customerInfoExtractor })
 ```
 
-- The extractor must return its result directly. A promise is not awaited, so keep everything it
-  needs on the customer document.
-- When it throws, the invoice is refused with `Failed to extract customer information`.
+- The extractor can be `async`, for example to read an address from another collection. The
+  invoice waits for it.
+- When it throws or rejects, the invoice is not saved: `payload.create` throws
+  `Failed to extract customer information`, REST answers 500, and the cause is in the server log.
+- A `customer` id that matches no document is refused with status 400 and
+  `The selected customer does not exist`.
 - An invoice for a guest leaves `customer` empty and passes a name and an email in `customerInfo`.
   The extractor is not called. An invoice with neither is refused.
 - The customer fields are read-only in the admin panel with this option, so guest invoices are
@@ -209,7 +212,8 @@ the one warning.
 
 **Two provider updates of one payment at the same moment.** When two webhooks, or a webhook and
 `syncPaymentFromProvider`, read the same payment at once, one of them is written and the other is
-refused and logged as a version conflict. This holds on Postgres, SQLite and MongoDB, with or
+refused and logged as a version conflict. A webhook that lost this way answers 500, so the
+provider delivers it again and it is then applied or refused against the status that was written. This holds on Postgres, SQLite and MongoDB, with or
 without transactions. The plugin detects this with the payment's `version` field, a counter it
 raises on every update. It is not related to Payload's document versions.
 

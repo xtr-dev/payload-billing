@@ -4,6 +4,108 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## Unreleased
+
+These changes are on `main` and not in a release yet. They apply when upgrading from 0.10.0 or
+older.
+
+### Webhooks answer 500 when an update cannot be stored
+
+The Stripe and Mollie webhooks used to answer 200 whenever a request was accepted, also when
+storing the update then failed: a database error, a hook of yours on payments, invoices or refunds
+that threw, Mollie not answering. The provider took that as delivered and the status update was
+lost. They answer 500 in those cases now, and the provider delivers the event again.
+
+- The provider's dashboard shows such deliveries as failed, followed by retries. Stripe emails the
+  account owner when an endpoint keeps failing, and disables it after several days of nothing but
+  failures. A hook of yours that always throws for some payment keeps that payment's event
+  failing until the provider gives up, so fix the hook or keep it to queueing a job.
+- A request that is refused or concerns nothing known is answered as before: 400 for a missing or
+  invalid Stripe signature, 200 for a payment the plugin does not have, and 200 for a status the
+  payment's current status does not allow.
+- When two updates of one payment arrive at the same moment, one is written. The other used to be
+  dropped with a 200; it answers 500 and is delivered again.
+- A redelivered event does not apply anything twice, see
+  [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
+  On a database without transactions, a payments hook that threw after the status was stored is
+  not run again by the redelivery.
+- `syncPaymentFromProvider` shares this code. It used to log a failed update and resolve with the
+  unchanged payment; it rejects with the error now. A status that is refused, or lost to a
+  concurrent write, still resolves with the stored payment.
+- The test provider's endpoints answer as before.
+
+### Refusals are answered with status 400 and their reason
+
+A create the plugin refuses threw a plain `Error`, which REST and the admin panel showed as HTTP
+500 "Something went wrong.". These refusals now throw Payload's `APIError` with status 400, so REST
+answers 400 with the reason and the admin panel shows it. The same cases are refused as before, and
+`error.message` is unchanged apart from the two messages listed below.
+
+- This covers payments (amount, currency, unknown provider, the checks of the built-in providers'
+  `initPayment`, Mollie's redirect URL in production), refunds (every rule of the refund check,
+  also through `refundPayment`) and invoices (discount above the subtotal, currency, missing
+  customer name or email).
+- `error instanceof Error` still holds. `error.name` is `'APIError'` instead of `'Error'`, and the
+  error has `status` and, when one field is at fault, `data.errors` with that field's path. Code
+  that tested `error.constructor === Error` or `error.name === 'Error'` needs changing.
+- Creating a `provider: 'test'` payment on a production server without `allowInProduction` throws
+  with status 403 instead of a plain error.
+- An invoice whose `customer` matches no document was refused with
+  `Failed to extract customer information` (500). It is refused with
+  `The selected customer does not exist` (400). An extractor that throws still gives the old
+  message and a 500.
+- A refund created over REST without `payment` was answered 500; it gets Payload's validation
+  error for the required field.
+- Monitoring that counts 5xx answers sees fewer of them; an `afterError` hook receives these
+  errors with status 400.
+- Not changed: errors from the provider itself (wrong API key, network), errors thrown by your own
+  hooks, a missing or invalid Mollie webhook URL in production, and the functions you call
+  directly (`refundPayment` with a reused idempotency key, `syncPaymentFromProvider` for a provider
+  that cannot sync, an uninitialized plugin). Those are plain errors as before.
+
+### The test provider sets `invoice.payment`
+
+A paid scenario of the test provider marked the invoice `paid` but left `invoice.payment` empty,
+unlike the Mollie and Stripe webhooks. It sets the link now, under the same rule: only when the
+payment covers the invoice. Nothing to change; code that worked around the empty field can go.
+
+### `payloadPaymentId` is no longer sent to Stripe
+
+The plugin added a `payloadPaymentId` key to the PaymentIntent's metadata. It was always an empty
+string, because the PaymentIntent is created before the payment document has an id, and Stripe
+drops keys with an empty value. The key is gone. To get from a PaymentIntent to its payment, find
+the payment by `providerId`. A `payloadPaymentId` you put in the payment's own `metadata` is sent
+as before.
+
+### `syncOpenRefunds` continues after a failure and returns a result
+
+`syncOpenRefunds` stopped at the first payment whose provider call failed, so the payments after
+it were not polled in that run, or ever, when the same payment kept failing. It now logs the
+error, goes on, and resolves with `{ synced, failed }` instead of `undefined`. It no longer rejects
+for a single payment, so a `catch` around it that reported provider errors should read `failed`
+instead. The refund sweep job is not failed by such a payment either.
+
+### `customerInfoExtractor` can be async
+
+A promise returned by the extractor was not awaited, and the invoice was saved with empty customer
+fields. It is awaited now, and the `CustomerInfoExtractor` type allows a promise. Nothing to
+change for an extractor that returns its result directly.
+
+### `POST /payload-billing/test/process` takes `providerId`
+
+The body field for the provider payment id (`test_pay_...`) is called `providerId`. `paymentId`,
+its old name, is still accepted, so a custom checkout page keeps working; when both are sent they
+must be equal. Two error messages of this endpoint changed: a missing id is reported as
+`providerId is required and must be a string: ...`, and `Invalid payment ID format` has an
+explanation added after it.
+
+### MongoDB: payments without a return token can be updated
+
+On MongoDB, payments created before 0.4.0 have no `returnToken`. Updating a second one of them
+with the field in the update, as the admin panel does, failed with
+`The following field is invalid: returnToken`. Such an update now leaves the field absent. Payments
+that this has already written `returnToken: null` to are not affected: there can only be one.
+
 ## From 0.9.1 or older
 
 ### The test provider does not run in production

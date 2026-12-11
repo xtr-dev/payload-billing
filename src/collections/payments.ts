@@ -9,6 +9,7 @@ import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
+import { refusal } from '../utils/refusal'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
@@ -264,14 +265,14 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           if (operation === 'create') {
             // Validate amount format
             if (data.amount && !Number.isInteger(data.amount)) {
-              throw new Error('Amount must be an integer (in cents)')
+              throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
             }
 
             // Normalize and validate the ISO 4217 currency code
             if (data.currency) {
               data.currency = data.currency.toUpperCase()
               if (!isValidCurrencyCode(data.currency)) {
-                throw new Error('Currency must be a valid ISO 4217 code')
+                throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
               }
             }
 
@@ -287,9 +288,17 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             await initProviderPayment(req.payload, data)
           }
 
-          // The token is fixed once issued; an update cannot set, change or clear it.
+          // The token is fixed once issued; an update cannot set, change or clear it. A payment
+          // stored before the field existed has none, and for it the field is taken out of the
+          // update instead of being written as null: MongoDB's unique index on the field is
+          // sparse, which leaves out documents without the field but indexes an explicit null,
+          // so the second such payment saved with a null would be refused as a duplicate.
           if (operation === 'update' && 'returnToken' in data) {
-            data.returnToken = originalDoc?.returnToken ?? null
+            if (originalDoc?.returnToken) {
+              data.returnToken = originalDoc.returnToken
+            } else {
+              delete data.returnToken
+            }
           }
 
           // Auto-increment version for manual updates (not webhook updates)

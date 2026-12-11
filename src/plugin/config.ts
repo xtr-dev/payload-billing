@@ -15,23 +15,30 @@ export const defaults = {
 // Re-export the actual test provider config instead of duplicating
 export type { TestProviderConfig as AdvancedTestProviderConfig } from '../providers/test'
 
-// Customer info extractor callback type
-export interface CustomerInfoExtractor {
-  (customer: any): {
-    name: string
-    email: string
-    phone?: string
-    company?: string
-    taxId?: string
-    billingAddress?: {
-      line1: string
-      line2?: string
-      city: string
-      state?: string
-      postalCode: string
-      country: string
-    }
+/** What a {@link CustomerInfoExtractor} returns: the customer fields an invoice keeps a copy of. */
+export interface ExtractedCustomerInfo {
+  name: string
+  email: string
+  phone?: string
+  company?: string
+  taxId?: string
+  billingAddress?: {
+    line1: string
+    line2?: string
+    city: string
+    state?: string
+    postalCode: string
+    country: string
   }
+}
+
+/**
+ * Maps a customer document to the customer fields of an invoice. May return a promise, for an
+ * extractor that has to look something up first (an address kept in another collection, a tax
+ * id from an external service); the invoice waits for it.
+ */
+export interface CustomerInfoExtractor {
+  (customer: any): ExtractedCustomerInfo | Promise<ExtractedCustomerInfo>
 }
 
 // Collection configuration type

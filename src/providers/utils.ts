@@ -10,10 +10,14 @@ import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 
 /**
- * Common webhook response utilities
- * Note: Always return 200 for webhook acknowledgment to prevent information disclosure
+ * Answers a webhook handler gives for requests it does not act on. An unknown payment, a missing
+ * body and a malformed payload are acknowledged with 200: the provider has nothing to deliver
+ * again, and the answer does not tell a caller which payment ids exist. `error` is for requests
+ * that are refused (a missing or invalid signature). A failure while acting on an accepted event
+ * is a different case, see {@link handleWebhookError}.
  */
 export const webhookResponses = {
   success: () => Response.json({ received: true }, { status: 200 }),
@@ -189,78 +193,80 @@ async function claimPaymentWrite(
 }
 
 /**
- * Update payment status and provider data with optimistic locking.
+ * What became of a provider-reported status:
  *
- * Returns false (and writes nothing) when the payment has already settled into a status
- * the new one may not replace (see {@link canTransitionPayment}), or when another process
- * changed the payment between our read and our write. The write itself still goes through
- * `payload.update`, so the collection's hooks (and a host's afterChange hooks) see the real
- * status change with the correct previousDoc.
+ * - `updated`: written.
+ * - `refused`: not written, and never will be. The payment has settled into a status the
+ *   reported one may not replace (see {@link canTransitionPayment}), so reporting it again
+ *   changes nothing.
+ * - `conflict`: not written because another writer changed the payment between this call's read
+ *   and its write, while the reported status would still be allowed. Reporting it again can
+ *   succeed, so whoever can ask for a redelivery should.
+ */
+export type PaymentStatusOutcome = 'conflict' | 'refused' | 'updated'
+
+/**
+ * Write a provider-reported status and provider data to a payment, with optimistic locking.
+ * Returns what happened (see {@link PaymentStatusOutcome}) and throws when the write itself
+ * fails: a database error, or a hook of the payments collection (the plugin's or the host's)
+ * that throws. The webhook handlers rely on that difference. A refusal is final and is
+ * acknowledged to the provider; a failure or a conflict is answered with an error status, so
+ * the provider delivers the event again instead of the status being lost.
+ *
+ * The write goes through `payload.update`, so the collection's hooks (and a host's afterChange
+ * hooks) see the real status change with the correct previousDoc. On a database with
+ * transactions the claim and the update share one transaction: when a hook throws, nothing of
+ * this call is stored, and a redelivered event starts from the payment as it was.
  *
  * Two writers that read the same version cannot both write, with or without a transaction
  * (see `claimPaymentWrite`). Without a transaction a small window remains between the version
  * bump and the status write (two writes, so hooks still see the status change): a writer
  * that reads the payment inside that window can still overwrite it.
  */
-export async function updatePaymentStatus(
+export async function applyPaymentStatus(
   payload: Payload,
   paymentId: string | number,
   status: Payment['status'],
   providerData: ProviderData<any>,
   pluginConfig: BillingPluginConfig
-): Promise<boolean> {
+): Promise<PaymentStatusOutcome> {
   const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const logger = createContextLogger(payload, 'Payment Update')
 
+  // First, fetch the current payment to get the current version
+  const currentPayment = await payload.findByID({
+    collection: paymentsCollection,
+    id: toPayloadId(paymentId),
+  }) as Payment
+
+  if (!canTransitionPayment(currentPayment.status, status)) {
+    logger.warn(`Refusing to move payment ${paymentId} from ${currentPayment.status} to ${status}`)
+    return 'refused'
+  }
+
+  const currentVersion = currentPayment.version || 1
+
+  // Try to use transactions if supported by the database adapter
+  let transactionID: string | number | null = null
   try {
-    // First, fetch the current payment to get the current version
-    const currentPayment = await payload.findByID({
-      collection: paymentsCollection,
-      id: toPayloadId(paymentId),
-    }) as Payment
+    transactionID = await payload.db.beginTransaction()
+  } catch (error) {
+    // Transaction support may not be available in all database adapters
+    logger.debug('Transactions not supported, falling back to direct update')
+  }
+  const req = transactionID ? { transactionID } : undefined
 
-    if (!currentPayment) {
-      logger.error(`Payment ${paymentId} not found`)
-      return false
-    }
-
-    if (!canTransitionPayment(currentPayment.status, status)) {
-      logger.warn(`Refusing to move payment ${paymentId} from ${currentPayment.status} to ${status}`)
-      return false
-    }
-
-    const currentVersion = currentPayment.version || 1
-
-    // Try to use transactions if supported by the database adapter
-    let transactionID: string | number | null = null
-    try {
-      transactionID = await payload.db.beginTransaction()
-    } catch (error) {
-      // Transaction support may not be available in all database adapters
-      logger.debug('Transactions not supported, falling back to direct update')
-    }
-    const req = transactionID ? { transactionID } : undefined
-
-    try {
-      const claim = await claimPaymentWrite(
-        payload,
-        paymentsCollection,
-        toPayloadId(paymentId),
-        currentPayment,
-        status,
-        req,
-      )
-      if (claim !== 'claimed') {
-        // Another process changed the payment, or it settled, after we read it
-        logger.warn(
-          claim === 'settled'
-            ? `Payment ${paymentId} settled meanwhile; refusing to move it to ${status}`
-            : `Version conflict for payment ${paymentId} (expected version: ${currentVersion}, changed or settled meanwhile), not updating to ${status}`,
-        )
-        if (transactionID) {await payload.db.rollbackTransaction(transactionID)}
-        return false
-      }
-
+  let claim: ClaimResult
+  try {
+    claim = await claimPaymentWrite(
+      payload,
+      paymentsCollection,
+      toPayloadId(paymentId),
+      currentPayment,
+      status,
+      req,
+    )
+    if (claim === 'claimed') {
       await payload.update({
         collection: paymentsCollection,
         id: toPayloadId(paymentId),
@@ -276,12 +282,58 @@ export async function updatePaymentStatus(
       })
 
       if (transactionID) {await payload.db.commitTransaction(transactionID)}
-      return true
-    } catch (error) {
-      if (transactionID) {await payload.db.rollbackTransaction(transactionID)}
-      throw error
+      return 'updated'
     }
+    if (transactionID) {await payload.db.rollbackTransaction(transactionID)}
   } catch (error) {
+    if (transactionID) {
+      try {
+        await payload.db.rollbackTransaction(transactionID)
+      } catch {
+        // Payload has already rolled the transaction back when its own update failed; the
+        // error of the write is the one to report
+      }
+    }
+    throw error
+  }
+
+  // The claim found the payment changed since it was read. A conditional write cannot tell
+  // whether the payment settled or was merely written by someone else, and the two need
+  // different answers, so the stored status is looked at once more.
+  const stored = claim === 'settled' ? null : await payload.findByID({
+    collection: paymentsCollection,
+    depth: 0,
+    disableErrors: true,
+    id: toPayloadId(paymentId),
+  }) as null | Payment
+  if (stored && canTransitionPayment(stored.status, status)) {
+    logger.warn(
+      `Version conflict for payment ${paymentId} (expected version: ${currentVersion}): another writer changed it, not updating to ${status}`,
+    )
+    return 'conflict'
+  }
+  logger.warn(`Payment ${paymentId} settled meanwhile; refusing to move it to ${status}`)
+  return 'refused'
+}
+
+/**
+ * {@link applyPaymentStatus} for callers that have nobody to report a failure to: returns
+ * whether the status was written, and logs instead of throwing when the write fails. The test
+ * provider's checkout uses it, where a scenario runs on a timer after the request has been
+ * answered. A webhook handler must not: it could not tell a refusal from a failure, and would
+ * acknowledge an event whose status was never stored.
+ */
+export async function updatePaymentStatus(
+  payload: Payload,
+  paymentId: string | number,
+  status: Payment['status'],
+  providerData: ProviderData<any>,
+  pluginConfig: BillingPluginConfig
+): Promise<boolean> {
+  try {
+    return (await applyPaymentStatus(payload, paymentId, status, providerData, pluginConfig)) === 'updated'
+  } catch (error) {
+    const logger = createContextLogger(payload, 'Payment Update')
     const errorMessage = error instanceof Error ? error.message : String(error)
     const errorStack = error instanceof Error ? error.stack : undefined
     logger.error(`Failed to update payment ${paymentId}: ${errorMessage}`)
@@ -290,6 +342,17 @@ export async function updatePaymentStatus(
     }
     return false
   }
+}
+
+/**
+ * The error a webhook handler throws for a `conflict` outcome, so the handler's error path
+ * answers the provider with an error status and the event is delivered again. By then the other
+ * writer has finished, and the redelivery either writes the status or finds it settled.
+ */
+export function paymentWriteConflict(paymentId: string | number): Error {
+  return new Error(
+    `Payment ${paymentId} was changed by another writer while the provider's status was being stored; the event has to be delivered again`,
+  )
 }
 
 /**
@@ -336,6 +399,17 @@ export async function updateInvoiceOnPaymentSuccess(
     return
   }
 
+  // A provider reports a paid payment more than once: Mollie calls its webhook again for every
+  // change on the payment, and any provider delivers an event again when the first delivery was
+  // answered with an error. An invoice that is already paid by this payment is left untouched,
+  // so its hooks (and a host's, which may send a receipt) run once per invoice, not per delivery.
+  const linkedPayment = typeof invoice.payment === 'object' && invoice.payment !== null
+    ? invoice.payment.id
+    : invoice.payment
+  if (invoice.status === 'paid' && linkedPayment != null && String(linkedPayment) === String(payment.id)) {
+    return
+  }
+
   await payload.update({
     collection: invoicesCollection,
     id: toPayloadId(invoiceId),
@@ -347,7 +421,19 @@ export async function updateInvoiceOnPaymentSuccess(
 }
 
 /**
- * Handle webhook errors with consistent logging
+ * The answer of a webhook handler when acting on an event failed on this side: the database
+ * could not be reached, a hook of a billing collection threw, the provider could not be asked
+ * for the payment. Logs the error and answers HTTP 500 without details.
+ *
+ * 500 and not 200, because a provider takes any 2xx as "delivered" and never sends the event
+ * again. A payment the provider collected would then stay `pending` for good because, say, a
+ * host hook could not reach its mail server at that moment. On a 5xx Stripe and Mollie deliver
+ * the event again, for hours to days, with growing pauses. Handling an event twice is safe: the
+ * status write is version-checked and repeats as a same-status write, an invoice already paid
+ * by the payment is skipped, and refunds are matched by their provider refund id.
+ *
+ * Not for requests that are refused or that concern nothing known (a bad signature, an unknown
+ * payment id): those keep the answers in {@link webhookResponses}.
  */
 export function handleWebhookError(
   provider: string,
@@ -377,7 +463,7 @@ export function handleWebhookError(
   return Response.json({
     received: false,
     error: 'Processing error'
-  }, { status: 200 })
+  }, { status: 500 })
 }
 
 /**
@@ -398,29 +484,37 @@ export function logWebhookEvent(
 }
 
 /**
- * Validate URL for production use
+ * Validate URL for production use.
+ *
+ * `field` names the payment field a caller can send to supply the URL (`redirectUrl`). With it
+ * a bad or missing URL is a refusal of the request, answered 400 with the message, because the
+ * person creating the payment can fix it. Without it the URL comes from the server's
+ * configuration alone (the webhook URL), which only a deploy can fix: a plain error, logged and
+ * answered 500.
  */
-export function validateProductionUrl(url: string | undefined, urlType: string): void {
+export function validateProductionUrl(url: string | undefined, urlType: string, field?: string): void {
   const isProduction = process.env.NODE_ENV === 'production'
 
   if (!isProduction) {return}
 
+  const fail = (message: string) => (field ? refusal(message, { path: field }) : new Error(message))
+
   if (!url) {
-    throw new Error(`${urlType} URL is required for production`)
+    throw fail(`${urlType} URL is required for production`)
   }
 
   if (url.includes('localhost') || url.includes('127.0.0.1')) {
-    throw new Error(`${urlType} URL cannot use localhost in production`)
+    throw fail(`${urlType} URL cannot use localhost in production`)
   }
 
   if (!url.startsWith('https://')) {
-    throw new Error(`${urlType} URL must use HTTPS in production`)
+    throw fail(`${urlType} URL must use HTTPS in production`)
   }
 
   // Basic URL validation
   try {
     new URL(url)
   } catch {
-    throw new Error(`${urlType} URL is not a valid URL`)
+    throw fail(`${urlType} URL is not a valid URL`)
   }
 }

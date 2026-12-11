@@ -98,8 +98,10 @@ A refund created under **Billing > Refunds**, over REST or with `payload.create`
 Payload's jobs queue, or call `processRefund(payload, refund.id)` yourself after the create has
 committed.
 
-Creating it is refused in the same cases in which `refundPayment` throws. Over REST the refusal is
-answered with HTTP 500 and Payload's generic message. The reason is in the server log.
+Creating it is refused in the same cases in which `refundPayment` throws. The error is Payload's
+`APIError` with status 400: over REST the refusal is answered with HTTP 400 and the reason, for
+example `Refund amount 6000 exceeds the 5000 still refundable on payment 12`, and the admin panel
+shows it.
 
 ## Record a refund made elsewhere
 
@@ -282,7 +284,10 @@ paying twice.
 oldest first. When processing one of them throws, for example on a database error, the error is
 logged, that refund stays `pending` for the next run, and the run continues with the next refund.
 `syncOpenRefunds` polls only refunds that are `processing` and have a `providerId`, once per
-payment.
+payment. When syncing one payment throws, for example because the provider does not answer, the
+error is logged and the run continues with the next payment. It resolves with
+`{ synced, failed }`: the refunds it synced, and for each payment it could not sync
+`{ paymentId, error }`. Those refunds are still `processing`, so the next run polls them again.
 
 ## Refund statuses
 

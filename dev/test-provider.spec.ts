@@ -278,7 +278,7 @@ describe('/payload-billing/test/status/:id and /payload-billing/test/payment/:id
     const body = await response.json()
 
     expect(response.status).toBe(400)
-    expect(body.error).toBe('Invalid payment ID format')
+    expect(body.error).toMatch(/^Invalid payment ID format/)
   })
 
   it('payment: returns 404 for an unknown but well-formed id', async () => {
@@ -298,7 +298,7 @@ describe('/payload-billing/test/status/:id and /payload-billing/test/payment/:id
     const body = await response.json()
 
     expect(response.status).toBe(400)
-    expect(body.error).toBe('Invalid payment ID format')
+    expect(body.error).toMatch(/^Invalid payment ID format/)
   })
 
   it('status: strips the query string before looking up the session', async () => {
@@ -337,7 +337,7 @@ describe('/payload-billing/test/status/:id and /payload-billing/test/payment/:id
     expect(response.status).toBe(200)
     expect(response.headers.get('Content-Type')).toBe('text/html')
     // the checkout page writes the id as a JSON string literal (jsString), not single-quoted
-    expect(html).toContain(`paymentId: ${JSON.stringify(payment.providerId)}`)
+    expect(html).toContain(`providerId: ${JSON.stringify(payment.providerId)}`)
     expect(html).not.toContain(`${payment.providerId}?foo=bar`)
   })
 })
@@ -370,7 +370,7 @@ describe('/payload-billing/test/process', () => {
     const body = await response.json()
 
     expect(response.status).toBe(400)
-    expect(body.error).toBe('paymentId is required and must be a string')
+    expect(body.error).toMatch(/^providerId is required and must be a string/)
   })
 
   it('rejects a missing scenarioId', async () => {

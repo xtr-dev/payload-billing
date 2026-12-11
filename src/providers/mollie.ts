@@ -5,10 +5,12 @@ import type { Payload } from 'payload'
 import type { BillingPluginConfig } from '../plugin/config'
 import { createSingleton } from '../plugin/singleton'
 import type { createMollieClient, MollieClient } from '@mollie/api-client'
+import type { PaymentStatusOutcome } from './utils'
 import {
   webhookResponses,
   findPaymentByProviderId,
-  updatePaymentStatus,
+  applyPaymentStatus,
+  paymentWriteConflict,
   updateInvoiceOnPaymentSuccess,
   handleWebhookError,
   validateProductionUrl
@@ -16,6 +18,7 @@ import {
 import { formatAmountForProvider, isValidAmount, isValidCurrencyCode, parseAmountFromProvider } from './currency'
 import { syncPaymentRefunds } from './refunds'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 import { fillReturnToken } from '../utils/returnToken'
 import { getServerUrlFromEnv } from './serverUrl'
 
@@ -77,14 +80,16 @@ function toProviderRefund(refund: any): ProviderRefund {
 /**
  * Pull one payment's current state from Mollie and apply it: the same path the webhook
  * takes. Keeps a (partially) refunded status, marks the invoice paid on success and syncs
- * the payment's refunds. Returns whether the payment document was updated.
+ * the payment's refunds. Returns what became of the status write, and throws when asking Mollie
+ * or one of the writes fails; the webhook turns that into an error answer, so Mollie calls again.
+ * `refused` and `conflict` leave the invoice and the refunds alone.
  */
 async function syncMolliePayment(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   mollieClient: MollieClient,
   payment: Payment,
-): Promise<boolean> {
+): Promise<PaymentStatusOutcome> {
   // Fetch the payment details from Mollie
   const molliePayment = await mollieClient.payments.get(payment.providerId as string)
 
@@ -101,20 +106,21 @@ async function syncMolliePayment(
   const providerData = typeof molliePayment.toPlainObject === 'function'
     ? molliePayment.toPlainObject()
     : { ...molliePayment }
-  const updateSuccess = await updatePaymentStatus(
+  const outcome = await applyPaymentStatus(
     payload,
     payment.id,
     keepRefundStatus ? payment.status : status,
     providerData,
     pluginConfig
   )
+  const updateSuccess = outcome === 'updated'
 
   // If payment is successful and update succeeded, update the invoice
   if (status === 'succeeded' && !keepRefundStatus && updateSuccess) {
     await updateInvoiceOnPaymentSuccess(payload, payment, pluginConfig)
   } else if (!updateSuccess) {
     const logger = createContextLogger(payload, 'Mollie')
-    logger.warn(`Failed to update payment ${payment.id}, skipping invoice update`)
+    logger.warn(`Payment ${payment.id} was not updated (${outcome}), skipping invoice update`)
   }
 
   // (Only `paid` payments are synced: Mollie refunds only paid payments, and a
@@ -126,7 +132,7 @@ async function syncMolliePayment(
     await syncPaymentRefunds(payload, pluginConfig, payment)
   }
 
-  return updateSuccess
+  return outcome
 }
 
 export const mollieProvider = (mollieConfig: MollieProviderConfig & {
@@ -172,7 +178,17 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
                 return webhookResponses.paymentNotFound()
               }
 
-              await syncMolliePayment(payload, pluginConfig, mollieClient, payment)
+              // Mollie's call carries no signature and no status, only the payment id. What
+              // makes it trustworthy is that the payment is one of ours and that its state is
+              // then read from Mollie itself. From here on the call is an event to act on:
+              // when Mollie cannot be asked, or storing what it says fails or meets a
+              // concurrent write, the error answer below makes Mollie call again later. An
+              // acknowledgement would drop the status change, because Mollie reports each
+              // change once.
+              const outcome = await syncMolliePayment(payload, pluginConfig, mollieClient, payment)
+              if (outcome === 'conflict') {
+                throw paymentWriteConflict(payment.id)
+              }
 
               return webhookResponses.success()
             } catch (error) {
@@ -219,7 +235,7 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
       if (!payment.providerId) {
         throw new Error(`Payment ${payment.id} has no Mollie payment id to sync from`)
       }
-      return syncMolliePayment(payload, pluginConfig, singleton.get(payload), payment)
+      return (await syncMolliePayment(payload, pluginConfig, singleton.get(payload), payment)) === 'updated'
     },
     fetchRefunds: async (payload, payment) => {
       const refunds = (await singleton.get(payload).paymentRefunds.page({
@@ -231,20 +247,20 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
     initPayment: async (payload, payment) => {
       // Validate required fields
       if (payment.amount == null) {
-        throw new Error('Amount is required')
+        throw refusal('Amount is required', { path: 'amount' })
       }
       if (!payment.currency) {
-        throw new Error('Currency is required')
+        throw refusal('Currency is required', { path: 'currency' })
       }
 
       // Validate amount
       if (!isValidAmount(payment.amount)) {
-        throw new Error('Invalid amount: must be a non-negative integer within reasonable limits')
+        throw refusal('Invalid amount: must be a non-negative integer within reasonable limits', { path: 'amount' })
       }
 
       // Validate currency code
       if (!isValidCurrencyCode(payment.currency)) {
-        throw new Error('Invalid currency: must be a 3-letter ISO code')
+        throw refusal('Invalid currency: must be a 3-letter ISO code', { path: 'currency' })
       }
 
       // Setup URLs with development defaults
@@ -272,7 +288,7 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
       }
 
       // Validate URLs for production
-      validateProductionUrl(redirectUrl, 'Redirect')
+      validateProductionUrl(redirectUrl, 'Redirect', 'redirectUrl')
       validateProductionUrl(webhookUrl, 'Webhook')
 
       const molliePayment = await singleton.get(payload).payments.create({

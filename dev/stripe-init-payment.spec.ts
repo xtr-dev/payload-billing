@@ -49,6 +49,21 @@ describe('Stripe initPayment', () => {
     expect(payment.redirectUrl).toBe('https://shop.example/thanks?t=tok123')
   })
 
+  // The PaymentIntent is created before the payment document is inserted, so the document's
+  // id does not exist yet. The key the plugin used to send for it, `payloadPaymentId`, was
+  // therefore always an empty string, which Stripe reads as "no such key".
+  test('sends the payment\'s own metadata and no payloadPaymentId', async () => {
+    await init({}, { metadata: { orderId: 'order-42' } })
+    expect(stripePaymentIntentsCreate.mock.calls[0]?.[0].metadata).toEqual({ orderId: 'order-42' })
+
+    await init({}, {})
+    expect(stripePaymentIntentsCreate.mock.calls[1]?.[0].metadata).toEqual({})
+
+    // A host that wants the key can still set it itself
+    await init({}, { metadata: { payloadPaymentId: 'my-own-reference' } })
+    expect(stripePaymentIntentsCreate.mock.calls[2]?.[0].metadata).toEqual({ payloadPaymentId: 'my-own-reference' })
+  })
+
   test('leaves redirectUrl unset when neither the payment nor the config has one', async () => {
     const payment = await init({}, {})
 

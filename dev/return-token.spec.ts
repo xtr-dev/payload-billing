@@ -99,6 +99,56 @@ describe('returnToken on payment create', () => {
   })
 })
 
+// Payments stored before the field existed have no token. The field is unique, and MongoDB's
+// index for it is sparse: it skips documents without the field but not documents that hold an
+// explicit null, so two of those collide. An update of such a payment must therefore leave the
+// field absent, also when the caller sends it (the admin panel submits every field of the form).
+describe('payments stored without a returnToken', () => {
+  let sequence = 0
+  const legacyPayment = async () =>
+    (await payload.db.create({
+      collection: 'payments',
+      data: {
+        amount: 1500,
+        currency: 'EUR',
+        provider: 'test',
+        providerId: `test_pay_legacy_${process.pid}_${++sequence}`,
+        status: 'pending',
+        version: 1,
+      },
+    })) as unknown as Payment
+
+  test('can all be updated, with or without the field in the update', async () => {
+    const payments = [await legacyPayment(), await legacyPayment(), await legacyPayment()]
+
+    for (const payment of payments) {
+      const described = (await payload.update({
+        id: payment.id,
+        collection: 'payments',
+        data: { description: 'Updated after the upgrade' } as any,
+      })) as unknown as Payment
+      expect(described.description).toBe('Updated after the upgrade')
+
+      for (const sent of [null, '', 'chosen-by-caller']) {
+        const updated = (await payload.update({
+          id: payment.id,
+          collection: 'payments',
+          data: { description: `Sent ${JSON.stringify(sent)}`, returnToken: sent } as any,
+        })) as unknown as Payment
+        expect(updated.description).toBe(`Sent ${JSON.stringify(sent)}`)
+        expect(updated.returnToken ?? null).toBeNull()
+      }
+    }
+
+    // No payment was given a token, so none can be found by one
+    const stored = await payload.find({
+      collection: 'payments',
+      where: { id: { in: payments.map((payment) => payment.id) } },
+    })
+    expect(stored.docs.map((doc) => (doc as unknown as Payment).returnToken ?? null)).toEqual([null, null, null])
+  })
+})
+
 test('the test provider fills {returnToken} in its configured returnUrl', async () => {
   const provider = testProvider({
     enabled: true,

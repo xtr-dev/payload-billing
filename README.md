@@ -525,17 +525,20 @@ PaymentIntent's client secret, and `returnToken` from them.
 
 - The plugin sends the provider an amount, a currency, a description and the URLs. You cannot
   choose a Mollie payment method or locale, or a Stripe customer, per payment.
-- A webhook whose processing fails is answered with 200, so the provider does not send it again.
-  The error is logged. For Mollie, `syncPaymentFromProvider(payload, payment.id)` fetches the
-  status. For Stripe, send the event again from the Stripe dashboard.
+- A webhook whose processing fails on your side (a database error, a hook of yours that throws,
+  Mollie not answering) is answered with 500 and logged, and the provider delivers it again
+  later. Its dashboard shows those deliveries as failed. On a database without transactions a
+  payments hook that threw is not run again for that payment, see
+  [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
 - Payments that stay `pending` are not expired or cleaned up, and nothing prevents a double submit
   of your checkout from creating two payments.
 - The provider is called before Payload validates the payment's other fields and inserts the
   document. A create that fails after that point leaves a payment at the provider that has no
   document.
-- A create that the plugin refuses (unknown provider, refund amount too high) throws a plain
-  `Error`. Over REST that is an HTTP 500 with Payload's generic message. The reason is in the
-  server log.
+- A create that the plugin refuses (unknown provider, refund amount too high) throws Payload's
+  `APIError` with status 400 and the reason as its message. REST answers with that status and
+  message, and the admin panel shows it. An error from the provider itself, or from a hook of
+  yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - Refund checks need Payload to read from the primary database, and at most 1000 refunds per
   payment are counted.
 - Invoice numbers come from the clock. Two invoices created in the same millisecond get the same

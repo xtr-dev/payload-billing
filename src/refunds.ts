@@ -128,5 +128,10 @@ export const processPendingRefunds = (payload: Payload) => core.processPendingRe
 export const syncPaymentRefunds = (payload: Payload, payment: Payment) =>
   core.syncPaymentRefunds(payload, billing(payload), payment)
 
-/** Poll the provider for every open refund. Run it from a cron or job next to the webhook. */
+/**
+ * Poll the provider for every open refund. Run it from a cron or job next to the webhook.
+ * Resolves with the refunds it synced and the payments it could not sync: a payment whose sync
+ * throws is logged, listed in `failed` and tried again by the next run, and does not stop the
+ * payments after it.
+ */
 export const syncOpenRefunds = (payload: Payload) => core.syncOpenRefunds(payload, billing(payload))

@@ -4,10 +4,9 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
-## Unreleased
+## To 0.11.0
 
-These changes are on `main` and not in a release yet. They apply when upgrading from 0.10.0 or
-older.
+These apply when upgrading from 0.10.0 or older.
 
 ### Webhooks answer 500 when an update cannot be stored
 

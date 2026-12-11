@@ -1,6 +1,6 @@
 
 export { billingPlugin } from './plugin/index'
-export type { BillingPluginConfig, CustomerInfoExtractor, AdvancedTestProviderConfig, RefundHook, RefundHookArgs } from './plugin/config'
+export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs } from './plugin/config'
 export type { Invoice, Payment, Refund } from './plugin/types/index'
 export type { BillingCollectionAccess } from './collections/access'
 export type { PaymentProvider, ProviderData, InitPayment, ProviderRefund, ProviderRefundRequest } from './providers/types'
@@ -9,6 +9,7 @@ export { syncPaymentFromProvider } from './payments'
 export { removeStoredPaymentRefunds } from './upgrade'
 export { REFUND_SWEEP_TASK_SLUG, REFUND_TASK_SLUG } from './plugin/jobs'
 export type { RefundJobsConfig } from './plugin/jobs'
+export type { SyncOpenRefundsResult } from './providers/refunds'
 
 import type { Invoice as InvoiceType } from './plugin/types/invoices'
 import type { Payment as PaymentType } from './plugin/types/payments'

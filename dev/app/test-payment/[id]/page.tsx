@@ -86,7 +86,7 @@ export default function TestPaymentPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          paymentId,
+          providerId: paymentId,
           scenarioId: selectedScenario,
           method: selectedMethod,
         }),

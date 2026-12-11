@@ -6,13 +6,15 @@ import type Stripe from 'stripe'
 import {
   webhookResponses,
   findPaymentByProviderId,
-  updatePaymentStatus,
+  applyPaymentStatus,
+  paymentWriteConflict,
   updateInvoiceOnPaymentSuccess,
   handleWebhookError,
   logWebhookEvent
 } from './utils'
 import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 import { fillReturnToken } from '../utils/returnToken'
 
 const symbol = Symbol.for('@xtr-dev/payload-billing/stripe')
@@ -81,10 +83,9 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
                   return webhookResponses.error('Missing webhook body', 400, req.payload)
                 }
               } catch (error) {
-                // A read failure means the signature was never checked, so this is not a
-                // verified-and-then-failed processing error and must not go through
-                // handleWebhookError, which always answers 200. Answering non-2xx lets
-                // Stripe retry instead of treating a transient read failure as delivered.
+                // A read failure means the signature was never checked, so the request is
+                // refused like any other that cannot be verified, rather than reported as a
+                // failure on this side. Stripe retries on this answer too.
                 const message = error instanceof Error ? error.message : String(error)
                 return webhookResponses.error(`Failed to read request body: ${message}`, 400, req.payload)
               }
@@ -97,8 +98,8 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
                 event = stripe.webhooks.constructEvent(body, signature, stripeConfig.webhookSecret!)
               } catch (err) {
                 // A present-but-invalid signature is a rejected request, not a processing
-                // error: it must answer 4xx, not the 200 handleWebhookError uses for
-                // genuine processing failures after verification has passed.
+                // error: it answers 4xx, not the 500 handleWebhookError gives when acting on
+                // a verified event fails.
                 const message = err instanceof Error ? err.message : String(err)
                 return webhookResponses.error(`Signature verification failed: ${message}`, 400, req.payload)
               }
@@ -146,20 +147,25 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
                     timestamp: new Date().toISOString(),
                     provider: 'stripe'
                   }
-                  const updateSuccess = await updatePaymentStatus(
+                  // Throws when the write fails, which ends in the 500 below so that Stripe
+                  // delivers the event again.
+                  const outcome = await applyPaymentStatus(
                     payload,
                     payment.id,
                     status,
                     providerData,
                     pluginConfig
                   )
+                  if (outcome === 'conflict') {
+                    throw paymentWriteConflict(payment.id)
+                  }
 
                   // If payment is successful and update succeeded, update the invoice
-                  if (status === 'succeeded' && updateSuccess) {
+                  if (status === 'succeeded' && outcome === 'updated') {
                     await updateInvoiceOnPaymentSuccess(payload, payment, pluginConfig)
-                  } else if (!updateSuccess) {
+                  } else if (outcome === 'refused') {
                     const logger = createContextLogger(payload, 'Stripe Webhook')
-                    logger.warn(`Failed to update payment ${payment.id}, skipping invoice update`)
+                    logger.warn(`Payment ${payment.id} was not updated to ${status}, skipping invoice update`)
                   }
                   break
                 }
@@ -193,17 +199,21 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
                       timestamp: new Date().toISOString(),
                       provider: 'stripe'
                     }
-                    const updateSuccess = await updatePaymentStatus(
+                    const refundStatus = isFullyRefunded ? 'refunded' : 'partially_refunded'
+                    const outcome = await applyPaymentStatus(
                       payload,
                       payment.id,
-                      isFullyRefunded ? 'refunded' : 'partially_refunded',
+                      refundStatus,
                       providerData,
                       pluginConfig
                     )
+                    if (outcome === 'conflict') {
+                      throw paymentWriteConflict(payment.id)
+                    }
 
-                    if (!updateSuccess) {
+                    if (outcome === 'refused') {
                       const logger = createContextLogger(payload, 'Stripe Webhook')
-                      logger.warn(`Failed to update refund status for payment ${payment.id}`)
+                      logger.warn(`Refund status ${refundStatus} was not stored for payment ${payment.id}`)
                     }
                   }
                   break
@@ -241,25 +251,25 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
     initPayment: async (payload, payment) => {
       // Validate required fields
       if (payment.amount == null) {
-        throw new Error('Amount is required')
+        throw refusal('Amount is required', { path: 'amount' })
       }
       if (!payment.currency) {
-        throw new Error('Currency is required')
+        throw refusal('Currency is required', { path: 'currency' })
       }
 
       // Validate amount
       if (!isValidAmount(payment.amount)) {
-        throw new Error('Invalid amount: must be a non-negative integer within reasonable limits')
+        throw refusal('Invalid amount: must be a non-negative integer within reasonable limits', { path: 'amount' })
       }
 
       // Validate currency code
       if (!isValidCurrencyCode(payment.currency)) {
-        throw new Error('Invalid currency: must be a 3-letter ISO code')
+        throw refusal('Invalid currency: must be a 3-letter ISO code', { path: 'currency' })
       }
 
       // Validate description length if provided
       if (payment.description && payment.description.length > 1000) {
-        throw new Error('Description must be 1000 characters or less')
+        throw refusal('Description must be 1000 characters or less', { path: 'description' })
       }
 
       const stripe = singleton.get(payload)
@@ -272,14 +282,15 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
         amount: payment.amount, // Stripe handles currency conversion internally
         currency: payment.currency.toLowerCase(),
         description: payment.description || undefined,
-        metadata: {
-          payloadPaymentId: payment.id?.toString() || '',
-          ...(typeof payment.metadata === 'object' &&
-              payment.metadata !== null &&
-              !Array.isArray(payment.metadata)
-              ? payment.metadata
-              : {})
-        } as Stripe.MetadataParam,
+        // The payment's own metadata and nothing else. The id of the payment document cannot be
+        // added: the PaymentIntent is created before the document is inserted, so there is no
+        // id yet. The two are tied together the other way round, by the PaymentIntent's id that
+        // is stored on the payment as `providerId`.
+        metadata: (typeof payment.metadata === 'object' &&
+            payment.metadata !== null &&
+            !Array.isArray(payment.metadata)
+            ? payment.metadata
+            : {}) as Stripe.MetadataParam,
         automatic_payment_methods: {
           enabled: true,
         },

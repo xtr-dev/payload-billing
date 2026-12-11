@@ -43,14 +43,42 @@ units for currencies without decimals such as JPY.
 | `taxAmount` | Defaults to 0 |
 | `amount` | `subtotal` - `discountAmount` + `taxAmount`. Calculated |
 | `dueDate` | Defaults to 30 days after creation |
-| `paidAt` | Set when the status becomes `paid` |
-| `payment` | The payment that paid the invoice. Set by the Mollie and Stripe webhooks, not by the test provider. Shown in the admin panel once the invoice is paid |
+| `paidAt` | Set when the status becomes `paid`, or when a payment arrives for a `void` or `uncollectible` invoice. Shown in the admin panel when the invoice is paid or has a value here |
+| `payment` | The payment that paid the invoice. Set when a payment that covers the invoice becomes `succeeded`, by whatever route: a provider webhook, `syncPaymentFromProvider`, the test provider, or your own update of the payment. Shown in the admin panel when the invoice is paid or has a payment |
 | `notes`, `metadata` | Text and JSON, yours |
 
-Only `paid` has behaviour: the plugin sets it when a payment covers the invoice, and sets `paidAt`
-with it. `draft`, `open`, `void` and `uncollectible` are labels for your own use, as is `dueDate`.
-The plugin does not look at an invoice's status before marking it paid, so a covering payment that
-succeeds marks a `void` invoice `paid` too.
+`paid` is the only status the plugin sets: when a payment that covers the invoice succeeds, the
+invoice becomes `paid` and gets `paidAt` and `payment`. `draft` and `open` are labels for your own
+use, as is `dueDate`.
+
+`void` and `uncollectible` are yours to set, and the plugin respects them. When a covering payment
+succeeds for such an invoice, for example because the customer still had the checkout open:
+
+- The payment becomes `succeeded` as usual. The money was collected.
+- The invoice keeps its status. Its `payment` is set to that payment and its `paidAt` to the time
+  it arrived.
+- A warning is logged that names the payment and the invoice.
+
+Find these invoices with one query, and for each either refund the payment or change the status:
+
+```typescript
+const lateMoney = await payload.find({
+  collection: 'invoices',
+  where: {
+    and: [{ status: { in: ['void', 'uncollectible'] } }, { payment: { exists: true } }],
+  },
+})
+```
+
+- Setting the status to `paid` keeps `payment` and `paidAt` as recorded.
+- Setting it to `open` keeps them too. If you then charge the invoice again, the new payment that
+  succeeds replaces the recorded one and sets a new `paidAt`, with a warning. The first payment
+  stays `succeeded` until you refund it.
+
+An invoice records one payment. When the invoice is `paid` by a payment, or is closed and records
+one, another payment that succeeds for it changes nothing on the invoice. The warning names both
+payments so that you can refund the second. An `open` or `draft` invoice may point at a payment
+that never paid; the payment that does succeed takes its place.
 
 Marking an invoice `paid` yourself, on create or by an update, leaves its linked payment alone. Use
 it for an invoice paid outside the provider, such as by bank transfer.
@@ -83,8 +111,8 @@ From `@xtr-dev/payload-billing`:
 | `processRefund` | `payload`, `refundId`: the refund id | `Promise<Refund>`. Sends one `pending` refund. A refund that has a `providerId`, is not `pending` or is `manual` is returned unchanged | The refund is not found. That includes a refund created in a transaction that is still open: commit first |
 | `processPendingRefunds` | `payload` | `Promise<Refund[]>`: the refunds it processed, oldest first, whatever their outcome. One that throws is logged, stays `pending` and is left out | |
 | `syncPaymentRefunds` | `payload`, `payment: Payment` | `Promise<Refund[]>`: the payment's refunds as the provider reports them, created or updated. `[]` for a provider without `fetchRefunds` | The provider call fails |
-| `syncOpenRefunds` | `payload` | `Promise<void>` | A provider call fails. The payments after that one are not visited in that run |
-| `syncPaymentFromProvider` | `payload`, `paymentId`: the payment id | `Promise<Payment>`: the payment as stored afterwards, see [Recover a missed webhook](./payments.md#recover-a-missed-webhook) | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (only Mollie has) |
+| `syncOpenRefunds` | `payload` | `Promise<SyncOpenRefundsResult>`: `{ synced: Refund[], failed: { paymentId, error }[] }`. A payment whose sync throws is logged, listed in `failed` and polled again by the next run | |
+| `syncPaymentFromProvider` | `payload`, `paymentId`: the payment id | `Promise<Payment>`: the payment as stored afterwards, see [Recover a missed webhook](./payments.md#recover-a-missed-webhook) | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (only Mollie has); the provider cannot be reached; storing the update fails |
 | `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](../UPGRADING.md) | |
 | `getPluginLogger` | `payload` | The plugin's logger: a child of `payload.logger` at the level in `PAYLOAD_BILLING_LOG_LEVEL`. For a custom provider that should log like the built-in ones | |
 | `createContextLogger` | `payload`, `context: string` | `{ debug, info, warn, error }` that prefix messages with `[context]` | |

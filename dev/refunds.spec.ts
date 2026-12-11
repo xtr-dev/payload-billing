@@ -366,4 +366,50 @@ describe('refund sweeps', () => {
     expect(polled).not.toContain(recorded.id)
     expect(polled).not.toContain(held.id)
   })
+
+  test('syncOpenRefunds goes on after a payment whose provider call fails, and reports it', async () => {
+    const before = await paidPayment()
+    const broken = await paidPayment()
+    const after = await paidPayment()
+    const open: Record<string, string> = {}
+    for (const payment of [before, broken, after]) {
+      open[String(payment.id)] = `re_${randomUUID()}`
+      await payload.create({
+        collection: 'refunds',
+        data: { amount: 1000, currency: 'EUR', payment: payment.id, providerId: open[String(payment.id)], status: 'processing' } as any,
+      })
+    }
+
+    // The provider answers with an error for one payment and reports the others' refunds as paid out
+    const provider = useBillingPlugin(payload)!.config.providers!.find((p) => p?.key === 'test')!
+    const fetchRefunds = vi.fn(async (_payload: Payload, payment: Payment) => {
+      if (payment.id === broken.id) {
+        throw new Error('provider is unavailable')
+      }
+      return [{ amount: 1000, currency: 'EUR', providerId: open[String(payment.id)], status: 'succeeded' as const }]
+    })
+    provider.fetchRefunds = fetchRefunds
+    let result: Awaited<ReturnType<typeof syncOpenRefunds>>
+    try {
+      result = await syncOpenRefunds(payload)
+    } finally {
+      delete provider.fetchRefunds
+    }
+
+    const statusOf = async (payment: Payment) =>
+      ((await payload.find({ collection: 'refunds', depth: 0, where: { providerId: { equals: open[String(payment.id)] } } }))
+        .docs[0] as unknown as Refund).status
+    // Refunds are polled oldest first, so the payment after the failing one shows the run went on
+    expect(await statusOf(before)).toBe('succeeded')
+    expect(await statusOf(after)).toBe('succeeded')
+    expect(await statusOf(broken)).toBe('processing')
+
+    expect(result.failed.filter((failure) => failure.paymentId === broken.id)).toEqual([
+      { error: 'provider is unavailable', paymentId: broken.id },
+    ])
+    const synced = result.synced.map((refund) => refund.providerId)
+    expect(synced).toContain(open[String(before.id)])
+    expect(synced).toContain(open[String(after.id)])
+    expect(synced).not.toContain(open[String(broken.id)])
+  })
 })

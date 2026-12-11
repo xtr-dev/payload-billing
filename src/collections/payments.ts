@@ -8,7 +8,8 @@ import type { Payment } from '../plugin/types/payments'
 import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
-import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
+import { settleInvoice } from '../utils/invoiceSettlement'
+import { refusal } from '../utils/refusal'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
@@ -219,9 +220,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
 
           if (paymentSucceeded && (operation === 'create' || statusChanged)) {
-            // A payment that succeeds marks its linked invoice paid, provided it covers it.
-            // `req` keeps the invoice update in this request's transaction, so the invoice is
-            // paid exactly when the payment's new status is committed.
+            // A payment that succeeds settles its linked invoice, provided it covers it.
+            // `req` keeps the invoice update in this request's transaction, so the invoice
+            // changes exactly when the payment's new status is committed.
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
               await runHookSideEffect(req, async () => {
@@ -234,26 +235,31 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                 }
 
                 // The payment keeps its `succeeded` status either way: that is what the provider
-                // collected. Only the invoice stays as it is when the payment is in another
-                // currency or for less than the invoice's total.
-                const mismatch = invoiceSettlementMismatch(doc, invoice)
-                if (mismatch) {
-                  logger.warn(mismatch)
+                // collected. What it means for the invoice (paid, only recorded on an invoice
+                // that was closed, or nothing) is decided in one place for every route.
+                const settlement = settleInvoice(doc, invoice)
+                if (settlement.warning) {
+                  logger.warn(settlement.warning)
+                }
+                if (!settlement.data) {
                   return
                 }
-
-                logger.info(`Payment ${doc.id} succeeded, updating invoice ${invoiceId} to paid`)
 
                 await req.payload.update({
                   collection: invoicesSlug,
                   id: invoiceId,
-                  data: {
-                    status: 'paid',
-                  },
+                  // The id type differs per database (number or string), which the generated
+                  // collection types of a host cannot express for a relationship written by id
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  data: settlement.data as any,
                   req,
                 })
 
-                logger.info(`Invoice ${invoiceId} marked as paid`)
+                logger.info(
+                  settlement.data.status === 'paid'
+                    ? `Payment ${doc.id} succeeded, invoice ${invoiceId} marked as paid`
+                    : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
+                )
               }, (error) => logger.error(`Failed to update invoice status: ${error}`))
             }
           }
@@ -264,14 +270,14 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           if (operation === 'create') {
             // Validate amount format
             if (data.amount && !Number.isInteger(data.amount)) {
-              throw new Error('Amount must be an integer (in cents)')
+              throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
             }
 
             // Normalize and validate the ISO 4217 currency code
             if (data.currency) {
               data.currency = data.currency.toUpperCase()
               if (!isValidCurrencyCode(data.currency)) {
-                throw new Error('Currency must be a valid ISO 4217 code')
+                throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
               }
             }
 
@@ -287,9 +293,17 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             await initProviderPayment(req.payload, data)
           }
 
-          // The token is fixed once issued; an update cannot set, change or clear it.
+          // The token is fixed once issued; an update cannot set, change or clear it. A payment
+          // stored before the field existed has none, and for it the field is taken out of the
+          // update instead of being written as null: MongoDB's unique index on the field is
+          // sparse, which leaves out documents without the field but indexes an explicit null,
+          // so the second such payment saved with a null would be refused as a duplicate.
           if (operation === 'update' && 'returnToken' in data) {
-            data.returnToken = originalDoc?.returnToken ?? null
+            if (originalDoc?.returnToken) {
+              data.returnToken = originalDoc.returnToken
+            } else {
+              delete data.returnToken
+            }
           }
 
           // Auto-increment version for manual updates (not webhook updates)

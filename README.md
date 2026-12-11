@@ -452,11 +452,19 @@ const invoice = await payload.create({
 - **One payment pays an invoice.** Payments below the invoice amount are not added up. After a
   failed or canceled payment, create a new payment for the same invoice. Nothing stops two
   payments for one invoice from both succeeding, so do not offer a second one while the first is
-  `pending`.
+  `pending`. When a second one does succeed, the invoice keeps the payment that paid it and a
+  warning names both payments.
+- **A `void` or `uncollectible` invoice keeps its status when a payment arrives for it.** The
+  payment is still `succeeded`. The invoice gets the payment in `payment` and the time in
+  `paidAt`, and a warning is logged. Find these invoices with
+  `where: { and: [{ status: { in: ['void', 'uncollectible'] } }, { payment: { exists: true } }] }`,
+  then refund the payment or set the invoice's status yourself, see
+  [Invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/reference.md#invoices).
 - **Marking an invoice paid yourself leaves its payment alone.** Use it for an invoice paid outside
   the provider. Refunding the payment does not change the invoice either.
-- `paid` is the only invoice status with behaviour. `draft` (the default), `open`, `void` and
-  `uncollectible` are labels for your own use.
+- The plugin sets only `paid`. `draft` (the default) and `open` are labels for your own use.
+  `void` and `uncollectible` are yours to set too, and keep a payment from marking the invoice
+  paid.
 - `customerInfo` and `billingAddress` are required because no customers collection is configured.
   With the `customerRelationSlug` option an invoice can point at a customer document instead, see
   [Customers](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#customers).
@@ -525,17 +533,20 @@ PaymentIntent's client secret, and `returnToken` from them.
 
 - The plugin sends the provider an amount, a currency, a description and the URLs. You cannot
   choose a Mollie payment method or locale, or a Stripe customer, per payment.
-- A webhook whose processing fails is answered with 200, so the provider does not send it again.
-  The error is logged. For Mollie, `syncPaymentFromProvider(payload, payment.id)` fetches the
-  status. For Stripe, send the event again from the Stripe dashboard.
+- A webhook whose processing fails on your side (a database error, a hook of yours that throws,
+  Mollie not answering) is answered with 500 and logged, and the provider delivers it again
+  later. Its dashboard shows those deliveries as failed. On a database without transactions a
+  payments hook that threw is not run again for that payment, see
+  [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
 - Payments that stay `pending` are not expired or cleaned up, and nothing prevents a double submit
   of your checkout from creating two payments.
 - The provider is called before Payload validates the payment's other fields and inserts the
   document. A create that fails after that point leaves a payment at the provider that has no
   document.
-- A create that the plugin refuses (unknown provider, refund amount too high) throws a plain
-  `Error`. Over REST that is an HTTP 500 with Payload's generic message. The reason is in the
-  server log.
+- A create that the plugin refuses (unknown provider, refund amount too high) throws Payload's
+  `APIError` with status 400 and the reason as its message. REST answers with that status and
+  message, and the admin panel shows it. An error from the provider itself, or from a hook of
+  yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - Refund checks need Payload to read from the primary database, and at most 1000 refunds per
   payment are counted.
 - Invoice numbers come from the clock. Two invoices created in the same millisecond get the same
@@ -554,7 +565,8 @@ PaymentIntent's client secret, and `returnToken` from them.
   public HTTPS address. Set `PAYLOAD_SERVER_URL`, during development to your tunnel's URL.
 - **The invoice is not marked paid.** The payment needs its `invoice` set, has to reach
   `succeeded`, and has to cover the invoice. The log names the payment and the invoice when they
-  do not match.
+  do not match. An invoice that is `void` or `uncollectible`, or that another payment has paid
+  already, is not marked paid either; the log says which.
 - **`Provider <key> not found.`** The provider is not in `providers`, or it is the test provider
   with `enabled: false`.
 - **Payload fails to start with an error about `testProvider`.** The test provider is enabled

@@ -24,9 +24,13 @@ The **provider payment id** is the id the provider gave the payment, stored in
 These are the only values the plugin sends to the provider. There is no field for a Mollie payment
 method or locale, or for a Stripe customer or receipt email.
 
-An invalid amount or currency, an unknown provider and an error from the provider (wrong API key,
-network failure, a URL the provider refuses) all make `payload.create` throw an `Error`, and no
-document is stored. Over REST such a create is answered with HTTP 500 and Payload's generic
+An invalid amount or currency and an unknown provider make `payload.create` throw Payload's
+`APIError` with status 400, and no document is stored. Over REST the create is answered with HTTP
+400 and the reason, for example `Amount must be an integer (in cents)`, and the admin panel shows
+it at the field.
+
+An error from the provider (wrong API key, network failure, a URL the provider refuses) makes
+`payload.create` throw that error. Over REST it is answered with HTTP 500 and Payload's generic
 message; the reason is in the server log.
 
 ## Statuses
@@ -164,9 +168,11 @@ The work goes in a job, and not in the hook, because of when the hook runs:
   straight from the hook goes out even if the transaction rolls back afterwards, and a read without
   `req` still sees the old status. A job queued with `req` is stored only if the status is.
 - **A hook that throws undoes the payment update.** The transaction rolls back, the payment stays
-  as it was, and the webhook still answers the provider with 200, so the provider does not send the
-  update again. On a database without transactions the status is kept, and the error is logged and
-  not passed on. Keep the hook to the one `jobs.queue` call.
+  as it was, and the webhook answers the provider with 500, so the provider sends the update again
+  later and the hook gets another chance. On a database without transactions the status is kept
+  although the hook threw. The webhook still answers 500, but the delivery that follows repeats a
+  status the payment already has, so a hook that acts on the change to `succeeded` does not run a
+  second time. Keep the hook to the one `jobs.queue` call.
 
 The hook runs after the plugin's own hook, so an invoice the payment covers is already `paid` when
 read with `req`. It fires once per change of status: a provider that reports `succeeded` twice does
@@ -178,9 +184,36 @@ SQLite.
 
 ## Recover a missed webhook
 
-After a webhook request has passed verification, the plugin answers 200 even when the payment is
-unknown or its own processing fails. The error is logged and the provider does not send the update
-again.
+What the webhooks answer, once a Stripe request has passed verification or a Mollie request
+names a payment:
+
+| Case | Answer | The provider |
+|---|---|---|
+| The update was stored | 200 | Is done |
+| The payment is unknown, or it already has a status the reported one may not replace | 200 | Is done. A warning is logged for a refused status |
+| Storing the update failed: a database error, a hook of yours on payments, invoices or refunds that throws, another update of the same payment at that moment | 500 | Delivers again later |
+| Mollie could not be asked for the payment | 500 | Delivers again later |
+
+A Stripe request without a valid signature gets 400. The body of a 500 is
+`{ "received": false, "error": "Processing error" }`; the cause is in the server log.
+
+Stripe retries a failed delivery for up to three days and Mollie ten times within about a day,
+each with growing pauses. Both show the failed deliveries in their dashboard. A delivery that
+arrives a second time is safe:
+
+- The status is written again as the same status. A hook that acts on the change to `succeeded`,
+  like the one above, does not run again.
+- An invoice that this payment already paid is not written again.
+- Mollie refunds are matched by their Mollie id: each gets one refund document, and
+  `onRefundSucceeded` is called once per refund.
+
+On a database with transactions a failed delivery leaves nothing behind, so the next one applies
+the whole update. Without transactions the parts stored before the failure stay, and the next
+delivery adds the rest: a payment can be `succeeded` for a moment while its invoice is still
+open.
+
+A webhook can still be missed: the site was down for longer than the provider retries, or the
+webhook URL was wrong.
 
 **Mollie.** Fetch the payment through the same code the webhook uses: status, invoice, refunds.
 
@@ -193,7 +226,9 @@ const synced = await syncPaymentFromProvider(payload, payment.id) // the payment
 It is safe to run next to the webhook, from a cron or from the return page. It returns the payment
 as stored afterwards. When the update was refused, because the payment already had a final status
 or a webhook wrote it at the same moment, the stored payment is returned unchanged and a warning is
-logged, so check `status` and do not read a resolved promise as "updated".
+logged, so check `status` and do not read a resolved promise as "updated". When Mollie cannot be
+reached or storing the update fails, for example because a hook of yours throws, the call rejects
+with that error.
 
 **Stripe.** The plugin cannot fetch a Stripe payment. Have Stripe deliver the event again, from its
 dashboard or CLI.

@@ -77,7 +77,7 @@ unknown id.
 |---|---|---|
 | `GET /payload-billing/test/payment/:id` | `:id` is the provider payment id (`test_pay_...`) | The checkout page (HTML) |
 | `GET /payload-billing/test/config` | | `{ enabled, scenarios, methods, testModeIndicators, defaultDelay, customUiRoute }` (type `TestProviderConfigResponse`) |
-| `POST /payload-billing/test/process` | `{ paymentId, scenarioId, method }`. `paymentId` takes the provider payment id, despite its name. `method` is `ideal`, `creditcard`, `paypal`, `applepay` or `banktransfer` | `{ success, status: 'processing', scenario, delay }`. The payment is updated after `delay` ms |
+| `POST /payload-billing/test/process` | `{ providerId, scenarioId, method }`. `providerId` is the provider payment id (`test_pay_...`, the payment's `providerId`), not the payment id. `paymentId` is accepted as an older name for the same field; when both are sent they must be equal. `method` is `ideal`, `creditcard`, `paypal`, `applepay` or `banktransfer` | `{ success, status: 'processing', scenario, delay }`. The payment is updated after `delay` ms |
 | `GET /payload-billing/test/status/:id` | `:id` is the provider payment id | `{ status, scenario?, method? }`. `status` is the scenario outcome, not `Payment.status` |
 | `POST /payload-billing/test/refund` | `{ refundId, outcome }`. `refundId` takes the provider refund id (`test_re_...`, the refund's `providerId`). `outcome` is `succeeded` or `failed` | `{ status }` of the refund |
 
@@ -123,13 +123,17 @@ mollieProvider({
   `https://localhost:3000/payment/success`. Mollie cannot call localhost and your app has no such
   page, so set the server URL and a `redirectUrl`.
 - In production, creating a payment throws when the webhook URL or the redirect URL is missing,
-  is not `https://`, or contains `localhost` or `127.0.0.1`.
+  is not `https://`, or contains `localhost` or `127.0.0.1`. For the redirect URL, which a caller
+  can send as `redirectUrl`, that is a refusal with status 400 and the reason. The webhook URL
+  comes from the server's configuration, so a bad one is an HTTP 500 with the reason in the log.
 - Amounts are sent as decimal strings in the currency's own precision: `5000` EUR is `"50.00"`,
   `5000` JPY is `"5000"`, `5000` KWD is `"5.000"`.
 - The webhook is `POST /api/payload-billing/mollie/webhook` with the body `id=tr_...`. Mollie does
   not sign it. The plugin trusts nothing in the request: for a provider payment id it knows, it
   fetches that payment from Mollie and applies what Mollie answers. Any other request is answered
-  with 200 and ignored.
+  with 200 and ignored. When Mollie does not answer the fetch, or storing its answer fails, the
+  webhook answers 500 and Mollie calls again later, see
+  [Recover a missed webhook](./payments.md#recover-a-missed-webhook).
 - Mollie's refund statuses `queued`, `pending` and `processing` become `processing`, `refunded`
   becomes `succeeded`, and `failed` and `canceled` keep their names.
 
@@ -160,12 +164,15 @@ stripeProvider({
   to `confirmPayment`.
 - The webhook is `POST /api/payload-billing/stripe/webhook`. It handles
   `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` and
-  `charge.refunded`. A request without a valid `stripe-signature` gets a 400.
+  `charge.refunded`. A request without a valid `stripe-signature` gets a 400. A verified event
+  that cannot be stored gets a 500, and Stripe delivers it again, see
+  [Recover a missed webhook](./payments.md#recover-a-missed-webhook).
 - The plugin cannot issue Stripe refunds or fetch a Stripe payment's status. `charge.refunded`
   sets the payment to `refunded` or `partially_refunded` and creates no refund document.
-- The `payloadPaymentId` key the plugin adds to the PaymentIntent's metadata is always empty,
-  because the PaymentIntent is created before the payment document has an id. Find the payment by
-  `providerId`.
+- The PaymentIntent's metadata is the payment's `metadata` and nothing else. The plugin does not
+  add the payment id: the PaymentIntent is created before the payment document has one. To get
+  from a PaymentIntent to its payment, find the payment by `providerId`, or put a reference of
+  your own, such as an order id, in the payment's `metadata`.
 
 ## Server URL
 

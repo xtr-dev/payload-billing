@@ -9,6 +9,7 @@ import type { PaymentProvider, ProviderRefund } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from '../utils/transientError'
 
 type RefundStatus = Refund['status']
@@ -145,25 +146,27 @@ export async function validateRefundRequest(
   req?: RequestOption,
 ): Promise<{ amount: number; currency: string }> {
   if (payment.status === 'refunded') {
-    throw new Error(`Payment ${payment.id} is already fully refunded`)
+    throw refusal(`Payment ${payment.id} is already fully refunded`, { path: 'payment' })
   }
   if (!REFUNDABLE_PAYMENT_STATUSES.includes(payment.status)) {
-    throw new Error(`Payment ${payment.id} is ${payment.status}; only a succeeded payment can be refunded`)
+    throw refusal(`Payment ${payment.id} is ${payment.status}; only a succeeded payment can be refunded`, { path: 'payment' })
   }
   if (!data.manual && !getProvider(pluginConfig, payment.provider)?.refundPayment) {
-    throw new Error(cannotIssueRefundsMessage(payment.provider))
+    throw refusal(cannotIssueRefundsMessage(payment.provider))
   }
   const currency = (data.currency || payment.currency).toUpperCase()
   if (currency !== payment.currency.toUpperCase()) {
-    throw new Error(`Refund currency ${currency} does not match payment currency ${payment.currency}`)
+    throw refusal(`Refund currency ${currency} does not match payment currency ${payment.currency}`, { path: 'currency' })
   }
   const remaining = payment.amount - (await sumRefunds(payload, pluginConfig, payment.id, RESERVING_STATUSES, undefined, req))
   const amount = data.amount ?? remaining
   if (!Number.isInteger(amount) || amount < 1) {
-    throw new Error(remaining < 1 ? `Payment ${payment.id} is already fully refunded` : 'Refund amount must be a positive integer (in cents)')
+    throw remaining < 1
+      ? refusal(`Payment ${payment.id} is already fully refunded`, { path: 'payment' })
+      : refusal('Refund amount must be a positive integer (in cents)', { path: 'amount' })
   }
   if (amount > remaining) {
-    throw new Error(`Refund amount ${amount} exceeds the ${remaining} still refundable on payment ${payment.id}`)
+    throw refusal(`Refund amount ${amount} exceeds the ${remaining} still refundable on payment ${payment.id}`, { path: 'amount' })
   }
   return { amount, currency }
 }
@@ -446,23 +449,51 @@ export async function syncPaymentRefunds(
   return synced
 }
 
+/** What one run of {@link syncOpenRefunds} did. */
+export type SyncOpenRefundsResult = {
+  /**
+   * The payments whose refunds could not be synced in this run, with the error's message. Their
+   * refunds are still `processing`, so the next run visits them again.
+   */
+  failed: Array<{ error: string; paymentId: Payment['id'] }>
+  /** The refunds the provider reported for the payments that were synced, as stored afterwards. */
+  synced: Refund[]
+}
+
 /**
  * Poll every refund the provider is still working on (`processing` with a provider refund
  * id, not `manual`), once per payment. Meant for a cron / job queue, alongside webhooks.
+ *
+ * Each payment is handled on its own. When syncing one throws (the provider cannot be reached
+ * or does not know the payment, the payment was deleted, a write fails), the error is logged
+ * and reported in `failed`, and the run goes on: one payment the provider keeps answering with
+ * an error must not keep the refunds of every payment after it from ever being polled.
  */
-export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPluginConfig): Promise<void> {
+export async function syncOpenRefunds(
+  payload: Payload,
+  pluginConfig: BillingPluginConfig,
+): Promise<SyncOpenRefundsResult> {
+  const logger = createContextLogger(payload, 'Refunds')
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const open = await findAllRefunds(payload, pluginConfig, {
     and: [{ status: { in: PROVIDER_OPEN_STATUSES } }, { providerId: { exists: true } }, NOT_MANUAL],
   })
+  const result: SyncOpenRefundsResult = { failed: [], synced: [] }
   const seen = new Set<string>()
   for (const refund of open) {
     const id = paymentId(refund.payment)
     if (seen.has(String(id))) {continue}
     seen.add(String(id))
-    const payment = (await payload.findByID({ collection: paymentsSlug, depth: 0, id: toPayloadId(id) })) as Payment
-    await syncPaymentRefunds(payload, pluginConfig, payment)
+    try {
+      const payment = (await payload.findByID({ collection: paymentsSlug, depth: 0, id: toPayloadId(id) })) as Payment
+      result.synced.push(...(await syncPaymentRefunds(payload, pluginConfig, payment)))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logger.error(`Open refunds of payment ${id} could not be synced (they are polled again by the next run): ${message}`)
+      result.failed.push({ error: message, paymentId: id })
+    }
   }
+  return result
 }
 
 /**

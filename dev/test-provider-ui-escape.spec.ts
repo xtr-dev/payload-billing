@@ -44,7 +44,7 @@ test('hostile description and redirectUrl are neutralised in the generated check
 
   // The values survive as data: double-quoted JSON strings inside the script.
   expect(scripts[0]).toContain(`window.location.href = "https://shop.example/thanks?note=it's-done`)
-  expect(scripts[0]).toContain(`paymentId: "${payment.providerId}"`)
+  expect(scripts[0]).toContain(`providerId: "${payment.providerId}"`)
 })
 
 // session.id is not always the safe test_pay_<timestamp>_<random> id initPayment mints:
@@ -95,6 +95,6 @@ test('a hostile session id fetched from the database is neutralised in both sess
   expect(() => new vm.Script(scripts[0])).not.toThrow()
 
   const escaped = JSON.stringify(hostileId).replace(/</g, '\\u003c')
-  expect(scripts[0]).toContain(`paymentId: ${escaped}`)
+  expect(scripts[0]).toContain(`providerId: ${escaped}`)
   expect(scripts[0]).toContain(`encodeURIComponent(${escaped})`)
 })

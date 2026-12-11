@@ -21,9 +21,12 @@ printf '%s' '{ "name": "payload-billing-esm-consumer", "private": true, "type": 
 mkdir -p node_modules/@xtr-dev/payload-billing
 tar -xzf "$package_tarball" -C node_modules/@xtr-dev/payload-billing --strip-components=1
 
-# The consumer borrows the repository's copy of the one package the entry points import at run
-# time. Its own imports (Payload among them) resolve from where that copy really lives.
+# The consumer borrows the repository's copies of the packages the entry points import at run
+# time: the package's one dependency, and Payload, which is a peer dependency that every host
+# has installed (the plugin throws Payload's APIError, so it imports the class). Their own
+# imports resolve from where those copies really live.
 ln -s "$repository_directory/node_modules/@xtr-dev/payload-tx" node_modules/@xtr-dev/payload-tx
+ln -s "$repository_directory/node_modules/payload" node_modules/payload
 
 node --input-type=module --eval '
   import { existsSync } from "node:fs"

@@ -12,6 +12,7 @@ import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
 import { generateInvoiceNumber } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -294,7 +295,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'paidAt',
       type: 'date',
       admin: {
-        condition: (data) => data.status === 'paid',
+        // Also shown on an invoice that is not `paid` but has a value: a void or uncollectible
+        // invoice that a payment arrived for keeps its status and records the money here.
+        condition: (data) => data.status === 'paid' || !!data.paidAt,
+        description: 'When the invoice was paid, or when a payment arrived for an invoice that was already void or uncollectible',
         readOnly: true,
       },
     },
@@ -302,7 +306,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'payment',
       type: 'relationship',
       admin: {
-        condition: (data) => data.status === 'paid',
+        // Staff have to see the payment on a closed invoice to refund it or reopen the invoice
+        condition: (data) => data.status === 'paid' || !!data.payment,
+        description: 'The payment that paid the invoice. On a void or uncollectible invoice: a payment that arrived after the invoice was closed',
         position: 'sidebar',
       },
       relationTo: paymentsSlug,
@@ -387,16 +393,24 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               (originalDoc && originalDoc.customer !== data.customer)
 
             if (customerChanged) {
-              try {
-                // Fetch the customer data
-                const customer = await req.payload.findByID({
-                  collection: customerRelationSlug as never,
-                  id: data.customer as never,
-                  req,
-                })
+              // A customer id that matches no document is the caller's to correct, so it is
+              // refused with the reason. `disableErrors` returns null for it instead of
+              // throwing NotFound, which keeps this case apart from an extractor that throws.
+              const customer: unknown = await req.payload.findByID({
+                collection: customerRelationSlug as never,
+                disableErrors: true,
+                id: data.customer as never,
+                req,
+              })
+              if (!customer) {
+                throw refusal('The selected customer does not exist', { path: 'customer' })
+              }
 
-                // Extract customer info using the provided callback
-                const extractedInfo = customerInfoExtractor(customer)
+              try {
+                // Awaited, so an extractor may be async. A promise read as the result has none
+                // of the fields, and the invoice would be stored with an empty customer
+                // snapshot and no error. A plain object passes through `await` unchanged.
+                const extractedInfo = await customerInfoExtractor(customer)
 
                 // Update the invoice data with extracted info
                 data.customerInfo = {
@@ -411,6 +425,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                   data.billingAddress = extractedInfo.billingAddress
                 }
               } catch (error) {
+                // A throwing extractor is a fault in the host's code, not in the request: the
+                // cause goes to the log and the request fails without details (HTTP 500).
                 const logger = createContextLogger(req.payload, 'Invoices Collection')
                 logger.error(`Failed to extract customer info: ${String(error)}`)
                 throw new Error('Failed to extract customer information')
@@ -429,7 +445,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             if (data.currency) {
               data.currency = data.currency.toUpperCase()
               if (!isValidCurrencyCode(data.currency)) {
-                throw new Error('Currency must be a valid ISO 4217 code')
+                throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
               }
             }
 
@@ -457,12 +473,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // members and guests can still invoice a guest by supplying the name and email itself.
           if (customerRelationSlug &&
               !data.customer && (!data.customerInfo?.name || !data.customerInfo?.email)) {
-            throw new Error('Either select a customer or provide customer information')
+            throw refusal('Either select a customer or provide customer information')
           }
 
           // If no customer collection, ensure customer info is provided
           if (!customerRelationSlug && (!data.customerInfo?.name || !data.customerInfo?.email)) {
-            throw new Error('Customer name and email are required')
+            throw refusal('Customer name and email are required')
           }
 
           if (data && data.items && Array.isArray(data.items)) {
@@ -485,7 +501,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             // `min: 0` validation, which reports it as a field error.
             const discountAmount = data.discountAmount || 0
             if (discountAmount > (data.subtotal || 0)) {
-              throw new Error('Discount cannot exceed the invoice subtotal')
+              throw refusal('Discount cannot exceed the invoice subtotal', { path: 'discountAmount' })
             }
 
             // Calculate total amount

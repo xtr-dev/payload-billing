@@ -4,9 +4,10 @@ import type { BillingPluginConfig } from '../plugin/config'
 import type { Endpoint, Payload } from 'payload'
 import { defaults } from '../plugin/config'
 import { extractSlug } from '../plugin/utils'
-import { findPaymentByProviderId, handleWebhookError, logWebhookEvent, updatePaymentStatus } from './utils'
+import { findPaymentByProviderId, logWebhookEvent, updateInvoiceOnPaymentSuccess, updatePaymentStatus } from './utils'
 import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
+import { refusal } from '../utils/refusal'
 import { fillReturnToken } from '../utils/returnToken'
 import { createHash } from 'node:crypto'
 import { applyProviderRefund } from './refunds'
@@ -18,9 +19,13 @@ const hasGivenTestModeWarning = () => TestModeWarningSymbol in globalThis
 const setTestModeWarning = () => ((<any>globalThis)[TestModeWarningSymbol] = true)
 
 
-// Request validation schemas
+/**
+ * What `POST /payload-billing/test/process` works with after validation. `providerId` is the
+ * payment's id at the test provider (`test_pay_…`, the payment document's `providerId` field),
+ * not the id of the payment document: the checkout page only knows the former.
+ */
 interface ProcessPaymentRequest {
-  paymentId: string
+  providerId: string
   scenarioId: string
   method: PaymentMethod
 }
@@ -31,10 +36,23 @@ function validateProcessPaymentRequest(body: any): { isValid: boolean; data?: Pr
     return { isValid: false, error: 'Request body must be a valid JSON object' }
   }
 
-  const { paymentId, scenarioId, method } = body
+  const { scenarioId, method } = body
 
-  if (!paymentId || typeof paymentId !== 'string') {
-    return { isValid: false, error: 'paymentId is required and must be a string' }
+  // `providerId` is the field's name. `paymentId` is accepted as an alias: it is what the field
+  // was called first, and custom checkout pages (`customUiRoute`) post it. It is not the
+  // preferred name because everywhere else in the plugin `paymentId` means the id of the payment
+  // document, which this endpoint does not take. When both are sent they have to agree, so a
+  // request that mixes up the two ids is refused rather than settled for whichever field wins.
+  if (body.providerId !== undefined && body.paymentId !== undefined && body.providerId !== body.paymentId) {
+    return { isValid: false, error: 'providerId and paymentId (its older name) must be the same value when both are sent' }
+  }
+  const providerId = body.providerId ?? body.paymentId
+
+  if (!providerId || typeof providerId !== 'string') {
+    return {
+      isValid: false,
+      error: "providerId is required and must be a string: the payment's providerId (test_pay_…), not its document id",
+    }
   }
 
   if (!scenarioId || typeof scenarioId !== 'string') {
@@ -53,7 +71,7 @@ function validateProcessPaymentRequest(body: any): { isValid: boolean; data?: Pr
 
   return {
     isValid: true,
-    data: { paymentId, scenarioId, method: method as PaymentMethod }
+    data: { providerId, scenarioId, method: method as PaymentMethod }
   }
 }
 
@@ -64,7 +82,7 @@ function validatePaymentId(paymentId: string): { isValid: boolean; error?: strin
 
   // Validate payment ID format (should match test payment ID pattern)
   if (!paymentId.startsWith('test_pay_')) {
-    return { isValid: false, error: 'Invalid payment ID format' }
+    return { isValid: false, error: "Invalid payment ID format: expected the payment's providerId (test_pay_…), not its document id" }
   }
 
   return { isValid: true }
@@ -95,6 +113,21 @@ async function updatePaymentInDatabase(
     }
 
     const success = await updatePaymentStatus(payload, found.id, status, providerData, pluginConfig)
+    // The step the Stripe and Mollie webhooks take after a successful payment: it points the
+    // invoice at the payment that paid it (`invoice.payment`), under the same rule that decides
+    // whether the invoice is paid at all. Without it a checkout developed against the test
+    // provider reads an empty `invoice.payment` that is filled once a real provider is used.
+    // The payment is stored as paid by now, so a failure here is logged and the payment is
+    // still reported as written; the caller would otherwise try to mark it failed.
+    if (success && status === 'succeeded') {
+      try {
+        await updateInvoiceOnPaymentSuccess(payload, found, pluginConfig)
+      } catch (error) {
+        createContextLogger(payload, 'Test Provider').error(
+          `Payment ${found.id} succeeded, but its invoice could not be updated: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
     const payment = (await findPaymentByProviderId(payload, sessionId, pluginConfig)) ?? found
     return { success, payment }
   } catch (error) {
@@ -460,9 +493,9 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                 })
               }
 
-              const { paymentId, scenarioId, method } = validation.data!
+              const { providerId, scenarioId, method } = validation.data!
 
-              const idValidation = validatePaymentId(paymentId)
+              const idValidation = validatePaymentId(providerId)
               if (!idValidation.isValid) {
                 return new Response(JSON.stringify({ error: idValidation.error }), {
                   status: 400,
@@ -470,7 +503,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                 })
               }
 
-              const session = await findTestSession(req.payload, paymentId, pluginConfig)
+              const session = await findTestSession(req.payload, providerId, pluginConfig)
 
               if (!session) {
                 return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -545,7 +578,15 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                 headers: { 'Content-Type': 'application/json' }
               })
             } catch (error) {
-              return handleWebhookError('Test Provider', error, 'Failed to process test payment', req.payload)
+              // Answered 200 with `received: false` and not with the 500 a provider's webhook
+              // gives: the checkout page reads the body, and no provider is waiting to deliver
+              // the request again.
+              const logger = createContextLogger(req.payload, 'Test Provider Webhook - Failed to process test payment')
+              logger.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+              if (error instanceof Error && error.stack) {
+                logger.error(`Stack trace: ${error.stack}`)
+              }
+              return Response.json({ received: false, error: 'Processing error' }, { status: 200 })
             }
           }
         },
@@ -714,27 +755,27 @@ export const testProvider = (testConfig: TestProviderConfig) => {
     initPayment: (payload, payment) => {
       // No new test payments on a production server either, for the case where Payload came up
       // without running onInit (see refuseInProduction)
-      const refusal = productionRefusal(testConfig)
-      if (refusal) {
-        throw new Error(refusal)
+      const refused = productionRefusal(testConfig)
+      if (refused) {
+        throw refusal(refused, { status: 403 })
       }
 
       // Validate required fields
       if (payment.amount == null) {
-        throw new Error('Amount is required')
+        throw refusal('Amount is required', { path: 'amount' })
       }
       if (!payment.currency) {
-        throw new Error('Currency is required')
+        throw refusal('Currency is required', { path: 'currency' })
       }
 
       // Validate amount
       if (!isValidAmount(payment.amount)) {
-        throw new Error('Invalid amount: must be a non-negative integer within reasonable limits')
+        throw refusal('Invalid amount: must be a non-negative integer within reasonable limits', { path: 'amount' })
       }
 
       // Validate currency code
       if (!isValidCurrencyCode(payment.currency)) {
-        throw new Error('Invalid currency: must be a 3-letter ISO code')
+        throw refusal('Invalid currency: must be a 3-letter ISO code', { path: 'currency' })
       }
 
       // Generate unique test payment ID
@@ -1169,7 +1210,7 @@ function generateTestPaymentUI(
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        paymentId: ${jsString(session.id)},
+                        providerId: ${jsString(session.id)},
                         scenarioId: selectedScenario,
                         method: selectedMethod
                     })

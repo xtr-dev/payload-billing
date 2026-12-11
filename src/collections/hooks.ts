@@ -1,6 +1,7 @@
 import type { Payment } from '../plugin/types/index'
 import type { Payload } from 'payload'
 import { useBillingPlugin } from '../plugin/index'
+import { refusal } from '../utils/refusal'
 
 export const initProviderPayment = async (payload: Payload, payment: Partial<Payment>): Promise<Partial<Payment>> => {
   const billing = useBillingPlugin(payload)
@@ -13,7 +14,7 @@ export const initProviderPayment = async (payload: Payload, payment: Partial<Pay
   }
 
   if (!payment.provider || !billing.providerConfig[payment.provider]) {
-    throw new Error(`Provider ${payment.provider} not found.`)
+    throw refusal(`Provider ${payment.provider} not found.`, { path: 'provider' })
   }
   // Handle both async and non-async initPayment functions
   const result = billing.providerConfig[payment.provider].initPayment(payload, payment)

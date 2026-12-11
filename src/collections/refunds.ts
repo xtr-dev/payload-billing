@@ -9,6 +9,7 @@ import { updatePaymentRefundStatus, validateRefundRequest } from '../providers/r
 import { createContextLogger } from '../utils/logger'
 import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
+import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
 /**
@@ -229,14 +230,14 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
           if (operation === 'create') {
             // Validate amount format
             if (data.amount && !Number.isInteger(data.amount)) {
-              throw new Error('Amount must be an integer (in cents)')
+              throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
             }
 
             // Normalize and validate the ISO 4217 currency code
             if (data.currency) {
               data.currency = data.currency.toUpperCase()
               if (!isValidCurrencyCode(data.currency)) {
-                throw new Error('Currency must be a valid ISO 4217 code')
+                throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
               }
             }
 
@@ -246,11 +247,17 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
             // the provider is called later by processRefund (refundPayment does both, and with
             // refundJobs on afterChange queues a job for it), because the race-safe re-check
             // must run after this reservation has committed.
-            if (!data.providerId) {
+            //
+            // A refund sent without a payment is left to the `payment` field's own `required`
+            // validation, which runs after this hook and answers with a field error. Looking
+            // up a payment id that is not there would fail first, with an error that names
+            // no field.
+            const paymentId = typeof data.payment === 'object' && data.payment !== null ? data.payment.id : data.payment
+            if (!data.providerId && paymentId !== undefined && paymentId !== null) {
               const payment = (await req.payload.findByID({
                 collection: paymentsSlug,
                 depth: 0,
-                id: typeof data.payment === 'object' ? data.payment.id : data.payment,
+                id: paymentId,
                 req,
               })) as Payment
               const { amount, currency } = await validateRefundRequest(req.payload, pluginConfig, payment, data, req)

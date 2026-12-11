@@ -152,6 +152,53 @@ describe('invoices with a customerInfoExtractor', () => {
     expect(invoice.customerInfo?.email).toBe('acme@example.com')
   })
 
+  // An extractor that has to look something up first (an address in another collection, a
+  // tax id from a service) is async. Its promise has to be awaited: read as the result itself,
+  // every field of it is undefined and the invoice is stored with an empty customer snapshot.
+  test('waits for an async extractor and stores what it resolves with', async () => {
+    const customer = await createCustomer()
+    extractor.mockImplementationOnce(async (doc) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return {
+        name: doc.name,
+        billingAddress: { city: 'Example City', country: 'NL', line1: '1 Example Street', postalCode: '1234AB' },
+        company: 'Acme B.V.',
+        email: doc.email,
+        taxId: 'NL000000000B01',
+      }
+    })
+
+    const invoice = await payload.create({
+      collection: 'invoices',
+      data: {
+        number: nextNumber(),
+        customer: customer.id,
+        currency: 'EUR',
+        items: [lineItem],
+      } as any,
+    })
+
+    expect(invoice.customerInfo).toMatchObject({
+      name: 'Acme',
+      company: 'Acme B.V.',
+      email: 'acme@example.com',
+      taxId: 'NL000000000B01',
+    })
+    expect(invoice.billingAddress).toMatchObject({ city: 'Example City', country: 'NL', line1: '1 Example Street' })
+  })
+
+  test('an async extractor that rejects refuses the invoice like one that throws', async () => {
+    const customer = await createCustomer()
+    extractor.mockImplementationOnce(() => Promise.reject(new Error('tax service is down')))
+
+    await expect(
+      payload.create({
+        collection: 'invoices',
+        data: { number: nextNumber(), customer: customer.id, currency: 'EUR', items: [lineItem] } as any,
+      }),
+    ).rejects.toThrow('Failed to extract customer information')
+  })
+
   test.each([
     ['no customerInfo at all', undefined],
     ['a name without an email', { name: 'Guest Buyer' }],

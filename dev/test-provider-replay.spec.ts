@@ -58,7 +58,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  */
 const processScenario = async (payment: Payment, scenarioId: string) => {
   const response = await handler('/payload-billing/test/process')({
-    json: () => Promise.resolve({ method: 'ideal', paymentId: payment.providerId, scenarioId }),
+    json: () => Promise.resolve({ method: 'ideal', providerId: payment.providerId, scenarioId }),
     payload,
   })
   expect(response.status).toBe(200)
@@ -156,5 +156,128 @@ describe('replaying the process endpoint on a settled payment', () => {
     await processScenario(payment, 'instant-success')
     await processScenario(payment, 'instant-success')
     expect((await reload(payment.id)).status).toBe('succeeded')
+  })
+})
+
+// The Stripe and Mollie webhooks point an invoice at the payment that paid it. The test provider
+// stands in for them during development, so a checkout written against it has to find the same
+// link: `invoice.payment` set when the payment covers the invoice, and left alone when not.
+describe('a paid scenario and the invoice of the payment', () => {
+  /** An open invoice and a test payment that points at it; the invoice has no payment yet. */
+  const invoiceWithPayment = async (invoiced: number, paid: number) => {
+    const invoice = (await payload.create({
+      collection: 'invoices',
+      data: {
+        billingAddress: { city: 'Example City', country: 'NL', line1: '1 Example Street', postalCode: '1234AB' },
+        currency: 'EUR',
+        customerInfo: { name: 'Invoice link', email: 'invoice-link@example.com' },
+        items: [{ description: 'Item', quantity: 1, unitAmount: invoiced }],
+        status: 'open',
+      } as any,
+      depth: 0,
+    })) as unknown as Invoice
+    const payment = (await payload.create({
+      collection: 'payments',
+      data: { amount: paid, currency: 'EUR', invoice: invoice.id, provider: 'test' } as any,
+      depth: 0,
+    })) as unknown as Payment
+    return { invoice, payment }
+  }
+
+  const reloadInvoice = async (invoice: Invoice) =>
+    (await payload.findByID({ id: invoice.id, collection: 'invoices', depth: 0 })) as unknown as Invoice
+
+  test('marks the invoice paid and sets invoice.payment', async () => {
+    const { invoice, payment } = await invoiceWithPayment(2500, 2500)
+    expect((await reloadInvoice(invoice)).payment ?? null).toBeNull()
+
+    await processScenario(payment, 'instant-success')
+
+    const paid = await reloadInvoice(invoice)
+    expect(paid.status).toBe('paid')
+    expect(paid.payment).toEqual(payment.id)
+  })
+
+  test('leaves an invoice the payment does not cover open and without a payment', async () => {
+    const { invoice, payment } = await invoiceWithPayment(2500, 2499)
+
+    await processScenario(payment, 'instant-success')
+
+    expect((await reload(payment.id)).status).toBe('succeeded')
+    const open = await reloadInvoice(invoice)
+    expect(open.status).toBe('open')
+    expect(open.payment ?? null).toBeNull()
+  })
+
+  test('a scenario that does not pay leaves the invoice without a payment', async () => {
+    const { invoice, payment } = await invoiceWithPayment(2500, 2500)
+
+    await processScenario(payment, 'declined-payment')
+
+    const open = await reloadInvoice(invoice)
+    expect(open.status).toBe('open')
+    expect(open.payment ?? null).toBeNull()
+  })
+})
+
+// The endpoint identifies the payment by its id at the test provider (`payment.providerId`,
+// `test_pay_…`). The body field for it is `providerId`; `paymentId` is its older name and is
+// still accepted, because custom checkout pages post it.
+describe('the body of POST /payload-billing/test/process', () => {
+  const process = (body: Record<string, unknown>) =>
+    handler('/payload-billing/test/process')({ json: () => Promise.resolve(body), payload })
+
+  const settled = async (payment: Payment) => {
+    const deadline = Date.now() + 15_000
+    while ((await sessionStatus(payment)) === 'pending') {
+      if (Date.now() > deadline) {throw new Error('The scenario was not processed in time')}
+      await wait(50)
+    }
+    return (await reload(payment.id)).status
+  }
+
+  test.each(['providerId', 'paymentId'])('takes the provider payment id as %s', async (field) => {
+    const payment = await newPayment()
+    const response = await process({ [field]: payment.providerId, method: 'ideal', scenarioId: 'instant-success' })
+    expect(response.status).toBe(200)
+    expect(await settled(payment)).toBe('succeeded')
+  })
+
+  test('takes both fields when they agree and refuses them when they differ', async () => {
+    const payment = await newPayment()
+    const other = await newPayment()
+
+    const differing = await process({
+      method: 'ideal',
+      paymentId: other.providerId,
+      providerId: payment.providerId,
+      scenarioId: 'instant-success',
+    })
+    expect(differing.status).toBe(400)
+    expect(((await differing.json()) as { error: string }).error).toMatch(/must be the same value/)
+    await wait(300)
+    expect((await reload(payment.id)).status).toBe('pending')
+    expect((await reload(other.id)).status).toBe('pending')
+
+    const agreeing = await process({
+      method: 'ideal',
+      paymentId: payment.providerId,
+      providerId: payment.providerId,
+      scenarioId: 'instant-success',
+    })
+    expect(agreeing.status).toBe(200)
+    expect(await settled(payment)).toBe('succeeded')
+  })
+
+  test('answers a payment document id with a message that names the field to send', async () => {
+    const payment = await newPayment()
+    for (const field of ['providerId', 'paymentId']) {
+      const response = await process({ [field]: String(payment.id), method: 'ideal', scenarioId: 'instant-success' })
+      expect(response.status).toBe(400)
+      expect(((await response.json()) as { error: string }).error).toMatch(/providerId \(test_pay_…\), not its document id/)
+    }
+    const missing = await process({ method: 'ideal', scenarioId: 'instant-success' })
+    expect(missing.status).toBe(400)
+    expect(((await missing.json()) as { error: string }).error).toMatch(/providerId is required/)
   })
 })

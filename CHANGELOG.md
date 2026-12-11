@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1](https://github.com/xtr-dev/payload-billing/compare/v0.9.0...v0.9.1) - 2026-12-11
+
+### Fixes
+- **refunds:** refuse refunds a provider cannot issue instead of leaving them pending ([#132](https://github.com/xtr-dev/payload-billing/issues/132)) ([dad95ba](https://github.com/xtr-dev/payload-billing/commit/dad95bacaeef0a5cf12859bcfa3a71f982d0ed7d))
+- **payments:** write only one of two simultaneous provider updates on Postgres and SQLite, and move transaction checks to @xtr-dev/payload-tx ([#131](https://github.com/xtr-dev/payload-billing/issues/131)) ([952aa46](https://github.com/xtr-dev/payload-billing/commit/952aa46ba4bc44f42ebcb063352da2b3f5161204))
+
 ## [0.9.0](https://github.com/xtr-dev/payload-billing/compare/v0.8.1...v0.9.0) - 2026-12-11
 
 ### Features

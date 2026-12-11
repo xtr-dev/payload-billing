@@ -76,6 +76,14 @@ export function getProvider(pluginConfig: BillingPluginConfig, key: string): Pay
 }
 
 /**
+ * Why a refund of a payment made with `providerKey` cannot be sent by the plugin: the provider
+ * has no `refundPayment` (Stripe), or no provider with that key is configured. Such a refund
+ * can still be stored as a record, which is what the message points to.
+ */
+const cannotIssueRefundsMessage = (providerKey: string) =>
+  `Provider "${providerKey}" cannot issue refunds; create the refund with the provider's refund id (providerId) to record one made elsewhere, or mark it manual to keep it as a record only`
+
+/**
  * The request a helper is called for, when there is one. Passing it makes the helper's reads and
  * writes part of that request's transaction: they see what the request has written but not yet
  * committed, and its writes are committed or rolled back together with the request. Without it
@@ -116,8 +124,13 @@ export async function sumRefunds(
 }
 
 /**
- * Early rejection when the refund cannot be issued: payment not refundable, wrong currency, or
- * more than what is left after the refunds already pending, processing or succeeded.
+ * Early rejection when the refund cannot be issued: payment not refundable, a provider that
+ * cannot issue refunds, wrong currency, or more than what is left after the refunds already
+ * pending, processing or succeeded.
+ *
+ * The provider is checked here, before the refund document exists, because a stored `pending`
+ * refund reserves its amount: one that can never be sent would keep the payment from being
+ * refunded any other way. A `manual` refund is never sent, so it is allowed for every provider.
  *
  * This is only a fast, friendly check and is check-then-create, so it cannot stop two concurrent
  * refunds. That is processRefund's reserve, verify, send step, which runs before any provider call.
@@ -128,7 +141,7 @@ export async function validateRefundRequest(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   payment: Payment,
-  data: { amount?: number | null; currency?: string | null },
+  data: { amount?: number | null; currency?: string | null; manual?: boolean | null },
   req?: RequestOption,
 ): Promise<{ amount: number; currency: string }> {
   if (payment.status === 'refunded') {
@@ -136,6 +149,9 @@ export async function validateRefundRequest(
   }
   if (!REFUNDABLE_PAYMENT_STATUSES.includes(payment.status)) {
     throw new Error(`Payment ${payment.id} is ${payment.status}; only a succeeded payment can be refunded`)
+  }
+  if (!data.manual && !getProvider(pluginConfig, payment.provider)?.refundPayment) {
+    throw new Error(cannotIssueRefundsMessage(payment.provider))
   }
   const currency = (data.currency || payment.currency).toUpperCase()
   if (currency !== payment.currency.toUpperCase()) {
@@ -165,6 +181,12 @@ function isRejection(error: unknown): boolean {
  * Ask the provider to carry out a refund. Never throws for provider trouble: a rejection
  * becomes `failed` (with the reason), a transient error leaves it `pending` with the reason
  * so a sweep can retry. The idempotency key makes that retry safe.
+ *
+ * A provider that cannot issue refunds is a rejection as well: no retry can ever send the
+ * refund, and left `pending` it would reserve its amount on the payment forever. Creating such
+ * a refund is refused (see `validateRefundRequest`), so this is reached only by refunds stored
+ * some other way: by a version that did not refuse them, written straight to the database,
+ * released by clearing `manual`, or after the provider was taken out of the config.
  */
 export async function submitRefundToProvider(
   payload: Payload,
@@ -175,9 +197,9 @@ export async function submitRefundToProvider(
   const logger = createContextLogger(payload, 'Refunds')
   const provider = getProvider(pluginConfig, payment.provider)
   if (!provider?.refundPayment) {
-    throw new Error(
-      `Provider "${payment.provider}" cannot issue refunds; create the refund with the provider's refund id (providerId) to record one made elsewhere`,
-    )
+    const message = cannotIssueRefundsMessage(payment.provider)
+    logger.error(`Refund for payment ${payment.id} cannot be sent: ${message}`)
+    return { failureReason: message, status: 'failed' }
   }
   try {
     const result = await provider.refundPayment(payload, {
@@ -305,14 +327,26 @@ async function storeRefundOutcome(
 /**
  * Retry every refund still `pending` without a provider refund, except `manual` ones. Meant
  * for a cron / job queue.
+ *
+ * Each refund is handled on its own: when processing one throws (a database error, a payment
+ * that no longer exists), the error is logged and the sweep goes on, so one refund cannot keep
+ * the refunds after it from being sent. The refund that threw is not in the returned list and,
+ * still `pending`, is tried again by the next sweep. The returned refunds are those that were
+ * processed, whatever their outcome: check `status` to tell sent from `failed` ones.
  */
 export async function processPendingRefunds(payload: Payload, pluginConfig: BillingPluginConfig): Promise<Refund[]> {
+  const logger = createContextLogger(payload, 'Refunds')
   const pending = await findAllRefunds(payload, pluginConfig, {
     and: [{ status: { equals: 'pending' } }, { providerId: { exists: false } }, NOT_MANUAL],
   })
   const done: Refund[] = []
   for (const refund of pending) {
-    done.push(await processRefund(payload, pluginConfig, refund.id))
+    try {
+      done.push(await processRefund(payload, pluginConfig, refund.id))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logger.error(`Pending refund ${refund.id} could not be processed (it stays pending for the next sweep): ${message}`)
+    }
   }
   return done
 }

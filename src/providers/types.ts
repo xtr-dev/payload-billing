@@ -47,8 +47,9 @@ export type PaymentProvider = {
   onInit?: (payload: Payload) => Promise<void> | void
   initPayment: InitPayment
   /**
-   * Send a refund to the provider. Optional: a provider without it leaves refund documents
-   * as plain records (the pre-existing behaviour).
+   * Send a refund to the provider. Optional: for payments of a provider without it, a refund
+   * can only be stored as a record (with the provider's refund id, or marked `manual`);
+   * `refundPayment` and creating a refund for the plugin to send are refused.
    */
   refundPayment?: (payload: Payload, request: ProviderRefundRequest) => Promise<ProviderRefund>
   /**

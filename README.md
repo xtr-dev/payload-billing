@@ -1,6 +1,15 @@
 # @xtr-dev/payload-billing
 
-[![npm version](https://badge.fury.io/js/@xtr-dev%2Fpayload-billing.svg)](https://badge.fury.io/js/@xtr-dev%2Fpayload-billing)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/xtr-dev/payload-billing/main/.github/assets/logo.svg" width="96" height="96" alt="">
+</p>
+<p align="center">
+  <a href="https://www.npmjs.com/package/@xtr-dev/payload-billing"><img src="https://img.shields.io/npm/v/@xtr-dev/payload-billing?style=flat" alt="npm version"></a>
+  <a href="https://github.com/xtr-dev/payload-billing/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/xtr-dev/payload-billing/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://payloadcms.com"><img src="https://img.shields.io/npm/dependency-version/@xtr-dev/payload-billing/peer/payload?style=flat" alt="Payload peer dependency range"></a>
+  <a href="https://github.com/xtr-dev/payload-billing/blob/main/package.json"><img src="https://img.shields.io/npm/l/@xtr-dev/payload-billing?style=flat" alt="licence"></a>
+  <a href="https://xtr-dev.github.io/payload-plugins/billing/"><img src="https://img.shields.io/badge/docs-xtr--dev.github.io-informational?style=flat" alt="documentation"></a>
+</p>
 
 A [Payload CMS](https://payloadcms.com) 3 plugin for one-off payments. It adds `payments`,
 `invoices` and `refunds` collections. When your server creates a payment document, the plugin
@@ -8,6 +17,8 @@ starts the payment at a provider, the service that collects the money: Mollie, S
 built-in test provider that needs no account. The plugin registers the webhook endpoint through
 which the provider reports the result, and updates the payment from it. Invoices are optional: a
 payment that is linked to an invoice marks it paid.
+
+<p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-billing/main/.github/assets/screenshots/test-provider-checkout.png" width="420" alt="The test provider's checkout page for a EUR 189.00 payment, with iDEAL and the Instant Success scenario selected above the Process Test Payment button."></p>
 
 It is for developers who sell from a Payload site (orders, tickets, bookings) and want the
 payments and invoices as Payload documents.
@@ -212,6 +223,8 @@ scenario decides how the payment ends. Pick a method and **Instant Success**, an
 
 Both documents are also in the admin panel under **Billing**. With **Declined Payment** the return
 route answers `{"payment":"failed","invoice":"open"}`.
+
+<p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-billing/main/.github/assets/screenshots/admin-invoice-paid.png" width="820" alt="An invoice in the Payload admin panel with status Paid and its Payment field linked to the payment that paid it."></p>
 
 - If your app runs on another port or host, set the environment variable `PAYLOAD_SERVER_URL`
   (for example `http://localhost:4000`). The plugin reads it itself and builds the test provider's

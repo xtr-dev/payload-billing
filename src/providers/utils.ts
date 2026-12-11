@@ -1,4 +1,7 @@
 import type { CollectionSlug, Payload, Where } from 'payload'
+
+import { executeSqlUpdate, resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
+
 import type { Payment } from '../plugin/types/payments'
 import type { BillingPluginConfig } from '../plugin/config'
 import type { ProviderData } from './types'
@@ -100,22 +103,26 @@ type ClaimResult = 'claimed' | 'conflict' | 'settled'
 /**
  * Claim the right to write the payment: succeeds only when the payment still has the
  * version that was read and its stored status may still move to `toStatus`. Otherwise
- * another writer changed the payment first or it has settled meanwhile (MongoDB cannot
- * tell those two apart and reports `conflict`).
+ * another writer changed the payment first or it has settled meanwhile (a conditional write
+ * cannot tell those two apart and reports `conflict`).
  *
- * On MongoDB this is a real compare-and-set in the database (`updateOne` with the
- * conditions in its filter, i.e. findOneAndUpdate, which returns null when nothing
- * matched) that bumps the version, so it holds without transactions too (MongoDB without
- * a replica set). The SQL adapters cannot express that through Payload's adapter API
- * (their `updateOne` / `updateMany` write whole rows and pick the row in a separate
- * select), so there the payment is re-read, inside the transaction when there is one,
- * and compared. Without a transaction that re-read is best effort only: it narrows the
- * window for a concurrent writer but does not close it.
+ * The claim is one conditional write that bumps the version, so of two writers that read the
+ * same version the database lets one through, with or without a transaction:
  *
- * On MongoDB without a transaction, a failure after a successful claim (e.g. a throwing
- * beforeChange hook in the status write) leaves the version bumped with the old status.
- * Nothing is lost: the next attempt re-reads the new version and succeeds; only a writer
- * that read before the claim sees a conflict.
+ * - On MongoDB, `updateOne` with the conditions in its filter (findOneAndUpdate, which
+ *   returns null when nothing matched).
+ * - On Postgres and SQLite, an `UPDATE … WHERE` with the same conditions. Payload's adapter
+ *   API cannot express that there (`updateOne` picks the row in a separate select), so the
+ *   statement is sent as SQL, in the transaction of `req` when there is one. On Postgres a
+ *   second writer waits at this statement for the first one's transaction to end and then
+ *   finds the version changed.
+ * - On any other adapter, or when the payments table cannot be found, the payment is read
+ *   again and compared. That only narrows the window for a concurrent writer.
+ *
+ * Without a transaction, a failure after a successful claim (e.g. a throwing beforeChange
+ * hook in the status write) leaves the version bumped with the old status. Nothing is lost:
+ * the next attempt re-reads the new version and succeeds; only a writer that read before the
+ * claim sees a conflict.
  */
 async function claimPaymentWrite(
   payload: Payload,
@@ -126,6 +133,8 @@ async function claimPaymentWrite(
   req?: { transactionID: string | number },
 ): Promise<ClaimResult> {
   const db = payload.db as Payload['db'] & { name?: string }
+  const nextVersion = (read.version || 1) + 1
+  const openStatuses = ALL_PAYMENT_STATUSES.filter((from) => canTransitionPayment(from, toStatus))
 
   if (db.name === 'mongoose') {
     const versionMatch: Where =
@@ -138,7 +147,7 @@ async function claimPaymentWrite(
         versionMatch,
         {
           or: [
-            { status: { in: ALL_PAYMENT_STATUSES.filter((from) => canTransitionPayment(from, toStatus)) } },
+            { status: { in: openStatuses } },
             // Missing or unknown statuses count as open, as in canTransitionPayment
             { status: { not_in: ALL_PAYMENT_STATUSES } },
           ],
@@ -147,10 +156,28 @@ async function claimPaymentWrite(
     }
     const claimed = await db.updateOne({
       collection,
-      data: { version: (read.version || 1) + 1 },
+      data: { version: nextVersion },
       req,
       where,
     })
+    return claimed ? 'claimed' : 'conflict'
+  }
+
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', 'version', 'status'])
+  if (table) {
+    const statusList = (statuses: PaymentStatus[]) => statuses.map((status) => sqlLiteral(payload, status)).join(', ')
+    const versionMatch =
+      typeof read.version === 'number' ? `"version" = ${sqlLiteral(payload, read.version)}` : '"version" IS NULL'
+    // The id as the database returned it, so the literal has the type of the id column.
+    const claimed = await executeSqlUpdate(
+      payload,
+      req,
+      `UPDATE ${table} SET "version" = ${sqlLiteral(payload, nextVersion)} ` +
+        `WHERE "id" = ${sqlIdLiteral(payload, read.id)} AND ${versionMatch} ` +
+        // Missing or unknown statuses count as open, as in canTransitionPayment
+        `AND ("status" IS NULL OR "status" IN (${statusList(openStatuses)}) OR "status" NOT IN (${statusList(ALL_PAYMENT_STATUSES)})) ` +
+        'RETURNING "id"',
+    )
     return claimed ? 'claimed' : 'conflict'
   }
 
@@ -168,8 +195,8 @@ async function claimPaymentWrite(
  * `payload.update`, so the collection's hooks (and a host's afterChange hooks) see the real
  * status change with the correct previousDoc.
  *
- * On MongoDB two writers that read the same version can no longer both write, with or
- * without a transaction. Without a transaction a small window remains between the version
+ * Two writers that read the same version cannot both write, with or without a transaction
+ * (see `claimPaymentWrite`). Without a transaction a small window remains between the version
  * bump and the status write (two writes, so hooks still see the status change): a writer
  * that reads the payment inside that window can still overwrite it.
  */

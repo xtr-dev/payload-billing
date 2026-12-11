@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@xtr-dev/payload-tx':
+        specifier: ^0.1.1
+        version: 0.1.1(@payloadcms/db-mongodb@3.90.0(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3)))(@payloadcms/db-postgres@3.90.0(@libsql/client@0.14.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3)))(@payloadcms/db-sqlite@3.90.0(@types/pg@8.20.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))(pg@8.20.0))(mongodb-memory-server@10.1.4)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))
     devDependencies:
       '@eslint/eslintrc':
         specifier: ^3.2.0
@@ -2385,6 +2389,25 @@ packages:
   '@xhmikosr/os-filter-obj@3.0.0':
     resolution: {integrity: sha512-siPY6BD5dQ2SZPl3I0OZBHL27ZqZvLEosObsZRQ1NUB8qcxegwt0T9eKtV96JMFQpIz1elhkzqOg4c/Ri6Dp9A==}
     engines: {node: ^14.14.0 || >=16.0.0}
+
+  '@xtr-dev/payload-tx@0.1.1':
+    resolution: {integrity: sha512-Bq2p6Vjln4MJHQIRcKwsEJFcPsMsaMEAytLkWKvjP7Nd2KMtEmtkbOjMeyo0WCA/ituNUuP3h4n0zmt1pYSxrw==}
+    engines: {node: ^18.20.2 || >=20.9.0, pnpm: ^9 || ^10}
+    peerDependencies:
+      '@payloadcms/db-mongodb': ^3.37.0
+      '@payloadcms/db-postgres': ^3.37.0
+      '@payloadcms/db-sqlite': ^3.37.0
+      mongodb-memory-server: '>=10'
+      payload: ^3.37.0
+    peerDependenciesMeta:
+      '@payloadcms/db-mongodb':
+        optional: true
+      '@payloadcms/db-postgres':
+        optional: true
+      '@payloadcms/db-sqlite':
+        optional: true
+      mongodb-memory-server:
+        optional: true
 
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
@@ -8086,6 +8109,16 @@ snapshots:
   '@xhmikosr/os-filter-obj@3.0.0':
     dependencies:
       arch: 3.0.0
+
+  '@xtr-dev/payload-tx@0.1.1(@payloadcms/db-mongodb@3.90.0(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3)))(@payloadcms/db-postgres@3.90.0(@libsql/client@0.14.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3)))(@payloadcms/db-sqlite@3.90.0(@types/pg@8.20.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))(pg@8.20.0))(mongodb-memory-server@10.1.4)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))':
+    dependencies:
+      payload: 3.90.0(graphql@16.11.0)(typescript@5.7.3)
+      to-snake-case: 1.0.0
+    optionalDependencies:
+      '@payloadcms/db-mongodb': 3.90.0(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))
+      '@payloadcms/db-postgres': 3.90.0(@libsql/client@0.14.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))
+      '@payloadcms/db-sqlite': 3.90.0(@types/pg@8.20.0)(payload@3.90.0(graphql@16.11.0)(typescript@5.7.3))(pg@8.20.0)
+      mongodb-memory-server: 10.1.4
 
   acorn-jsx@5.3.2(acorn@8.15.0):
     dependencies:

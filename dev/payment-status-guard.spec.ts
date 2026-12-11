@@ -1,11 +1,13 @@
 // updatePaymentStatus (the write every provider webhook goes through) against a real Payload +
 // throwaway sqlite: a settled payment never moves back to an earlier status, and the version
-// check is a conditional write in the database, with and without a transaction.
+// check is a conditional write in the database, with and without a transaction, so of two
+// updates that read the same payment one is written.
 import type { Payload } from 'payload'
 
 import { rm } from 'fs/promises'
 
 import config, { vitestSqlitePath } from '@payload-config'
+import { resolveSqlTable, sqlIdLiteral } from '@xtr-dev/payload-tx'
 import { getPayload } from 'payload'
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
@@ -13,6 +15,7 @@ import type { Payment } from '../src/index'
 
 import { useBillingPlugin } from '../src/plugin/index'
 import { canTransitionPayment, updatePaymentStatus } from '../src/providers/utils'
+import { usesMongoDB, usesPostgres } from './helpers/databaseAdapter'
 
 let payload: Payload
 
@@ -106,6 +109,65 @@ describe.each([
   })
 })
 
+// Postgres and SQLite send the claim as SQL of the plugin's own, so what the statement does with
+// rows an older version of the plugin wrote is checked on the database itself. MongoDB's filter
+// is checked below.
+describe.runIf(!usesMongoDB)('updatePaymentStatus on rows written by older versions (SQL)', () => {
+  const setColumn = async (id: Payment['id'], column: string, value: string) => {
+    const db = payload.db as unknown as { drizzle: unknown; execute: (args: { drizzle: unknown; raw: string }) => Promise<unknown> }
+    const table = resolveSqlTable(payload, 'payments', [column])
+    await db.execute({
+      drizzle: db.drizzle,
+      raw: `UPDATE ${table} SET "${column}" = ${value} WHERE "id" = ${sqlIdLiteral(payload, id)}`,
+    })
+  }
+
+  test('a payment without a version is claimed and gets version 2', async () => {
+    const payment = await newPayment()
+    await setColumn(payment.id, 'version', 'NULL')
+
+    expect(await update(payment.id, 'succeeded')).toBe(true)
+    expect(await reload(payment.id)).toMatchObject({ status: 'succeeded', version: 2 })
+  })
+
+  // Postgres stores the status in an enum, which cannot hold a value outside the options.
+  test.runIf(!usesPostgres)('a payment with a status the plugin no longer knows is not locked', async () => {
+    const payment = await newPayment()
+    await setColumn(payment.id, 'status', "'paid'")
+
+    expect(await update(payment.id, 'succeeded')).toBe(true)
+    expect((await reload(payment.id)).status).toBe('succeeded')
+  })
+})
+
+describe('updatePaymentStatus on an adapter without a conditional write (fake adapter)', () => {
+  // Neither MongoDB nor one of Payload's SQL adapters: the payment is read again and compared.
+  const fakeAdapter = (stored: Partial<Payment>, read: Partial<Payment>) => {
+    const logger = { debug() {}, error() {}, info() {}, warn() {} }
+    const fake: any = {
+      db: { beginTransaction: vi.fn(async () => null), name: 'other' },
+      findByID: vi.fn().mockResolvedValueOnce(read).mockResolvedValue(stored),
+      logger: { child: () => logger },
+      update: vi.fn(async ({ data }: any) => Object.assign(stored, data)),
+    }
+    return fake
+  }
+
+  test('writes when the payment is unchanged since it was read', async () => {
+    const stored = { id: 'p1', status: 'pending' as const, version: 3 }
+    const fake = fakeAdapter(stored, { ...stored })
+    expect(await updatePaymentStatus(fake, 'p1', 'succeeded', providerData, {} as any)).toBe(true)
+    expect(stored).toMatchObject({ status: 'succeeded', version: 4 })
+  })
+
+  test('writes nothing when the version changed since it was read', async () => {
+    const stored = { id: 'p1', status: 'processing' as const, version: 4 }
+    const fake = fakeAdapter(stored, { id: 'p1', status: 'pending', version: 3 })
+    expect(await updatePaymentStatus(fake, 'p1', 'succeeded', providerData, {} as any)).toBe(false)
+    expect(fake.update).not.toHaveBeenCalled()
+  })
+})
+
 describe('canTransitionPayment', () => {
   test.each([
     ['pending', 'succeeded', true],
@@ -178,5 +240,50 @@ describe('updatePaymentStatus on MongoDB (fake adapter)', () => {
     expect(await updatePaymentStatus(fake, 'p1', 'succeeded', providerData, {} as any)).toBe(true)
     expect(fake.db.updateOne).toHaveBeenCalled()
     expect(stored.status).toBe('succeeded')
+  })
+})
+
+describe('two provider updates that read the same payment', () => {
+  // Both calls are held after their first read until the other has read too, so neither can
+  // see what the other writes before it decides. That is two webhooks for one payment arriving
+  // at the same moment.
+  const updateBothAfterBothRead = async (id: Payment['id'], statuses: [Payment['status'], Payment['status']]) => {
+    const findByID = payload.findByID.bind(payload)
+    let reads = 0
+    let release: () => void = () => undefined
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(payload, 'findByID').mockImplementation((async (args: Parameters<typeof findByID>[0]) => {
+      const read = ++reads
+      const doc = await findByID(args)
+      if (read <= 2) {
+        if (read === 2) {release()}
+        await bothRead
+      }
+      return doc
+    }) as typeof payload.findByID)
+    try {
+      return await Promise.all(statuses.map((status) => update(id, status)))
+    } finally {
+      vi.restoreAllMocks()
+    }
+  }
+
+  test.each([
+    ['succeeded', 'failed'],
+    ['failed', 'succeeded'],
+    ['succeeded', 'processing'],
+    ['canceled', 'succeeded'],
+  ] as const)('exactly one of %s and %s is written', async (first, second) => {
+    for (let round = 0; round < 5; round++) {
+      const payment = await newPayment()
+      const written = await updateBothAfterBothRead(payment.id, [first, second])
+
+      expect([...written].sort()).toEqual([false, true])
+      const stored = await reload(payment.id)
+      expect(stored.status).toBe(written[0] ? first : second)
+      expect(stored.version).toBe((payment.version || 1) + 1)
+    }
   })
 })

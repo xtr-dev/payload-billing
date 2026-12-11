@@ -1,9 +1,11 @@
 import { createInvoicesCollection, createPaymentsCollection, createRefundsCollection } from '../collections/index'
 import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
+import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
 import { createSingleton } from './singleton'
 import { createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/index'
+import { createContextLogger } from '../utils/logger'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
 
@@ -81,6 +83,18 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
         {} as Record<string, PaymentProvider>
       )
     } satisfies BillingPlugin)
+    // The plugin keeps payments, refunds and invoices in step by writing several documents in
+    // one request, which is only all-or-nothing on a database with transactions. Payload's
+    // adapters run without them silently (SQLite by default, MongoDB without a replica set), so
+    // the host is told once at startup. A check that fails says nothing about the database and
+    // must not keep the application from starting.
+    try {
+      await warnIfNoTransactions(payload, { plugin: '@xtr-dev/payload-billing' })
+    } catch (error) {
+      createContextLogger(payload, 'Init').debug(
+        `Could not check whether the database has transactions: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
     await Promise.all((pluginConfig.providers || [])
       .filter(provider => provider?.onInit)
       .map(provider => provider?.onInit!(payload)))

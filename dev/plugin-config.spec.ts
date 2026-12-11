@@ -147,6 +147,64 @@ describe('billingPlugin', () => {
     expect(sideEffectVisible).toBe(true)
   })
 
+  describe('startup check for database transactions', () => {
+    const SILENCE_ENV = 'PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING'
+
+    // Enough of a Payload instance for the check: it asks the adapter to open a transaction
+    // and rolls it back when it got one.
+    const payloadWithDatabase = (beginTransaction: () => Promise<null | string>) => {
+      const logger = { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() }
+      const payload = {
+        db: { name: 'sqlite', beginTransaction, rollbackTransaction: vi.fn(async () => undefined) },
+        logger: { ...logger, child: () => logger },
+      } as unknown as Payload
+      return { logger, payload }
+    }
+
+    const initWith = async (payload: Payload) => {
+      const provider: PaymentProvider = { key: 'fake', initPayment: () => ({}), onInit: vi.fn() }
+      const saved = process.env[SILENCE_ENV]
+      delete process.env[SILENCE_ENV]
+      try {
+        await billingPlugin({ providers: [provider] })(makeConfig()).onInit!(payload)
+      } finally {
+        if (saved !== undefined) {process.env[SILENCE_ENV] = saved}
+      }
+      return provider
+    }
+
+    test('warns once, naming the plugin, when the database has no transactions', async () => {
+      const { logger, payload } = payloadWithDatabase(async () => null)
+
+      await initWith(payload)
+
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+      expect(logger.warn.mock.calls[0][0]).toContain('not atomic')
+      expect(logger.warn.mock.calls[0][0]).toContain('@xtr-dev/payload-billing')
+      expect(logger.warn.mock.calls[0][0]).toContain(SILENCE_ENV)
+    })
+
+    test('says nothing when the database has transactions, and leaves none open', async () => {
+      const { logger, payload } = payloadWithDatabase(async () => 'tx-1')
+
+      await initWith(payload)
+
+      expect(logger.warn).not.toHaveBeenCalled()
+      expect(payload.db.rollbackTransaction).toHaveBeenCalledWith('tx-1')
+    })
+
+    test('a check that fails does not stop the plugin from starting', async () => {
+      const { logger, payload } = payloadWithDatabase(() => Promise.reject(new Error('database unreachable')))
+
+      const provider = await initWith(payload)
+
+      expect(provider.onInit).toHaveBeenCalledWith(payload)
+      expect(useBillingPlugin(payload)).toBeDefined()
+      expect(logger.warn).not.toHaveBeenCalled()
+      expect(logger.error).not.toHaveBeenCalled()
+    })
+  })
+
   test('calls onConfig in registration order after collections are assembled, skipping providers without it', () => {
     const onConfigOrder: string[] = []
     const slugsAtCall: Record<string, unknown[] | undefined> = {}

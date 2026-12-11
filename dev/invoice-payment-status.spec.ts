@@ -11,6 +11,9 @@ const createPayload = () => {
   }
 
   return {
+    // The hooks ask the database adapter whether the request is in a transaction. This one
+    // keeps no transactions, like SQLite by default.
+    db: {},
     findByID: vi.fn(),
     logger: {
       child: vi.fn(() => logger),

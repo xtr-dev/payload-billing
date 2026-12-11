@@ -5,13 +5,14 @@
 // The Postgres and MongoDB runs (`pnpm test:postgres`, `pnpm test:mongo`) exercise the
 // transactional half; SQLite, which runs without transactions by default, exercises the
 // log-and-continue half.
-import type { CollectionBeforeChangeHook, Payload, PayloadRequest } from 'payload'
+import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, Payload, PayloadRequest } from 'payload'
 
 import { rm } from 'fs/promises'
 
 import config, { vitestSqlitePath } from '@payload-config'
-import { getPayload } from 'payload'
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
+import { createLocalReq, getPayload } from 'payload'
+import { expectTransactions } from '@xtr-dev/payload-tx/testing'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
 import type { Invoice, Payment, Refund } from '../src/index'
 
@@ -90,33 +91,36 @@ describe('the database this run is on', () => {
   // only has them on a replica set, and Payload's adapter only uses them when the connection
   // string names one; without this check such a run would pass while testing nothing new.
   test(`${usesTransactions ? 'runs' : 'does not run'} Payload's operations in transactions`, async () => {
-    const transactionID = await payload.db.beginTransaction()
-    if (usesTransactions) {
-      expect(['number', 'string']).toContain(typeof transactionID)
-      await payload.db.rollbackTransaction(transactionID as number | string)
-    } else {
-      expect(transactionID).toBeNull()
-    }
+    await expectTransactions(payload)
   })
 })
 
 describe('runHookSideEffect', () => {
   const failing = () => Promise.reject(new Error('side effect failed'))
+  type SideEffectRequest = Pick<PayloadRequest, 'payload' | 'transactionID'>
+  const requestWith = (transactionID?: unknown): SideEffectRequest =>
+    ({ payload, ...(transactionID === undefined ? {} : { transactionID }) }) as SideEffectRequest
 
   test('without a transaction the error is handed to the logger and the request continues', async () => {
     const ignored: unknown[] = []
-    await runHookSideEffect({}, failing, (error) => ignored.push(error))
+    await runHookSideEffect(requestWith(), failing, (error) => ignored.push(error))
     expect(ignored).toHaveLength(1)
   })
 
-  test('the placeholder an adapter without transactions leaves on the request is not a transaction', async () => {
-    // Payload stores the pending result of beginTransaction, which resolves to null there,
-    // and may drop it again when a nested operation fails.
-    const req: Pick<PayloadRequest, 'transactionID'> = { transactionID: Promise.resolve(null) as never }
+  test.each([
+    // Payload stores the pending result of beginTransaction, which resolves to null there
+    ['the promise of null an adapter without transactions leaves on the request', () => Promise.resolve(null)],
+    // What that promise turns into once the request has populated a relationship
+    ['the empty object the data loader leaves on the request', () => ({})],
+    // A request kept past its operation, or an id that never was a transaction
+    ['the id of a transaction that is not open', () => 'tx-ended'],
+  ])('%s is not a transaction', async (_label, placeholder) => {
+    const req = requestWith(placeholder())
     const ignored: unknown[] = []
     await runHookSideEffect(
       req,
       () => {
+        // What Payload does to the request when an operation that uses it fails
         delete req.transactionID
         throw new Error('nested operation failed')
       },
@@ -125,33 +129,71 @@ describe('runHookSideEffect', () => {
     expect(ignored).toHaveLength(1)
   })
 
-  test('with the transaction still open afterwards the error is also only logged', async () => {
-    const ignored: unknown[] = []
-    await runHookSideEffect({ transactionID: 'tx-1' }, failing, (error) => ignored.push(error))
-    expect(ignored).toHaveLength(1)
-  })
-
-  test('when the failure ended the transaction the error is thrown again', async () => {
-    const req: Pick<PayloadRequest, 'transactionID'> = { transactionID: 'tx-1' }
-    const ignored: unknown[] = []
-    await expect(
-      runHookSideEffect(
-        req,
-        () => {
-          // What Payload does to the request when an operation that uses it fails
-          delete req.transactionID
-          throw new Error('nested operation failed')
-        },
-        (error) => ignored.push(error),
-      ),
-    ).rejects.toThrow('nested operation failed')
-    expect(ignored).toHaveLength(0)
-  })
-
   test('a side effect that succeeds reports nothing', async () => {
     const ignored: unknown[] = []
-    await runHookSideEffect({ transactionID: 'tx-1' }, () => undefined, (error) => ignored.push(error))
+    await runHookSideEffect(requestWith(), () => undefined, (error) => ignored.push(error))
     expect(ignored).toHaveLength(0)
+  })
+
+  describe.runIf(usesTransactions)('in a transaction', () => {
+    let req: SideEffectRequest
+    let transactionID: number | string
+
+    beforeEach(async () => {
+      transactionID = (await payload.db.beginTransaction()) as number | string
+      req = requestWith(transactionID)
+    })
+
+    afterEach(async () => {
+      await payload.db.rollbackTransaction(transactionID)
+    })
+
+    test('with the transaction still open afterwards the error is only logged', async () => {
+      const ignored: unknown[] = []
+      await runHookSideEffect(req, failing, (error) => ignored.push(error))
+      expect(ignored).toHaveLength(1)
+    })
+
+    test('when the failure ended the transaction the error is thrown again', async () => {
+      const ignored: unknown[] = []
+      await expect(
+        runHookSideEffect(
+          req,
+          async () => {
+            // What Payload does when an operation that uses the request fails
+            await payload.db.rollbackTransaction(transactionID)
+            delete req.transactionID
+            throw new Error('nested operation failed')
+          },
+          (error) => ignored.push(error),
+        ),
+      ).rejects.toThrow('nested operation failed')
+      expect(ignored).toHaveLength(0)
+    })
+
+    test('a transaction that ended while the request still carries its id counts as ended too', async () => {
+      // A write sent straight to the database adapter does not go through Payload's cleanup
+      // of the request, so the id stays behind when the transaction is gone.
+      const ignored: unknown[] = []
+      await expect(
+        runHookSideEffect(
+          req,
+          async () => {
+            await payload.db.rollbackTransaction(transactionID)
+            throw new Error('write refused')
+          },
+          (error) => ignored.push(error),
+        ),
+      ).rejects.toThrow('write refused')
+      expect(req.transactionID).toBe(transactionID)
+      expect(ignored).toHaveLength(0)
+    })
+
+    test('a side effect that succeeds reports nothing', async () => {
+      const ignored: unknown[] = []
+      await runHookSideEffect(req, () => undefined, (error) => ignored.push(error))
+      expect(ignored).toHaveLength(0)
+    })
   })
 })
 
@@ -324,5 +366,56 @@ describe.runIf(!usesTransactions)('without transactions, a failing side effect i
 
     expect(await refundsOf(payment.id)).toHaveLength(1)
     expect((await reload(payment.id)).status).toBe('succeeded')
+  })
+})
+
+// Payload's data loader rewrites `req.transactionID` when a request populates a relationship:
+// the value goes through a JSON cache key, so the promise an adapter without transactions leaves
+// there comes back as an empty object. Whether a side effect's failure fails the request must
+// not depend on what the request read before.
+describe('a request that populated a relationship before its side effect fails', () => {
+  test(`${usesTransactions ? 'is rolled back as a whole' : 'keeps the document and logs the failure'}`, async () => {
+    const payment = await paidPayment(5000)
+    const earlier = (await payload.create({
+      collection: 'refunds',
+      data: { amount: 1000, currency: 'EUR', payment: payment.id, providerId: `re_earlier_${payment.id}`, status: 'succeeded' } as any,
+    })) as unknown as Refund
+
+    const req = await createLocalReq({}, payload)
+    const read = (await payload.findByID({ id: earlier.id, collection: 'refunds', depth: 1, req })) as unknown as Refund
+    expect(typeof read.payment).toBe('object')
+
+    let seenByHook: unknown = 'hook did not run'
+    // First of the afterChange hooks, so it sees the request as the plugin's hooks find it
+    const hooks = payload.collections.refunds.config.hooks.afterChange
+    const probe: CollectionAfterChangeHook = ({ req: hookReq }) => {
+      seenByHook = hookReq.transactionID
+    }
+    hooks.unshift(probe)
+    try {
+      await whilePaymentUpdatesFail(payment.id, async () => {
+        const created = payload.create({
+          collection: 'refunds',
+          data: { amount: 4000, currency: 'EUR', payment: payment.id, providerId: `re_later_${payment.id}`, status: 'succeeded' } as any,
+          req,
+        })
+        if (usesTransactions) {
+          await expect(created).rejects.toThrow('payment update refused')
+        } else {
+          await created
+        }
+      })
+    } finally {
+      hooks.splice(hooks.indexOf(probe), 1)
+    }
+
+    if (usesTransactions) {
+      expect(['number', 'string']).toContain(typeof seenByHook)
+    } else {
+      // The placeholder the data loader left: neither an id nor the original promise
+      expect(seenByHook).toEqual({})
+    }
+    expect(await refundsOf(payment.id)).toHaveLength(usesTransactions ? 1 : 2)
+    expect((await reload(payment.id)).status).toBe('partially_refunded')
   })
 })

@@ -11,18 +11,10 @@ export default defineConfig(() => {
   loadEnv(path.resolve(dirname, './dev'))
 
   // DATABASE_ADAPTER=postgres (`pnpm test:postgres`) runs the same tests on a Postgres server
-  // and DATABASE_ADAPTER=mongodb (`pnpm test:mongo`) on an in-memory MongoDB replica set,
-  // instead of temporary SQLite files. Each has a global setup file that prepares the server
-  // side and tells the test workers how to name their databases.
+  // and DATABASE_ADAPTER=mongodb (`pnpm test:mongo`) on a MongoDB replica set, instead of
+  // temporary SQLite files. The global setup file prepares the server side and tells the test
+  // workers how to name their databases.
   const adapterName = process.env.DATABASE_ADAPTER || 'sqlite'
-  const globalSetupFiles = {
-    mongodb: ['./dev/helpers/mongoGlobalSetup.ts'],
-    postgres: ['./dev/helpers/postgresGlobalSetup.ts'],
-    sqlite: [],
-  }
-  if (!(adapterName in globalSetupFiles)) {
-    throw new Error(`DATABASE_ADAPTER must be sqlite, postgres or mongodb, but is "${adapterName}"`)
-  }
 
   return {
     plugins: [
@@ -35,7 +27,7 @@ export default defineConfig(() => {
       // e2e.spec.ts is a Playwright suite (run by playwright.config.js); importing
       // @playwright/test inside vitest throws at collection time
       exclude: [...configDefaults.exclude, 'dev/e2e.spec.ts'],
-      globalSetup: globalSetupFiles[adapterName],
+      globalSetup: ['./dev/helpers/globalSetup.ts'],
       hookTimeout: 30_000,
       // Every spec file that boots Payload creates a database with all collections and indexes.
       // On the one MongoDB server of a run that is slow work that does not parallelise: with a

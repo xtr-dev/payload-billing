@@ -1,4 +1,4 @@
-import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, CollectionConfig, Field } from 'payload'
+import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, CollectionConfig, Field, FieldHook } from 'payload'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
@@ -9,6 +9,28 @@ import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
+
+/**
+ * Field hook of the `refunds` join: takes a stored value out of the document being read.
+ *
+ * A join has nothing stored, but MongoDB keeps what an older schema wrote: up to 0.7.0 `refunds`
+ * was a stored list of refund ids, and payment documents from then still hold that array.
+ * Payload puts the join's result over it on a read that runs the join. Where no join runs (the
+ * document an update or delete returns, a read with `joins: false`, GraphQL, which resolves the
+ * join per field) the array reached Payload's relationship population, which expects a join
+ * result (`{ docs }`) and threw `Cannot set properties of undefined (setting '0')`, so such a
+ * payment could not be updated or deleted any more. A join result is never an array, so an
+ * array here can only be that stored list; without it the field is absent, as on any payment.
+ *
+ * Only the document in memory changes: the stored array stays in the database until
+ * `removeStoredPaymentRefunds` is run.
+ */
+const dropStoredRefundList: FieldHook = ({ field, siblingData, value }) => {
+  if (Array.isArray(value) && field.name && siblingData) {
+    delete siblingData[field.name]
+  }
+  return undefined
+}
 
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
@@ -149,6 +171,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       },
       collection: refundsSlug,
       defaultSort: 'createdAt',
+      hooks: {
+        afterRead: [dropStoredRefundList],
+      },
       on: 'payment',
     },
     {

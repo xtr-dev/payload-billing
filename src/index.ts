@@ -6,6 +6,7 @@ export type { BillingCollectionAccess } from './collections/access'
 export type { PaymentProvider, ProviderData, InitPayment, ProviderRefund, ProviderRefundRequest } from './providers/types'
 export { refundPayment, processRefund, processPendingRefunds, syncPaymentRefunds, syncOpenRefunds } from './refunds'
 export { syncPaymentFromProvider } from './payments'
+export { removeStoredPaymentRefunds } from './upgrade'
 export { REFUND_SWEEP_TASK_SLUG, REFUND_TASK_SLUG } from './plugin/jobs'
 export type { RefundJobsConfig } from './plugin/jobs'
 

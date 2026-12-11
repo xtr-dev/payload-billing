@@ -680,7 +680,7 @@ It throws when the payment has no provider payment id yet or its provider cannot
 
 | Import | Exports |
 |--------|---------|
-| `@xtr-dev/payload-billing` | `billingPlugin`, `testProvider`, `refundPayment`, `processRefund`, `processPendingRefunds`, `syncPaymentRefunds`, `syncOpenRefunds`, `syncPaymentFromProvider`, `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `TEST_REFUND_SCENARIOS`, `getPluginLogger`, `createContextLogger` |
+| `@xtr-dev/payload-billing` | `billingPlugin`, `testProvider`, `refundPayment`, `processRefund`, `processPendingRefunds`, `syncPaymentRefunds`, `syncOpenRefunds`, `syncPaymentFromProvider`, `removeStoredPaymentRefunds`, `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `TEST_REFUND_SCENARIOS`, `getPluginLogger`, `createContextLogger` |
 | `@xtr-dev/payload-billing/stripe` | `stripeProvider` |
 | `@xtr-dev/payload-billing/mollie` | `mollieProvider`, `mapMollieStatusToPaymentStatus` |
 
@@ -718,9 +718,10 @@ type PaymentProvider = {
 - **Mollie "invalid URL":** Mollie needs public HTTPS URLs. Set a [server URL](#server-url), for
   example an ngrok URL during development.
 - **Invoice not marked paid:** the payment needs `invoice` set and must reach `succeeded`.
-- **After upgrading from 0.7.0 or older on MongoDB, updating a payment that has refunds fails with
-  `Cannot set properties of undefined (setting '0')`:** the payment still holds the refund list
-  those versions stored. Remove it as described under [Upgrading](#upgrading).
+- **MongoDB, version 0.8.0 or 0.8.1, after upgrading from 0.7.0 or older: updating or deleting a
+  payment that has refunds fails with `Cannot set properties of undefined (setting '0')`:** the
+  payment still holds the refund list the old versions stored, and these two versions cannot
+  handle it. Upgrade, or remove the lists as described under [Upgrading](#upgrading).
 - **Postgres, version 0.7.0 or older: creating a refund or an invoice with `payment` set hangs, or
   a refunded payment stays `succeeded`:** upgrade. Those versions updated the payment on a second
   database connection, outside the request's transaction. That update waited for a row lock the
@@ -760,22 +761,41 @@ the payments collection with another relationship that uses the table) and with 
 lists. Without the migration the table stays behind unused, which does no harm. In development,
 where the adapter pushes the schema, Payload asks you to confirm dropping the table.
 
-**MongoDB.** There is no schema to migrate, but the stored arrays stay in the payment documents and
-**must be removed**. Reads are fine (the join replaces the stored value), but updating a payment
-that still has a non-empty stored list fails with `Cannot set properties of undefined (setting
-'0')`, and so does reading it with `joins: false`. Deploy this together with the new version, as a
+**MongoDB.** There is no schema to migrate, so payment documents written by 0.7.0 or older keep
+the stored array. What that means depends on the version you upgrade to:
+
+- **0.8.0 and 0.8.1: the arrays must be removed.** Reads through the Local API and REST are fine
+  (the join replaces the stored value), but a payment with a non-empty stored list cannot be
+  updated or deleted, cannot be read over GraphQL or with `joins: false`, and a refund or webhook
+  that changes its status fails. All of these end in `Cannot set properties of undefined (setting
+  '0')`. Run the cleanup below together with the deploy, or upgrade past 0.8.1.
+- **Versions after 0.8.1: the arrays are ignored.** The plugin takes a stored list out of every payment
+  it reads, so nothing fails and the join is all you see. The cleanup is optional: it only frees
+  the space the arrays take and keeps them out of database dumps and queries you run against
+  MongoDB yourself.
+
+`removeStoredPaymentRefunds` removes the arrays. Call it once after the upgrade, from a
 [migration](https://payloadcms.com/docs/database/migrations) or a one-off script:
 
 ```typescript
-// `payments` is your payments collection slug
-await payload.db.collections.payments.collection.updateMany(
-  { refunds: { $exists: true } },
-  { $unset: { refunds: '' } },
-)
+import { removeStoredPaymentRefunds } from '@xtr-dev/payload-billing'
+
+const removed = await removeStoredPaymentRefunds(payload)
+payload.logger.info(`Removed the stored refund list from ${removed} documents`)
 ```
 
-or in `mongosh`: `db.payments.updateMany({ refunds: { $exists: true } }, { $unset: { refunds: '' } })`.
-Instances still running 0.7.0 keep writing the list, so run it again once they are gone.
+- It unsets `refunds` on the documents of your payments collection (and `version.refunds` on their
+  stored versions, if you extended the collection with `versions`) and nothing else. No hook runs,
+  and `updatedAt` and `version` keep their values. No refund is touched.
+- It returns the number of documents it changed. A second run finds nothing and returns `0`, so
+  running it twice, or in a migration that is retried, is safe.
+- On Postgres and SQLite it does nothing and returns `0`.
+- The write goes to MongoDB directly, outside of a transaction of the caller.
+- Instances still running 0.7.0 keep writing the list, so run it once they are gone.
+
+On 0.8.0 or 0.8.1, which do not have the function, run the same statement yourself:
+`db.payments.updateMany({ refunds: { $exists: true } }, { $unset: { refunds: '' } })` in `mongosh`
+(`payments` is your payments collection).
 
 ## Development
 

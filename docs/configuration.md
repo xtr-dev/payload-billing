@@ -117,8 +117,53 @@ billingPlugin({
 - Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,
   so keep `refunds.create` to the people who may pay money back.
 - Access functions decide per document. To hide single fields, such as `providerData`, add field
-  access with `extend`. The README has an example under
-  [Let customers read their own payments](https://github.com/xtr-dev/payload-billing#let-customers-read-their-own-payments).
+  access with `extend`, as in the example below.
+
+### Let customers read their own payments
+
+To let customers from an auth collection of their own (here `customers`) read their invoices and
+payments over REST or GraphQL, return a query from `read`. A payment has no customer field, so it
+is reached through its invoice. Hide the fields a customer must not see with field access:
+
+```typescript
+import type { Access, CollectionConfig, FieldAccess } from 'payload'
+
+// 'users' is the admin collection, so these are your staff
+const staffOnly: FieldAccess = ({ req }) => req.user?.collection === 'users'
+
+// Staff read everything, a customer reads the documents whose `customerPath` is their own id
+const staffOrOwner = (customerPath: string): Access => ({ req }) => {
+  if (!req.user) return false
+  if (req.user.collection === 'users') return true
+  return { [customerPath]: { equals: req.user.id } }
+}
+
+// providerData is the provider's raw response. For Stripe it holds the PaymentIntent's client
+// secret. returnToken identifies the payment on your return page.
+const hideProviderFields = (collection: CollectionConfig): CollectionConfig => ({
+  ...collection,
+  fields: collection.fields.map((field) =>
+    'name' in field && ['providerData', 'returnToken'].includes(field.name)
+      ? { ...field, access: { read: staffOnly } }
+      : field,
+  ),
+})
+
+billingPlugin({
+  providers: [/* ... */],
+  customerRelationSlug: 'customers', // adds invoice.customer
+  collections: {
+    invoices: { access: { read: staffOrOwner('customer') } },
+    payments: { access: { read: staffOrOwner('invoice.customer') }, extend: hideProviderFields },
+  },
+})
+```
+
+A customer then gets only their own payments, without `providerData` and `returnToken`, and cannot
+filter by those fields. `create`, `update` and `delete` keep the default, so customers cannot
+write. A customer can still read the other fields, `metadata` and `checkoutUrl` included. Add
+`metadata` to the list if you keep internal notes there. The Local API skips access control, so the
+return route from the README's quick start keeps working.
 
 ## Environment variables
 

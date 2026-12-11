@@ -30,6 +30,13 @@ clears it, or sets a value that is no option, is refused as before.
   are unchanged: `status` stays required there.
 - In the admin panel the status select no longer shows the required marker.
 
+### `@xtr-dev/payload-tx` 0.2
+
+The plugin depends on `@xtr-dev/payload-tx` `^0.2.0` instead of `^0.1.1`, the range the
+automation, ecommerce and mailing plugins use. With the old range a project that installs several
+of these plugins got two copies of the package. Nothing changes in the plugin's behaviour:
+payload-tx 0.2.0 changed `claimUpdate` only, which this plugin does not call.
+
 ### A new payment is validated before the provider is called
 
 A create with an invalid field (a `status` that is no option, a missing `currency`) used to start

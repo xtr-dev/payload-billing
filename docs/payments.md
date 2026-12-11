@@ -129,8 +129,10 @@ The stored `payment.redirectUrl` has the token filled in. An update cannot chang
 Payments created before version 0.4.0 have none.
 
 The token is a bearer secret for one payment. It is in the return URL, so it ends up in browser
-history, server logs and the provider's dashboard. On the return page, show only what the customer
-may see, and do not return the whole payment document from a public endpoint keyed by the token.
+history, server logs and the provider's dashboard. It does not expire and can be used more than
+once: the same URL finds the payment for as long as the document exists. On the return page, show
+only what the customer may see, and do not return the whole payment document from a public endpoint
+keyed by the token.
 
 The customer can arrive before the webhook. If the payment is still `pending` on the return page,
 say that the payment is being processed and have the page load again after a few seconds, or for

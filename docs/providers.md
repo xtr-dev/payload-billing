@@ -203,11 +203,12 @@ under `/api`.
 ## Custom providers
 
 You can pass a provider of your own in `providers`. The plugin calls it like the built-in ones,
-with the two gaps listed below the table. A provider is an object of type `PaymentProvider`:
+with the two notes listed below the table. A provider is an object of type `PaymentProvider`:
 
 | Member | Signature | |
 |---|---|---|
-| `key` | `string` | The value stored in `payment.provider` |
+| `key` | `string` | The value stored in `payment.provider`. Not `stripe`, `mollie` or `test` |
+| `label` | `string` | Optional. The name shown in the admin panel's provider select. Defaults to `key` |
 | `initPayment` | `(payload, payment) => Partial<Payment>`, sync or async | Called while the payment is created. Start the payment at the provider and return the payment data with `providerId` set, plus `checkoutUrl` and `providerData` where they apply. Throw to refuse the payment |
 | `onConfig` | `(config, pluginConfig) => void` | Optional. Runs while the Payload config is built, for example to register a webhook endpoint |
 | `onInit` | `(payload) => void`, sync or async | Optional. Runs when Payload starts |
@@ -215,8 +216,9 @@ with the two gaps listed below the table. A provider is an object of type `Payme
 | `fetchRefunds` | `(payload, payment) => Promise<ProviderRefund[]>` | Optional. Lists the provider's refunds of a payment, for `syncPaymentRefunds` and `syncOpenRefunds` |
 | `syncPayment` | `(payload, pluginConfig, payment) => Promise<boolean>` | Optional. Used by `syncPaymentFromProvider`. Returns whether the payment document was updated |
 
-- The `provider` field accepts only `stripe`, `mollie` and `test`. Add your key to the field's
-  options through `collections.payments.extend`, or the create fails validation.
+- The plugin adds your `key` to the options of the `provider` field. On Postgres the options are
+  an enum type, so adding a provider changes the schema: create a migration as for any other
+  schema change.
 - The function the built-in webhooks update a payment with is not exported. A webhook of your own
   updates the payment with `payload.update`, which does not refuse a move back from a final status
   and does not detect two updates arriving at once.

@@ -167,7 +167,7 @@ export async function POST(request: Request) {
       // make a calculated field optional, hence the `!`.
       amount: invoice.amount!,
       currency: invoice.currency,
-      description: `Invoice ${invoice.number}`, // the number was generated: INV-<timestamp>
+      description: `Invoice ${invoice.number}`, // the number was generated: INV-<timestamp>-<3 digits>
       invoice: invoice.id,
       // Where the customer goes after paying. The plugin replaces {returnToken} with a random
       // token that it stores on the payment as payment.returnToken.
@@ -553,18 +553,22 @@ PaymentIntent's client secret, and `returnToken` from them.
   [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
 - Payments that stay `pending` are not expired or cleaned up, and nothing prevents a double submit
   of your checkout from creating two payments.
-- The provider is called before Payload validates the payment's other fields and inserts the
-  document. A create that fails after that point leaves a payment at the provider that has no
-  document.
+- A new payment's fields are validated before the provider is called, so a create that fails
+  validation starts nothing at the provider. A create that fails after the provider call (the
+  insert fails, or a hook of yours throws on a database with transactions) leaves a payment at
+  the provider that has no document; the plugin cannot cancel it there. It logs an error with
+  the provider's payment id, except for a Local API create on a database without transactions.
+  See [What happens on create](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#what-happens-on-create).
 - A create that the plugin refuses (unknown provider, refund amount too high) throws Payload's
   `APIError` with status 400 and the reason as its message. REST answers with that status and
   message, and the admin panel shows it. An error from the provider itself, or from a hook of
   yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - Refund checks need Payload to read from the primary database, and at most 1000 refunds per
   payment are counted.
-- Invoice numbers come from the clock. Two invoices created in the same millisecond get the same
-  number, and the second create fails on the unique `number`. Pass your own `number` if you create
-  invoices in parallel.
+- A generated invoice number is the clock's millisecond and three random digits. One server never
+  hands out the same number twice. Two servers that create an invoice in the same millisecond draw
+  the same digits once in a thousand times; the second create then fails on the unique `number`
+  and can be sent again.
 - The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is
   served under `/api`. With another `routes.api`, pass Mollie's `webhookUrl` option yourself. The
   test provider's checkout page has no such option.

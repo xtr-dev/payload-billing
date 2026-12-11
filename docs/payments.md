@@ -12,7 +12,7 @@ The **provider payment id** is the id the provider gave the payment, stored in
 
 | Field | Required | Notes |
 |---|---|---|
-| `provider` | Yes | `'test'`, `'mollie'` or `'stripe'`. The provider must be in `providers`, otherwise the create throws `Provider <key> not found.` |
+| `provider` | Yes | `'test'`, `'mollie'`, `'stripe'` or the `key` of a [provider of your own](./providers.md#custom-providers). The provider must be in `providers`, otherwise the create throws `Provider <key> not found.` |
 | `amount` | Yes | Integer of at least 1, in the currency's smallest unit: cents for EUR and USD, whole units for a currency without decimals such as JPY. At most 99,999,999,999 |
 | `currency` | Yes | A current ISO 4217 code. Stored in upper case |
 | `status` | In TypeScript | Defaults to `pending`, but Payload's generated types ask for it. Pass `'pending'` |
@@ -32,6 +32,42 @@ it at the field.
 An error from the provider (wrong API key, network failure, a URL the provider refuses) makes
 `payload.create` throw that error. Over REST it is answered with HTTP 500 and Payload's generic
 message; the reason is in the server log.
+
+### What happens on create
+
+The provider is called while the payment is created, from a `beforeChange` hook of the payments
+collection. In order:
+
+1. The plugin checks the amount, the currency and the provider, and sets `returnToken`.
+2. The plugin validates the payment's fields the way Payload does after its hooks. A create that
+   fails here throws Payload's `ValidationError` (HTTP 400) and nothing is started at the
+   provider. This covers fields you added with `collections.payments.extend`.
+3. The provider is called and fills in `providerId`, `checkoutUrl` and `providerData`.
+4. Payload runs the remaining hooks, validates the fields itself and inserts the document.
+
+Three things follow from running the validation in step 2:
+
+- Field-level `beforeChange` hooks on the payments collection run twice for a create: once in
+  step 2 on a copy of the data, and once in step 4. Keep them free of side effects.
+- When you add a collection-level `beforeChange` hook after the plugin's, it may still change the
+  data, so step 2 then refuses only for the plugin's own fields. An invalid field of yours is
+  caught in step 4, after the provider call. A `beforeValidate` hook, or a `beforeChange` hook
+  placed before the plugin's, does not have this effect.
+- A draft, on a payments collection you gave drafts, is not checked in step 2.
+
+A create can still fail in step 4: the database refuses the insert or is unreachable, or a hook
+throws. The payment started in step 3 then exists at the provider without a document, a webhook
+for it is ignored, and the plugin cannot cancel it because providers have no cancel call. The
+plugin logs an error that names the provider and the provider payment id:
+
+```text
+[Payments Collection] Payment tr_7UhSN1zuXS was started at provider mollie, but its payment document was not stored: the create failed after the provider call. ...
+```
+
+On a database with transactions the error is logged when the create's transaction is rolled back.
+On a database without them (SQLite by default, MongoDB without a replica set) it is logged for a
+failed REST or GraphQL request, through the collection's `afterError` hook. A Local API create
+that fails after step 3 on such a database is not logged.
 
 ## Statuses
 

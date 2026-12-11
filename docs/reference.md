@@ -13,7 +13,7 @@ units for currencies without decimals such as JPY.
 
 | Field | Notes |
 |---|---|
-| `provider` | `'stripe'`, `'mollie'` or `'test'`. Required |
+| `provider` | `'stripe'`, `'mollie'`, `'test'` or the `key` of a provider of your own. Required |
 | `providerId` | The provider payment id: the id the provider gave this payment. Set by the plugin. Unique |
 | `status` | See [Statuses](./payments.md#statuses). Defaults to `pending` |
 | `amount`, `currency` | Required. `currency` is checked on create only |
@@ -31,7 +31,7 @@ units for currencies without decimals such as JPY.
 
 | Field | Notes |
 |---|---|
-| `number` | Unique. Generated as `INV-<unix time in ms>` when left blank |
+| `number` | Unique. Generated as `INV-<unix time in ms>-<three random digits>` (`INV-1755289904123-042`) when left blank, and checked against the stored invoices |
 | `customer` | Relationship to your customers collection. Only with `customerRelationSlug` |
 | `customerInfo` | `{ name, email, phone?, company?, taxId? }`. What is required depends on the [customer options](./configuration.md#customers) |
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |

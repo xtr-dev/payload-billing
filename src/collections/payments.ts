@@ -1,11 +1,24 @@
-import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, CollectionConfig, Field, FieldHook } from 'payload'
+import type {
+  CollectionAfterChangeHook,
+  CollectionBeforeChangeHook,
+  CollectionConfig,
+  Field,
+  FieldHook,
+  Option,
+} from 'payload'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
 import type { Invoice } from '../plugin/types/invoices'
 import type { Payment } from '../plugin/types/payments'
-import { initProviderPayment } from './hooks'
+import {
+  forgetStartedPayment,
+  reportStartedPaymentOnError,
+  resolvePaymentProvider,
+  validateNewPayment,
+  watchForUnstoredPayment,
+} from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { settleInvoice } from '../utils/invoiceSettlement'
@@ -35,11 +48,51 @@ const dropStoredRefundList: FieldHook = ({ field, siblingData, value }) => {
   return undefined
 }
 
+/**
+ * Removes repeated values from the options of the `provider` select, keeping the last one.
+ *
+ * Before the plugin listed custom provider keys itself, a host had to append its key to the
+ * field's options in `collections.payments.extend`. Such a config now holds the key twice: once
+ * from the plugin and once from the host. A select with a repeated value cannot become a
+ * Postgres enum type, so the host's server would fail to start after an upgrade. The host's
+ * entry comes last and is the one kept, so a label the host chose stays.
+ */
+const withUniqueProviderOptions = (collection: CollectionConfig): CollectionConfig => ({
+  ...collection,
+  fields: collection.fields.map((field) => {
+    if (field.type !== 'select' || field.name !== 'provider') {
+      return field
+    }
+    const valueOf = (option: Option) => (typeof option === 'string' ? option : option.value)
+    const values = field.options.map(valueOf)
+    return {
+      ...field,
+      options: field.options.filter((option, index) => values.lastIndexOf(valueOf(option)) === index),
+    }
+  }),
+})
+
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
   const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
+
+  // The built-in providers are always options, also when they are not configured: on Postgres
+  // the options are an enum type, and an option that came and went with the config would be a
+  // schema change each time. A provider the host registered under a key of its own is added,
+  // because a select only stores a value that is one of its options: without this a payment for
+  // such a provider failed validation.
+  const providerOptions: Option[] = [
+    { label: 'Stripe', value: 'stripe' },
+    { label: 'Mollie', value: 'mollie' },
+    { label: 'Test', value: 'test' },
+  ]
+  for (const provider of pluginConfig.providers ?? []) {
+    if (provider && !providerOptions.some((option) => typeof option === 'object' && option.value === provider.key)) {
+      providerOptions.push({ label: provider.label ?? provider.key, value: provider.key })
+    }
+  }
 
   const fields: Field[] = [
     {
@@ -48,11 +101,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         position: 'sidebar',
       },
-      options: [
-        { label: 'Stripe', value: 'stripe' },
-        { label: 'Mollie', value: 'mollie' },
-        { label: 'Test', value: 'test' },
-      ],
+      options: providerOptions,
       required: true,
     },
     {
@@ -190,6 +239,74 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
     },
   ]
 
+  // The top-level fields the plugin defines, to tell them from fields a host adds with `extend`.
+  const pluginFieldNames = new Set(fields.flatMap((field) => ('name' in field ? [field.name] : [])))
+
+  const beforeChange: CollectionBeforeChangeHook<Payment> = async ({ collection, context, data, operation, req, originalDoc }) => {
+    if (operation === 'create') {
+      // Validate amount format
+      if (data.amount && !Number.isInteger(data.amount)) {
+        throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
+      }
+
+      // Normalize and validate the ISO 4217 currency code
+      if (data.currency) {
+        data.currency = data.currency.toUpperCase()
+        if (!isValidCurrencyCode(data.currency)) {
+          throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
+        }
+      }
+
+      // The provider needs the return URL before the document has an id, so a random token
+      // (stored on the payment) stands in for it in the URL. Always generated here, never
+      // taken from the caller: a caller-chosen value could be guessable or reuse another
+      // payment's token, and a return page trusts the token to identify one payment.
+      data.returnToken = generateReturnToken()
+      if (data.redirectUrl) {
+        data.redirectUrl = fillReturnToken(data.redirectUrl, data)
+      }
+
+      const provider = resolvePaymentProvider(req.payload, data)
+
+      // Everything that can refuse the document has to happen before the provider is called:
+      // once it is called, a payment exists there that the customer can pay.
+      await validateNewPayment({
+        collection,
+        context,
+        data,
+        ownHook: beforeChange as CollectionBeforeChangeHook,
+        pluginFieldNames,
+        req,
+      })
+
+      // Sync or async, and the provider fills in `data` itself (provider id, checkout URL).
+      await provider.initPayment(req.payload, data)
+      await watchForUnstoredPayment(req, data)
+    }
+
+    // The token is fixed once issued; an update cannot set, change or clear it. A payment
+    // stored before the field existed has none, and for it the field is taken out of the
+    // update instead of being written as null: MongoDB's unique index on the field is
+    // sparse, which leaves out documents without the field but indexes an explicit null,
+    // so the second such payment saved with a null would be refused as a duplicate.
+    if (operation === 'update' && 'returnToken' in data) {
+      if (originalDoc?.returnToken) {
+        data.returnToken = originalDoc.returnToken
+      } else {
+        delete data.returnToken
+      }
+    }
+
+    // Auto-increment version for manual updates (not webhook updates)
+    // Webhook updates handle their own versioning in updatePaymentStatus
+    if (operation === 'update' && !data.version) {
+      // If version is not being explicitly set (i.e., manual admin update),
+      // increment it automatically
+      const currentVersion = (originalDoc as Payment)?.version || 1
+      data.version = currentVersion + 1
+    }
+  }
+
   const baseConfig: CollectionConfig = {
     slug: paymentsSlug,
     access: resolveAccess(pluginConfig.collections?.payments),
@@ -213,8 +330,14 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
     },
     hooks: {
       afterChange: [
-        async ({ doc, operation, req, previousDoc }) => {
+        async ({ context, doc, operation, req, previousDoc }) => {
           const logger = createContextLogger(req.payload, 'Payments Collection')
+
+          if (operation === 'create') {
+            // The document is inserted, so the provider payment started for it is no longer
+            // without one (see watchForUnstoredPayment).
+            forgetStartedPayment(context)
+          }
 
           const paymentSucceeded = doc.status === 'succeeded'
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
@@ -265,57 +388,15 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           }
         },
       ] satisfies CollectionAfterChangeHook<Payment>[],
-      beforeChange: [
-        async ({ data, operation, req, originalDoc }) => {
-          if (operation === 'create') {
-            // Validate amount format
-            if (data.amount && !Number.isInteger(data.amount)) {
-              throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
-            }
-
-            // Normalize and validate the ISO 4217 currency code
-            if (data.currency) {
-              data.currency = data.currency.toUpperCase()
-              if (!isValidCurrencyCode(data.currency)) {
-                throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
-              }
-            }
-
-            // The provider needs the return URL before the document has an id, so a random token
-            // (stored on the payment) stands in for it in the URL. Always generated here, never
-            // taken from the caller: a caller-chosen value could be guessable or reuse another
-            // payment's token, and a return page trusts the token to identify one payment.
-            data.returnToken = generateReturnToken()
-            if (data.redirectUrl) {
-              data.redirectUrl = fillReturnToken(data.redirectUrl, data)
-            }
-
-            await initProviderPayment(req.payload, data)
-          }
-
-          // The token is fixed once issued; an update cannot set, change or clear it. A payment
-          // stored before the field existed has none, and for it the field is taken out of the
-          // update instead of being written as null: MongoDB's unique index on the field is
-          // sparse, which leaves out documents without the field but indexes an explicit null,
-          // so the second such payment saved with a null would be refused as a duplicate.
-          if (operation === 'update' && 'returnToken' in data) {
-            if (originalDoc?.returnToken) {
-              data.returnToken = originalDoc.returnToken
-            } else {
-              delete data.returnToken
-            }
-          }
-
-          // Auto-increment version for manual updates (not webhook updates)
-          // Webhook updates handle their own versioning in updatePaymentStatus
-          if (operation === 'update' && !data.version) {
-            // If version is not being explicitly set (i.e., manual admin update),
-            // increment it automatically
-            const currentVersion = (originalDoc as Payment)?.version || 1
-            data.version = currentVersion + 1
-          }
+      afterError: [
+        // Payload calls this for a REST or GraphQL request on the collection that failed. On a
+        // database without transactions it is the only place where a create that failed after
+        // the provider call can still be noticed (see watchForUnstoredPayment).
+        ({ context, req }) => {
+          reportStartedPaymentOnError(req.payload, context)
         },
-      ] satisfies CollectionBeforeChangeHook<Payment>[],
+      ],
+      beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
     },
     timestamps: true,
   }
@@ -323,7 +404,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
   // Apply collection extension function if provided
   const collectionConfig = pluginConfig.collections?.payments
   if (typeof collectionConfig === 'object' && collectionConfig.extend) {
-    return collectionConfig.extend(baseConfig)
+    return withUniqueProviderOptions(collectionConfig.extend(baseConfig))
   }
 
   return baseConfig

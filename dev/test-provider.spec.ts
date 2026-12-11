@@ -437,9 +437,13 @@ describe('/payload-billing/test/process', () => {
 
     // Gives processTestPayment a matching doc to update once its setTimeout fires, so the
     // background run this schedules settles cleanly instead of logging a "not found" error.
-    const paymentDoc = { id: 1, providerId: payment.providerId, status: 'pending' }
+    const paymentDoc = { id: 1, provider: 'test', providerId: payment.providerId, status: 'pending' }
+    // What the guarded status update (updatePaymentStatus) reads and writes: the payment by
+    // provider id and by id, and an adapter without transactions or SQL access.
     const payloadForTimer = {
+      db: { beginTransaction: async () => null },
       find: async () => ({ docs: [paymentDoc] }),
+      findByID: async () => paymentDoc,
       update: async ({ data }: any) => Object.assign(paymentDoc, data),
     } as any
 
@@ -463,9 +467,13 @@ describe('/payload-billing/test/process', () => {
     const provider = testProvider(config)!
     const { '/payload-billing/test/process': handler } = endpointsFor(provider)
     const payment = provider.initPayment(null as any, { amount: 500, currency: 'EUR' }) as Payment
-    const paymentDoc = { id: 1, providerId: payment.providerId, status: 'pending' }
+    const paymentDoc = { id: 1, provider: 'test', providerId: payment.providerId, status: 'pending' }
+    // What the guarded status update (updatePaymentStatus) reads and writes: the payment by
+    // provider id and by id, and an adapter without transactions or SQL access.
     const payloadForTimer = {
+      db: { beginTransaction: async () => null },
       find: async () => ({ docs: [paymentDoc] }),
+      findByID: async () => paymentDoc,
       update: async ({ data }: any) => Object.assign(paymentDoc, data),
     } as any
 

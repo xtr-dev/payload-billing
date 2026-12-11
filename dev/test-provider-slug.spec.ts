@@ -19,11 +19,18 @@ it('process handler updates the renamed payments collection', async () => {
 
   const queried: string[] = []
   const updated: string[] = []
-  const paymentDoc: any = { id: 1, providerId: 'test_pay_verify1', status: 'pending', createdAt: new Date().toISOString() }
+  const paymentDoc: any = { id: 1, provider: 'test', providerId: 'test_pay_verify1', status: 'pending', createdAt: new Date().toISOString() }
+  // The status is written through updatePaymentStatus, which also reads the payment by id and
+  // asks the adapter for a transaction; this adapter has none and no SQL access.
   const fakePayload: any = {
+    db: { beginTransaction: async () => null },
     find: async ({ collection }: any) => {
       queried.push(collection)
       return { docs: [paymentDoc] }
+    },
+    findByID: async ({ collection }: any) => {
+      queried.push(collection)
+      return paymentDoc
     },
     update: async ({ collection, data }: any) => {
       updated.push(collection)

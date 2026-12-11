@@ -6,6 +6,34 @@ Until 1.0, a minor version can contain breaking changes.
 
 ## From 0.9.1 or older
 
+### The test provider does not run in production
+
+The test provider's endpoints settle payments and refunds without authentication. With
+`testProvider({ enabled: true })` and `NODE_ENV` set to `production`, which is what `next start`
+sets, Payload's initialization now fails with an error that names `allowInProduction`. The
+provider's endpoints answer 403 there and creating a `provider: 'test'` payment throws.
+
+- If the provider is already off in production, for example with
+  `enabled: process.env.NODE_ENV !== 'production'`, there is nothing to do. `next build` and
+  `payload generate:types` are not affected either way.
+- If you run it on a production build on purpose, such as a staging or demo server that takes no
+  real payments, pass `testProvider({ enabled: true, allowInProduction: true })`.
+- Do not set the option on a server that takes real payments: whoever has a test payment's
+  `checkoutUrl` can mark it paid.
+
+### The test provider's endpoints act on test payments only
+
+`POST /api/payload-billing/test/process` accepted the `providerId` of any payment, so with the test
+provider enabled an anonymous request could mark a Mollie or Stripe payment `succeeded` and its
+invoice `paid`. This was the case from 0.1.21 up to 0.9.1. The endpoints now answer for another
+provider's payment, and for a refund of one, as they do for an unknown id. If the test provider
+was enabled on a server that also took Mollie or Stripe payments, compare the payments marked
+`succeeded` there with what the provider reports.
+
+A scenario processed for a payment that has already settled no longer moves it back: a
+`succeeded` or refunded payment keeps its status, as it does when a provider webhook reports an
+older state. A `failed` or `canceled` test payment can still become `succeeded`.
+
 ### Marking an invoice paid no longer changes its payment
 
 Updating an invoice to `paid` used to move a linked `pending` or `processing` payment to

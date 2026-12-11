@@ -1,10 +1,10 @@
 import type { Payment } from '../plugin/types/payments'
 import type { PaymentProvider, ProviderData } from '../plugin/types/index'
 import type { BillingPluginConfig } from '../plugin/config'
-import type { Payload } from 'payload'
+import type { Endpoint, Payload } from 'payload'
 import { defaults } from '../plugin/config'
 import { extractSlug } from '../plugin/utils'
-import { handleWebhookError, logWebhookEvent } from './utils'
+import { findPaymentByProviderId, handleWebhookError, logWebhookEvent, updatePaymentStatus } from './utils'
 import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
 import { fillReturnToken } from '../utils/returnToken'
@@ -70,42 +70,129 @@ function validatePaymentId(paymentId: string): { isValid: boolean; error?: strin
   return { isValid: true }
 }
 
-// Enhanced error handling utility for database operations
+/**
+ * Writes the outcome of a test scenario to the payment with provider id `sessionId`, through
+ * the same guarded update the Stripe and Mollie webhooks use. `/test/process` can be called
+ * again for a payment that has already settled (its checkout URL keeps working), and without
+ * the guard a replay moved a paid payment to `failed` while its invoice stayed paid.
+ *
+ * `payment` is the document as it is stored after the call, whether or not it was written, so
+ * the caller can report the payment's real state. `success` is false, without an `error`, when
+ * the payment's status may not be replaced by `status` or another writer changed it meanwhile.
+ */
 async function updatePaymentInDatabase(
   payload: Payload,
   sessionId: string,
   status: Payment['status'],
   providerData: ProviderData,
   pluginConfig: BillingPluginConfig
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; payment?: Payment }> {
   try {
-    const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-    const payments = await payload.find({
-      collection: paymentsCollection,
-      where: { providerId: { equals: sessionId } },
-      limit: 1
-    })
-
-    if (payments.docs.length === 0) {
+    const found = await findPaymentByProviderId(payload, sessionId, pluginConfig)
+    // Sessions only exist for test payments (findTestSession); checked again where the write is
+    if (!found || found.provider !== 'test') {
       return { success: false, error: 'Payment not found in database' }
     }
 
-    await payload.update({
-      collection: paymentsCollection,
-      id: payments.docs[0].id,
-      data: {
-        status,
-        providerData
-      }
-    })
-
-    return { success: true }
+    const success = await updatePaymentStatus(payload, found.id, status, providerData, pluginConfig)
+    const payment = (await findPaymentByProviderId(payload, sessionId, pluginConfig)) ?? found
+    return { success, payment }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown database error'
     const logger = createContextLogger(payload, 'Test Provider')
     logger.error('Database update failed:', errorMessage)
     return { success: false, error: errorMessage }
   }
+}
+
+/**
+ * The scenario outcome the checkout page shows for a stored payment status. Used when a
+ * scenario was not written because the payment had already settled: the page then shows what
+ * the payment is. A refunded payment was paid, and the page has no outcome for refunds.
+ */
+function outcomeOfStatus(status: Payment['status'] | null | undefined): PaymentOutcome {
+  switch (status) {
+    case 'succeeded':
+    case 'partially_refunded':
+    case 'refunded':
+      return 'paid'
+    case 'failed':
+      return 'failed'
+    case 'canceled':
+      return 'cancelled'
+    default:
+      return 'pending'
+  }
+}
+
+/**
+ * The checkout session of the test payment with provider id `paymentId`, from memory or rebuilt
+ * from the stored payment (sessions do not survive a restart). Undefined when there is no such
+ * payment or when it belongs to another provider.
+ *
+ * The endpoints take no authentication, so this is what keeps them to the test provider's own
+ * payments: without the check on `provider`, the provider id of a Stripe or Mollie payment was
+ * enough to have it marked paid. The stored document decides, not the shape of the id, and the
+ * caller answers a foreign payment like a missing one, so the endpoints do not reveal which
+ * payments of other providers exist.
+ */
+async function findTestSession(
+  payload: Payload,
+  paymentId: string,
+  pluginConfig: BillingPluginConfig
+): Promise<TestPaymentSession | undefined> {
+  // Only initPayment and this function put sessions in the map, so one found there is a test payment
+  const known = testPaymentSessions.get(paymentId)
+  if (known || !payload) {
+    return known
+  }
+  try {
+    const payment = await findPaymentByProviderId(payload, paymentId, pluginConfig)
+    if (!payment || payment.provider !== 'test') {
+      return undefined
+    }
+    const session: TestPaymentSession = {
+      id: paymentId,
+      payment,
+      createdAt: new Date(payment.createdAt || Date.now()),
+      status: 'pending'
+    }
+    testPaymentSessions.set(paymentId, session)
+    return session
+  } catch (error) {
+    createContextLogger(payload, 'Test Provider').error(
+      `Error fetching payment from database: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return undefined
+  }
+}
+
+/** The value of `NEXT_PHASE` while `next build` runs (PHASE_PRODUCTION_BUILD in next/constants). */
+const NEXT_BUILD_PHASE = 'phase-production-build'
+
+/**
+ * Why the test provider must not serve this process, or undefined when it may.
+ *
+ * The provider's endpoints settle payments and refunds for anyone who calls them: that is what
+ * makes it usable without an account at a payment provider, and what makes it unsafe on a
+ * server with real customers, where holding a checkout URL would be enough to get an order
+ * marked paid. A host that wants it on a production build anyway (a staging or demo server)
+ * says so with `allowInProduction`.
+ *
+ * NODE_ENV is read when this is called, not when `testProvider()` is: the config is also
+ * evaluated at build time, and the decision belongs to the environment the server runs in.
+ */
+function productionRefusal(testConfig: TestProviderConfig): string | undefined {
+  if (process.env.NODE_ENV !== 'production' || testConfig.allowInProduction === true) {
+    return undefined
+  }
+  return (
+    '@xtr-dev/payload-billing: testProvider is enabled while NODE_ENV is "production". ' +
+    'Its endpoints (/api/payload-billing/test/*) settle payments and refunds without authentication, ' +
+    'so anyone with the checkout URL of a test payment can mark it paid. ' +
+    "Turn it off in production, for example `testProvider({ enabled: process.env.NODE_ENV !== 'production' })`, " +
+    'or pass `allowInProduction: true` if this server only handles test payments (a staging or demo deployment).'
+  )
 }
 
 export type PaymentOutcome = 'paid' | 'failed' | 'cancelled' | 'expired' | 'pending'
@@ -136,6 +223,13 @@ export const TEST_REFUND_SCENARIOS: Array<{ id: RefundScenarioId; description: s
 
 export interface TestProviderConfig {
   enabled: boolean
+  /**
+   * Lets the provider run when `NODE_ENV` is `production`. Without it Payload's initialization
+   * fails there with the provider enabled, and the provider's endpoints answer 403, because
+   * those endpoints settle payments and refunds without authentication. Set it only on a
+   * server that handles no real payments, such as a staging or demo deployment.
+   */
+  allowInProduction?: boolean
   scenarios?: PaymentScenario[]
   customUiRoute?: string
   testModeIndicators?: {
@@ -249,12 +343,28 @@ export const testProvider = (testConfig: TestProviderConfig) => {
 
   // Test mode warnings will be logged in onInit when payload is available
 
+  // onInit fails the initialization of a production server, but that alone does not keep the
+  // endpoints closed: Payload skips onInit for an instance created with `disableOnInit`, and
+  // also when `getPayload` is called again after an initialization that failed, which is what
+  // the next request to a Next.js server does. So each endpoint refuses on its own as well.
+  const refuseInProduction = (endpoint: Omit<Endpoint, 'root'>): Omit<Endpoint, 'root'> => ({
+    ...endpoint,
+    handler: (req) => {
+      const refusal = productionRefusal(testConfig)
+      if (refusal) {
+        return new Response(JSON.stringify({ error: refusal }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      return endpoint.handler(req)
+    },
+  })
+
   return {
     key: 'test',
     onConfig: (config, pluginConfig) => {
-      // Register test payment UI endpoint
-      config.endpoints = [
-        ...(config.endpoints || []),
+      const endpoints: Array<Omit<Endpoint, 'root'>> = [
         {
           path: '/payload-billing/test/payment/:id',
           method: 'get',
@@ -284,39 +394,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               })
             }
 
-            // Try to get session from memory first (for backward compatibility)
-            let session = testPaymentSessions.get(paymentId)
-
-            // If not in memory, fetch from database
-            if (!session && req.payload) {
-              try {
-                const paymentSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-                const result = await req.payload.find({
-                  collection: paymentSlug,
-                  where: {
-                    providerId: {
-                      equals: paymentId
-                    }
-                  },
-                  limit: 1
-                })
-
-                if (result.docs && result.docs.length > 0) {
-                  const payment = result.docs[0] as Payment
-                  // Create session from database payment
-                  session = {
-                    id: paymentId,
-                    payment: payment,
-                    createdAt: new Date(payment.createdAt || Date.now()),
-                    status: 'pending' as PaymentOutcome
-                  }
-                  // Store in memory for future requests
-                  testPaymentSessions.set(paymentId, session)
-                }
-              } catch (error) {
-                console.error('Error fetching payment from database:', error)
-              }
-            }
+            const session = await findTestSession(req.payload, paymentId, pluginConfig)
 
             if (!session) {
               return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -384,39 +462,15 @@ export const testProvider = (testConfig: TestProviderConfig) => {
 
               const { paymentId, scenarioId, method } = validation.data!
 
-              // Try to get session from memory first
-              let session = testPaymentSessions.get(paymentId)
-
-              // If not in memory, fetch from database
-              if (!session && req.payload) {
-                try {
-                  const paymentSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-                  const result = await req.payload.find({
-                    collection: paymentSlug,
-                    where: {
-                      providerId: {
-                        equals: paymentId
-                      }
-                    },
-                    limit: 1
-                  })
-
-                  if (result.docs && result.docs.length > 0) {
-                    const payment = result.docs[0] as Payment
-                    // Create session from database payment
-                    session = {
-                      id: paymentId,
-                      payment: payment,
-                      createdAt: new Date(payment.createdAt || Date.now()),
-                      status: 'pending' as PaymentOutcome
-                    }
-                    // Store in memory for future requests
-                    testPaymentSessions.set(paymentId, session)
-                  }
-                } catch (error) {
-                  console.error('Error fetching payment from database:', error)
-                }
+              const idValidation = validatePaymentId(paymentId)
+              if (!idValidation.isValid) {
+                return new Response(JSON.stringify({ error: idValidation.error }), {
+                  status: 400,
+                  headers: { 'Content-Type': 'application/json' }
+                })
               }
+
+              const session = await findTestSession(req.payload, paymentId, pluginConfig)
 
               if (!session) {
                 return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -448,8 +502,6 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                   const errorMessage = error instanceof Error ? error.message : String(error)
                   logger.error(`Failed to process payment: ${errorMessage}`)
 
-                  // Ensure session status is updated consistently
-                  session.status = 'failed'
 
                   // Create error provider data
                   const errorProviderData: ProviderData = {
@@ -471,12 +523,15 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                     pluginConfig
                   )
 
-                  if (!dbResult.success) {
-                    const logger = createContextLogger(payload, 'Test Provider')
-                    logger.error('Database error during failure handling:', dbResult.error)
-                    // Even if database update fails, we maintain session consistency
-                  } else {
+                  if (dbResult.success) {
+                    session.status = 'failed'
                     logWebhookEvent('Test Provider', `Payment ${session.id} marked as failed after processing error`, undefined, req.payload)
+                  } else if (dbResult.payment) {
+                    // The payment settled before the error; the session keeps showing that
+                    session.status = outcomeOfStatus(dbResult.payment.status)
+                  } else {
+                    session.status = 'failed'
+                    logger.error('Database error during failure handling:', dbResult.error)
                   }
                 })
               }, delay)
@@ -526,7 +581,13 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               collection: paymentsSlug,
               depth: 0,
               id: (typeof refund.payment === 'object' ? refund.payment.id : refund.payment) as any,
-            })) as Payment
+              disableErrors: true,
+            })) as Payment | null
+            // A refund of another provider's payment is answered like a missing one: this
+            // endpoint is unauthenticated and settles test refunds only.
+            if (!payment || payment.provider !== 'test') {
+              return json({ error: 'Refund not found' }, 404)
+            }
             const updated = await applyProviderRefund(req.payload, pluginConfig, payment, {
               amount: refund.amount,
               currency: refund.currency,
@@ -566,39 +627,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               })
             }
 
-            // Try to get session from memory first
-            let session = testPaymentSessions.get(paymentId)
-
-            // If not in memory, fetch from database
-            if (!session && req.payload) {
-              try {
-                const paymentSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
-                const result = await req.payload.find({
-                  collection: paymentSlug,
-                  where: {
-                    providerId: {
-                      equals: paymentId
-                    }
-                  },
-                  limit: 1
-                })
-
-                if (result.docs && result.docs.length > 0) {
-                  const payment = result.docs[0] as Payment
-                  // Create session from database payment
-                  session = {
-                    id: paymentId,
-                    payment: payment,
-                    createdAt: new Date(payment.createdAt || Date.now()),
-                    status: 'pending' as PaymentOutcome
-                  }
-                  // Store in memory for future requests
-                  testPaymentSessions.set(paymentId, session)
-                }
-              } catch (error) {
-                console.error('Error fetching payment from database:', error)
-              }
-            }
+            const session = await findTestSession(req.payload, paymentId, pluginConfig)
 
             if (!session) {
               return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -617,6 +646,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
           }
         }
       ]
+      config.endpoints = [...(config.endpoints || []), ...endpoints.map(refuseInProduction)]
     },
     // eslint-disable-next-line @typescript-eslint/require-await -- the provider contract is async
     refundPayment: async (payload, request) => {
@@ -647,6 +677,21 @@ export const testProvider = (testConfig: TestProviderConfig) => {
       }
     },
     onInit: (payload: Payload) => {
+      const refusal = productionRefusal(testConfig)
+      if (refusal) {
+        // `next build` sets NODE_ENV to production and initializes Payload for pages it
+        // prerenders, but serves no requests, so nobody can reach the endpoints. Throwing
+        // there would fail the build of a host that decides at run time (from a variable the
+        // build does not have) whether the provider is enabled. The server that starts from
+        // that build runs this again and refuses.
+        if (process.env.NEXT_PHASE !== NEXT_BUILD_PHASE) {
+          throw new Error(refusal)
+        }
+        createContextLogger(payload, 'Test Provider').warn(
+          'testProvider is enabled in this production build without allowInProduction; the server will refuse to start with this configuration',
+        )
+      }
+
       logWebhookEvent('Test Provider', 'Test payment provider initialized', undefined, payload)
 
       // Log test mode warnings if enabled
@@ -667,6 +712,13 @@ export const testProvider = (testConfig: TestProviderConfig) => {
       }, 10 * 60 * 1000) // Clean every 10 minutes
     },
     initPayment: (payload, payment) => {
+      // No new test payments on a production server either, for the case where Payload came up
+      // without running onInit (see refuseInProduction)
+      const refusal = productionRefusal(testConfig)
+      if (refusal) {
+        throw new Error(refusal)
+      }
+
       // Validate required fields
       if (payment.amount == null) {
         throw new Error('Amount is required')
@@ -762,9 +814,6 @@ async function processTestPayment(
         break
     }
 
-    // Update session status
-    session.status = session.scenario.outcome
-
     // Update payment with final status and provider data
     const updatedProviderData: ProviderData = {
       raw: {
@@ -790,13 +839,22 @@ async function processTestPayment(
     )
 
     if (dbResult.success) {
+      // Only now, after the write: the checkout page polls the session and sends the customer
+      // back to the site as soon as it reports an outcome, and the return page reads the payment.
+      session.status = session.scenario.outcome
       logWebhookEvent('Test Provider', `Payment ${session.id} processed with outcome: ${session.scenario.outcome}`, undefined, payload)
+    } else if (dbResult.payment) {
+      // Not written: the payment had already settled into a status this outcome may not
+      // replace (or another writer changed it meanwhile). That is an answer, not an error, and
+      // the checkout page is shown the status the payment has.
+      session.status = outcomeOfStatus(dbResult.payment.status)
+      logWebhookEvent(
+        'Test Provider',
+        `Payment ${session.id} is ${dbResult.payment.status}; outcome ${session.scenario.outcome} was not applied`,
+        undefined,
+        payload,
+      )
     } else {
-      const logger = createContextLogger(payload, 'Test Provider')
-      logger.error('Failed to update payment in database:', dbResult.error)
-      // Update session status to indicate database error, but don't throw
-      // This allows the UI to still show the intended test result
-      session.status = 'failed'
       throw new Error(`Database update failed: ${dbResult.error}`)
     }
   } catch (error) {

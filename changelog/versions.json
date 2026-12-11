@@ -3,6 +3,31 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.8.1",
+      "date": "2026-12-11",
+      "commit": "254947b",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "refunds",
+            "description": "count every refund when several of one payment succeed at the same moment (#129)",
+            "commit": "254947b",
+            "hash": "254947b65f71d2e8ae2cf2a0ea6ef90e613d242e",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.8.0",
       "date": "2026-12-10",
       "commit": "cf45a42",

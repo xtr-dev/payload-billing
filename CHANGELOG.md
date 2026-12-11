@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.1](https://github.com/xtr-dev/payload-billing/compare/v0.8.0...v0.8.1) - 2026-12-11
+
+### Fixes
+- **refunds:** count every refund when several of one payment succeed at the same moment ([#129](https://github.com/xtr-dev/payload-billing/issues/129)) ([254947b](https://github.com/xtr-dev/payload-billing/commit/254947b65f71d2e8ae2cf2a0ea6ef90e613d242e))
+
 ## [0.8.0](https://github.com/xtr-dev/payload-billing/compare/v0.7.0...v0.8.0) - 2026-12-10
 
 ### Breaking

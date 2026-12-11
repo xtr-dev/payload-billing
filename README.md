@@ -7,7 +7,7 @@
   <a href="https://www.npmjs.com/package/@xtr-dev/payload-billing"><img src="https://img.shields.io/npm/v/@xtr-dev/payload-billing?style=flat" alt="npm version"></a>
   <a href="https://github.com/xtr-dev/payload-billing/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/xtr-dev/payload-billing/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://payloadcms.com"><img src="https://img.shields.io/npm/dependency-version/@xtr-dev/payload-billing/peer/payload?style=flat" alt="Payload peer dependency range"></a>
-  <a href="https://github.com/xtr-dev/payload-billing/blob/main/package.json"><img src="https://img.shields.io/npm/l/@xtr-dev/payload-billing?style=flat" alt="licence"></a>
+  <a href="https://github.com/xtr-dev/payload-billing/blob/main/LICENSE"><img src="https://img.shields.io/npm/l/@xtr-dev/payload-billing?style=flat" alt="licence"></a>
   <a href="https://xtr-dev.github.io/payload-plugins/billing/"><img src="https://img.shields.io/badge/docs-xtr--dev.github.io-informational?style=flat" alt="documentation"></a>
 </p>
 

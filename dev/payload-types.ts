@@ -163,7 +163,7 @@ export interface Payment {
    * The payment ID from the payment provider
    */
   providerId?: string | null;
-  status?: ('pending' | 'processing' | 'succeeded' | 'failed' | 'canceled' | 'refunded' | 'partially_refunded') | null;
+  status: 'pending' | 'processing' | 'succeeded' | 'failed' | 'canceled' | 'refunded' | 'partially_refunded';
   /**
    * Amount in cents (e.g., 2000 = $20.00)
    */
@@ -286,7 +286,7 @@ export interface Invoice {
      */
     country: string;
   };
-  status?: ('draft' | 'open' | 'paid' | 'void' | 'uncollectible') | null;
+  status: 'draft' | 'open' | 'paid' | 'void' | 'uncollectible';
   /**
    * ISO 4217 currency code (e.g., USD, EUR)
    */
@@ -369,7 +369,7 @@ export interface Refund {
    */
   failureReason?: string | null;
   payment: number | Payment;
-  status?: ('pending' | 'processing' | 'succeeded' | 'failed' | 'canceled') | null;
+  status: 'pending' | 'processing' | 'succeeded' | 'failed' | 'canceled';
   /**
    * Refund amount in cents
    */

@@ -2,7 +2,6 @@ import type { CollectionConfig, PayloadRequest } from 'payload'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
-import { validateStatus } from './statusField'
 import { extractSlug } from '../plugin/utils'
 import type { Payment, Refund } from '../plugin/types/index'
 import { randomUUID } from 'node:crypto'
@@ -140,9 +139,7 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
           { label: 'Canceled', value: 'canceled' },
         ],
         defaultValue: 'pending',
-        // Not `required: true`, so that the host's generated types do not demand `status` on
-        // create; the validator still refuses a document without one (see validateStatus).
-        validate: validateStatus,
+        required: true,
       },
       {
         name: 'amount',

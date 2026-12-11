@@ -214,7 +214,7 @@ with the two notes listed below the table. A provider is an object of type `Paym
 | `onInit` | `(payload) => void`, sync or async | Optional. Runs when Payload starts |
 | `refundPayment` | `(payload, request: ProviderRefundRequest) => Promise<ProviderRefund>` | Optional. Without it, refunds of this provider's payments can only be recorded. A second call with the same `request.idempotencyKey` must return the same refund |
 | `fetchRefunds` | `(payload, payment) => Promise<ProviderRefund[]>` | Optional. Lists the provider's refunds of a payment, for `syncPaymentRefunds` and `syncOpenRefunds` |
-| `syncPayment` | `(payload, pluginConfig, payment) => Promise<boolean>` | Optional. Used by `syncPaymentFromProvider`. Returns whether the payment document was updated |
+| `syncPayment` | `(payload, pluginConfig, payment) => Promise<boolean>` | Optional. Used by `syncPaymentFromProvider` and `expirePendingPayments`. Returns whether the payment document was updated. Return `true` also when the status you stored equals the one the payment had: `expirePendingPayments` cancels a payment only after a `true` |
 
 - The plugin adds your `key` to the options of the `provider` field. On Postgres the options are
   an enum type, so adding a provider changes the schema: create a migration as for any other

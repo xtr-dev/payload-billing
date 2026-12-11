@@ -2,6 +2,9 @@ import type { Payload } from 'payload'
 import type { Payment } from './plugin/types/payments'
 import { defaults } from './plugin/config'
 import { extractSlug, toPayloadId } from './plugin/utils'
+import type { ExpirePendingPaymentsResult } from './providers/expiry'
+import { expirePendingPayments as runExpiry } from './providers/expiry'
+import { DEFAULT_PENDING_PAYMENT_EXPIRY_HOURS, resolvePendingPaymentExpiry } from './plugin/jobs'
 import { getProvider } from './providers/refunds'
 import { billing } from './refunds'
 import { createContextLogger } from './utils/logger'
@@ -21,7 +24,7 @@ import { createContextLogger } from './utils/logger'
  * paid is idempotent, and refunds are matched by their provider refund id.
  *
  * Throws when the payment does not exist, has no provider payment id yet, or its provider
- * does not support syncing (currently only Mollie does).
+ * does not support syncing (of the built-in providers only Mollie does).
  */
 export async function syncPaymentFromProvider(payload: Payload, paymentId: Payment['id']): Promise<Payment> {
   const pluginConfig = billing(payload)
@@ -44,4 +47,30 @@ export async function syncPaymentFromProvider(payload: Payload, paymentId: Payme
     )
   }
   return load()
+}
+
+/**
+ * Cancel payments that stayed `pending`, after asking the provider whether they were paid. Run
+ * it from a cron, or set the plugin's `pendingPaymentExpiry` option to have a job do it.
+ *
+ * For each payment `pending` for longer than `afterHours` the provider is asked for the
+ * payment's status, which is stored as the provider's webhook would store it; a payment the
+ * provider still reports as unpaid is marked `canceled`. `afterHours` defaults to the one in the
+ * `pendingPaymentExpiry` option, and to 24 without that option: the function works whether or
+ * not the option is set.
+ *
+ * Resolves with what happened to each payment it looked at. A payment of a provider that cannot
+ * be asked (Stripe, the test provider) is listed in `skipped` and left `pending`; one whose
+ * check throws is logged, listed in `failed` and tried again by the next run.
+ */
+export async function expirePendingPayments(
+  payload: Payload,
+  options: { afterHours?: number } = {},
+): Promise<ExpirePendingPaymentsResult> {
+  const pluginConfig = billing(payload)
+  const afterHours =
+    options.afterHours ??
+    resolvePendingPaymentExpiry(pluginConfig)?.afterHours ??
+    DEFAULT_PENDING_PAYMENT_EXPIRY_HOURS
+  return runExpiry(payload, pluginConfig, { afterHours })
 }

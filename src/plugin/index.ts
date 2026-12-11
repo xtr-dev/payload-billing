@@ -3,7 +3,7 @@ import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
 import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
 import { createSingleton } from './singleton'
-import { createRefundTasks } from './jobs'
+import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/index'
 import { createContextLogger } from '../utils/logger'
 
@@ -52,11 +52,11 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
   ]
 
   // Registered even when disabled, like the collections, so the jobs schema stays put
-  const refundTasks = createRefundTasks(pluginConfig)
-  if (refundTasks.length > 0) {
+  const tasks = [...createRefundTasks(pluginConfig), ...createPaymentExpiryTasks(pluginConfig)]
+  if (tasks.length > 0) {
     config.jobs = {
       ...config.jobs,
-      tasks: [...(config.jobs?.tasks || []), ...refundTasks],
+      tasks: [...(config.jobs?.tasks || []), ...tasks],
     }
   }
 

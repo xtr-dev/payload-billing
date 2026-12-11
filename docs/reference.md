@@ -21,7 +21,7 @@ units for currencies without decimals such as JPY.
 | `checkoutUrl` | Where to send the customer (Mollie, test provider). Read-only in the admin panel |
 | `redirectUrl` | Where the customer goes afterwards, `{returnToken}` filled in |
 | `returnToken` | Random token set on create, see [The return token](./payments.md#the-return-token). Read-only |
-| `invoice` | The invoice this payment pays |
+| `invoice` | The invoice this payment pays. A create is refused when that invoice is `paid`, `void` or `uncollectible`, see [Two payments for one invoice](./payments.md#two-payments-for-one-invoice) |
 | `metadata` | JSON, yours |
 | `providerData` | The provider's last response. For Stripe it contains the PaymentIntent's `client_secret`. Read-only in the admin panel |
 | `refunds` | The payment's refunds, read from the refunds collection. See [Read a payment's refunds](./payments.md#read-a-payments-refunds) |
@@ -113,6 +113,7 @@ From `@xtr-dev/payload-billing`:
 | `syncPaymentRefunds` | `payload`, `payment: Payment` | `Promise<Refund[]>`: the payment's refunds as the provider reports them, created or updated. `[]` for a provider without `fetchRefunds` | The provider call fails |
 | `syncOpenRefunds` | `payload` | `Promise<SyncOpenRefundsResult>`: `{ synced: Refund[], failed: { paymentId, error }[] }`. A payment whose sync throws is logged, listed in `failed` and polled again by the next run | |
 | `syncPaymentFromProvider` | `payload`, `paymentId`: the payment id | `Promise<Payment>`: the payment as stored afterwards, see [Recover a missed webhook](./payments.md#recover-a-missed-webhook) | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (only Mollie has); the provider cannot be reached; storing the update fails |
+| `expirePendingPayments` | `payload`, `{ afterHours? }`. Defaults to the `pendingPaymentExpiry` option's `afterHours`, and to 24 without that option | `Promise<ExpirePendingPaymentsResult>`: `{ canceled: Payment[], updated: Payment[], skipped: { paymentId, reason }[], failed: { paymentId, error }[] }`, see [Expire pending payments](./payments.md#expire-pending-payments). A payment whose check throws is logged, listed in `failed` and tried again by the next run | `afterHours` is not a positive number |
 | `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](../UPGRADING.md) | |
 | `getPluginLogger` | `payload` | The plugin's logger: a child of `payload.logger` at the level in `PAYLOAD_BILLING_LOG_LEVEL`. For a custom provider that should log like the built-in ones | |
 | `createContextLogger` | `payload`, `context: string` | `{ debug, info, warn, error }` that prefix messages with `[context]` | |
@@ -126,7 +127,8 @@ config, or is `disabled`.
 `processRefund` and `processPendingRefunds` store a `pending` refund as `failed` when its provider
 cannot issue refunds, and `onRefundFailed` is called for it.
 
-Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `TEST_REFUND_SCENARIOS`.
+Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `PAYMENT_EXPIRY_TASK_SLUG`,
+`TEST_REFUND_SCENARIOS`.
 
 From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)`.
 
@@ -138,7 +140,8 @@ the way the plugin reads it. To apply one, call `syncPaymentFromProvider`.
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
 `CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundHook`,
-`RefundHookArgs`, `PaymentProvider`, `ProviderData`, `InitPayment`, `ProviderRefund`,
+`RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`, `PendingPaymentExpiryConfig`,
+`ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`, `InitPayment`, `ProviderRefund`,
 `ProviderRefundRequest`, `StripeProviderConfig`, `MollieProviderConfig`, `TestProviderConfig`,
 `TestProviderConfigResponse`, `PaymentScenario`, `PaymentOutcome`, `PaymentMethod`,
 `RefundScenarioId`. `AdvancedTestProviderConfig` is another name for `TestProviderConfig`.

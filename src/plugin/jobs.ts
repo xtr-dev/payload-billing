@@ -2,11 +2,15 @@ import type { PayloadRequest, TaskConfig } from 'payload'
 import type { BillingPluginConfig } from './config'
 import type { Refund } from './types/index'
 import * as core from '../providers/refunds'
+import { expirePendingPayments } from '../providers/expiry'
 
 /** Payload jobs task that sends one reserved refund to the provider (`processRefund`). */
 export const REFUND_TASK_SLUG = 'billingProcessRefund'
 /** Payload jobs task that runs `processPendingRefunds` and then `syncOpenRefunds`. */
 export const REFUND_SWEEP_TASK_SLUG = 'billingRefundSweep'
+
+/** Payload jobs task that runs `expirePendingPayments`. */
+export const PAYMENT_EXPIRY_TASK_SLUG = 'billingExpirePendingPayments'
 
 /**
  * `req.context` key that stops the refunds collection from queueing a refund job, set by
@@ -37,6 +41,94 @@ export const resolveRefundJobs = (
     queue: settings.queue ?? 'default',
     sweepSchedule: settings.sweepSchedule ?? '*/5 * * * *',
   }
+}
+
+export interface PendingPaymentExpiryConfig {
+  /**
+   * How long a payment may stay `pending`, counted from its `createdAt`, before the sweep asks
+   * the provider about it and cancels it when it is still unpaid. In hours; fractions are
+   * allowed. Default 24.
+   */
+  afterHours?: number
+  /** Jobs queue the task runs in. Default `'default'`. */
+  queue?: string
+  /** Cron for the task. `false` registers the task unscheduled. Default every hour. */
+  schedule?: false | string
+}
+
+/** How long a payment may stay `pending` when `pendingPaymentExpiry` names no `afterHours`. */
+export const DEFAULT_PENDING_PAYMENT_EXPIRY_HOURS = 24
+
+/**
+ * The `pendingPaymentExpiry` option with its defaults filled in, or null when the option is not
+ * set. Throws for an `afterHours` that is not a positive number: with zero, a negative number or
+ * NaN the sweep would cancel payments the customer is paying at this moment, or none at all,
+ * and the host should learn that at startup instead of from its payments.
+ */
+export const resolvePendingPaymentExpiry = (
+  pluginConfig: BillingPluginConfig,
+): null | Required<PendingPaymentExpiryConfig> => {
+  const option = pluginConfig.pendingPaymentExpiry
+  if (!option) {
+    return null
+  }
+  const settings = option === true ? {} : option
+  const afterHours = settings.afterHours ?? DEFAULT_PENDING_PAYMENT_EXPIRY_HOURS
+  if (typeof afterHours !== 'number' || !Number.isFinite(afterHours) || afterHours <= 0) {
+    throw new Error(`pendingPaymentExpiry.afterHours must be a positive number of hours, got ${String(afterHours)}`)
+  }
+  return {
+    afterHours,
+    queue: settings.queue ?? 'default',
+    schedule: settings.schedule ?? '0 * * * *',
+  }
+}
+
+type ExpiryTask = TaskConfig<{
+  input: object
+  output: { canceled?: number; failed?: number; skipped?: number; updated?: number }
+}>
+
+/**
+ * The jobs task of the `pendingPaymentExpiry` option, or none when the option is not set. Like
+ * the refund tasks it stays registered for a disabled plugin, unscheduled and doing nothing, so
+ * that disabling the plugin does not change the jobs schema.
+ */
+export function createPaymentExpiryTasks(pluginConfig: BillingPluginConfig): TaskConfig<any>[] {
+  const expiry = resolvePendingPaymentExpiry(pluginConfig)
+  if (!expiry) {
+    return []
+  }
+  const task: ExpiryTask = {
+    slug: PAYMENT_EXPIRY_TASK_SLUG,
+    handler: async ({ req }) => {
+      if (pluginConfig.disabled) {
+        return { output: {} }
+      }
+      // Without `req`, as for the refund tasks: each payment is read and written as committed
+      // data around the call to its provider.
+      const result = await expirePendingPayments(req.payload, pluginConfig, { afterHours: expiry.afterHours })
+      return {
+        output: {
+          canceled: result.canceled.length,
+          failed: result.failed.length,
+          skipped: result.skipped.length,
+          updated: result.updated.length,
+        },
+      }
+    },
+    label: 'Billing: cancel payments that stayed pending',
+    outputSchema: [
+      { name: 'canceled', type: 'number' },
+      { name: 'updated', type: 'number' },
+      { name: 'skipped', type: 'number' },
+      { name: 'failed', type: 'number' },
+    ],
+    ...(expiry.schedule && !pluginConfig.disabled
+      ? { schedule: [{ cron: expiry.schedule, queue: expiry.queue }] }
+      : {}),
+  }
+  return [task]
 }
 
 type RefundTask = TaskConfig<{

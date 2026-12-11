@@ -72,6 +72,7 @@ test('a hostile session id fetched from the database is neutralised in both sess
     find: async () => ({
       docs: [{
         id: 'db-row-1',
+        provider: 'test',
         providerId: hostileId,
         amount: 500,
         currency: 'eur',

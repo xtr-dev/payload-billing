@@ -127,7 +127,8 @@ export default buildConfig({
   // ...
   plugins: [
     billingPlugin({
-      // Never enable the test provider in production: anyone can settle its payments.
+      // Keep the test provider out of production: anyone can settle its payments, and
+      // Payload fails to initialize there with it enabled.
       providers: [testProvider({ enabled: process.env.NODE_ENV === 'development' })],
     }),
   ],
@@ -239,12 +240,14 @@ Next: read [Security and production](#security-and-production) before you deploy
 
 These are the defaults as the code has them. Read them before going live.
 
-- **The test provider has no production safeguard.** Its endpoints take no authentication and it
-  does not check `NODE_ENV`. Whoever has a test payment's `checkoutUrl` can settle that payment as
-  paid, which marks its invoice paid, and can later move the same payment to `failed`. This is not
-  limited to test payments: `POST /api/payload-billing/test/process` accepts the `providerId` of a
-  Mollie or Stripe payment too, and a Stripe PaymentIntent id is part of the client secret the
-  browser receives. Enable the test provider only in development, as the quick start does.
+- **The test provider refuses to run in production.** Its endpoints take no authentication:
+  whoever has a test payment's `checkoutUrl` can settle that payment as paid, which marks its
+  invoice paid. With the provider enabled and `NODE_ENV` set to `production`, Payload's
+  initialization therefore fails with an error that names the `allowInProduction` option, and the
+  provider's endpoints answer 403. Enable the provider only outside production, as the quick start
+  does, and pass `allowInProduction: true` only on a production build that takes no real payments,
+  such as a staging or demo server. The endpoints act on test payments only. They answer for a
+  Mollie or Stripe payment as for an unknown id.
 - **Default access admits every user of your admin collection.** A request may read, create,
   update and delete billing documents when its user signed in through the collection Payload uses
   for the admin panel (`admin.user`, normally `users`). There is no role check. If customers sign
@@ -272,7 +275,7 @@ These are the defaults as the code has them. Read them before going live.
 
 Before deploying:
 
-1. The test provider is off.
+1. The test provider is off (Payload's initialization fails in production otherwise).
 2. `access` is set if customers share the admin collection.
 3. Stripe has a `webhookSecret`. Mollie can reach your site over public HTTPS.
 4. The server URL comes from a runtime variable or from the provider config, see
@@ -677,7 +680,8 @@ dashboard or CLI.
 ### Test provider
 
 A provider that runs inside your app. Its checkout page lets you choose a payment method and an
-outcome. Keep it out of production, see [Security and production](#security-and-production).
+outcome. Payload fails to initialize with it enabled when `NODE_ENV` is `production`, see
+[Security and production](#security-and-production).
 
 ```typescript
 import { testProvider } from '@xtr-dev/payload-billing'
@@ -688,6 +692,7 @@ testProvider({ enabled: process.env.NODE_ENV === 'development' })
 | Option | Type | Default | |
 |---|---|---|---|
 | `enabled` | `boolean` | required | With `false`, `testProvider()` returns `undefined` and nothing is registered. Creating a `provider: 'test'` payment then throws `Provider test not found.` |
+| `allowInProduction` | `boolean` | `false` | Lets the provider run when `NODE_ENV` is `production`. Without it Payload's initialization fails there, each endpoint answers 403 and creating a `provider: 'test'` payment throws. `next build` and `payload generate:types` are not affected |
 | `scenarios` | `PaymentScenario[]` | the six below | Replaces the default list |
 | `defaultDelay` | `number` (ms) | `1000` | Used by scenarios without their own `delay` |
 | `baseUrl` | `string` | the [server URL](#server-url), then `http://localhost:3000` | Origin used in `checkoutUrl` and the default return URL |
@@ -710,7 +715,12 @@ A scenario is `{ id, name, description, outcome, delay?, method? }`. `outcome` i
 `failed`, `cancelled`, `expired` and `pending`. After a `paid`, `failed`, `cancelled` or `expired`
 outcome, the checkout page sends the customer to the payment's redirect URL.
 
-Endpoints, all under `/api` and all without authentication:
+A scenario is applied like a provider webhook, so a settled payment does not move back: a
+`succeeded` or refunded payment keeps its status whatever scenario is processed afterwards, while a
+`failed` or `canceled` payment can still become `succeeded`.
+
+Endpoints, all under `/api` and all without authentication. They only act on payments whose
+`provider` is `test`, and on refunds of those payments:
 
 | Endpoint | Request | Response |
 |---|---|---|
@@ -1046,7 +1056,7 @@ The plugin reads these itself:
 | Variable | Used for |
 |---|---|
 | `PAYLOAD_SERVER_URL`, `PAYLOAD_PUBLIC_SERVER_URL`, `SERVER_URL`, `NEXT_PUBLIC_SERVER_URL` | The site's public origin, in that order, for the Mollie webhook URL and the test checkout. See [Server URL](#server-url) |
-| `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost |
+| `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost, and an enabled test provider makes Payload's initialization fail unless it has `allowInProduction` |
 | `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's logger, for example `debug`. Defaults to `info` |
 | `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` | `true` or `1` silences the startup warning on a database without transactions |
 
@@ -1242,7 +1252,7 @@ repeat the request.
 - Stripe: no refunds issued by the plugin, no status sync, no refund documents from webhooks, and
   no status updates at all without `webhookSecret`.
 - The plugin does not compare a payment with its invoice, and an enabled test provider lets
-  anyone settle payments. See [Security and production](#security-and-production).
+  anyone settle test payments. See [Security and production](#security-and-production).
 - A webhook whose processing fails is answered with 200 and not retried by the provider. See
   [Recover a missed webhook](#recover-a-missed-webhook).
 - Hooks run before the transaction commits, both your own `afterChange` hooks and the

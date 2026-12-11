@@ -2,11 +2,13 @@ import type { CollectionSlug, Payload, Where } from 'payload'
 
 import { executeSqlUpdate, resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
 
+import type { Invoice } from '../plugin/types/invoices'
 import type { Payment } from '../plugin/types/payments'
 import type { BillingPluginConfig } from '../plugin/config'
 import type { ProviderData } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
+import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
 import { createContextLogger } from '../utils/logger'
 
 /**
@@ -291,8 +293,11 @@ export async function updatePaymentStatus(
 }
 
 /**
- * Update invoice status when payment succeeds. Does nothing, apart from a warning, when the
- * payment's invoice no longer exists.
+ * Marks the payment's invoice paid, and points the invoice at the payment, after a provider
+ * reported the payment as succeeded. The invoice is left as it is, with a warning, when it no
+ * longer exists or when the payment does not cover it: another currency, or an amount below the
+ * invoice's total (see {@link invoiceSettlementMismatch}, which the payments collection hook
+ * asks too).
  */
 export async function updateInvoiceOnPaymentSuccess(
   payload: Payload,
@@ -305,6 +310,7 @@ export async function updateInvoiceOnPaymentSuccess(
   const invoiceId = typeof payment.invoice === 'object'
     ? payment.invoice.id
     : payment.invoice
+  const logger = createContextLogger(payload, 'Payment Update')
 
   // The webhook that reports a paid payment must be handled to the end (refund sync, the
   // provider's acknowledgement) even when the invoice was deleted, so a missing invoice is
@@ -314,11 +320,19 @@ export async function updateInvoiceOnPaymentSuccess(
     collection: invoicesCollection,
     depth: 0,
     disableErrors: true,
-  })
+  }) as Invoice | null
   if (!invoice) {
-    createContextLogger(payload, 'Payment Update').warn(
+    logger.warn(
       `Payment ${payment.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`,
     )
+    return
+  }
+
+  // Not an error for the webhook: the payment was collected and is recorded as such. The
+  // invoice gets neither the `paid` status nor the link to a payment that does not settle it.
+  const mismatch = invoiceSettlementMismatch(payment, invoice)
+  if (mismatch) {
+    logger.warn(mismatch)
     return
   }
 

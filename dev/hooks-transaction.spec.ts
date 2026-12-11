@@ -62,6 +62,8 @@ const refundsOf = async (id: Payment['id']) =>
 
 const invoiceData = (payment: Payment, name: string) => ({
   billingAddress: { city: 'Example City', country: 'NL', line1: '1 Example Street', postalCode: '1234AB' },
+  // An invoice is USD unless told otherwise, and only a payment in its currency settles it
+  currency: payment.currency,
   customerInfo: { name, email: 'hooks-transaction@example.com' },
   items: [{ description: 'Item', quantity: 1, unitAmount: payment.amount }],
   payment: payment.id,
@@ -225,7 +227,7 @@ describe('related documents are written in the request that triggers them', () =
     expect(refundIdsOn(stored)).toEqual([results[0].id])
   })
 
-  test('an invoice created with a payment links the payment back, and paying the invoice settles the payment', async () => {
+  test('an invoice created with a payment links the payment back, and marking the invoice paid leaves the payment pending', async () => {
     const created = (await payload.create({
       collection: 'payments',
       data: { amount: 1000, currency: 'EUR', provider: 'test' } as any,
@@ -237,7 +239,7 @@ describe('related documents are written in the request that triggers them', () =
     expect((await reload(created.id)).invoice).toBe(invoice.id)
 
     await payload.update({ id: invoice.id, collection: 'invoices', data: { status: 'paid' } as any })
-    expect((await reload(created.id)).status).toBe('succeeded')
+    expect((await reload(created.id)).status).toBe('pending')
   })
 
   test('a payment that succeeds marks its invoice paid in the same request', async () => {

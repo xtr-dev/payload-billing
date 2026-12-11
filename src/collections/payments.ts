@@ -3,10 +3,12 @@ import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
+import type { Invoice } from '../plugin/types/invoices'
 import type { Payment } from '../plugin/types/payments'
 import { initProviderPayment } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
+import { invoiceSettlementMismatch } from '../utils/invoiceSettlement'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 
@@ -217,19 +219,29 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
 
           if (paymentSucceeded && (operation === 'create' || statusChanged)) {
-            // If payment has a linked invoice, update the invoice status to paid
+            // A payment that succeeds marks its linked invoice paid, provided it covers it.
             // `req` keeps the invoice update in this request's transaction, so the invoice is
-            // paid exactly when the payment's new status is committed, and the invoice's own
-            // hook can see that status.
+            // paid exactly when the payment's new status is committed.
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
               await runHookSideEffect(req, async () => {
                 // The payment is paid whether or not its invoice still exists: a deleted invoice
                 // leaves nothing to mark, and must not make the status update fail.
-                if (!(await findSideEffectTarget(req, invoicesSlug, invoiceId))) {
+                const invoice = await findSideEffectTarget<Invoice>(req, invoicesSlug, invoiceId)
+                if (!invoice) {
                   logger.warn(`Payment ${doc.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`)
                   return
                 }
+
+                // The payment keeps its `succeeded` status either way: that is what the provider
+                // collected. Only the invoice stays as it is when the payment is in another
+                // currency or for less than the invoice's total.
+                const mismatch = invoiceSettlementMismatch(doc, invoice)
+                if (mismatch) {
+                  logger.warn(mismatch)
+                  return
+                }
+
                 logger.info(`Payment ${doc.id} succeeded, updating invoice ${invoiceId} to paid`)
 
                 await req.payload.update({

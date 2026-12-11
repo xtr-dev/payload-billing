@@ -250,13 +250,17 @@ These are the defaults as the code has them. Read them before going live.
   for the admin panel (`admin.user`, normally `users`). There is no role check. If customers sign
   up in that same collection, every customer can read all invoices, set a payment to `succeeded`
   and create refunds. Set [`access`](#access-control) yourself in that case.
-- **A payment's amount and currency are not compared with its invoice.** Any linked payment that
-  becomes `succeeded` marks the invoice `paid`, also a payment of 1 cent in another currency.
-  Create payments on the server from `invoice.amount` and `invoice.currency`, never from values
-  the browser sent.
-- **Marking an invoice paid by hand sets its payment to `succeeded`.** Updating an invoice to
-  `paid` moves a linked payment that is `pending` or `processing` to `succeeded`, although the
-  provider never confirmed it. That payment then counts as refundable.
+- **A payment marks its invoice paid only when it covers it.** A linked payment that becomes
+  `succeeded` marks the invoice `paid` when it is in the invoice's currency and its `amount` is at
+  least the invoice's `amount` (the total after discount and tax). Otherwise the payment is still
+  `succeeded`, the invoice keeps its status, and a warning with both ids, amounts and currencies
+  is logged. There are no partial payments: an invoice links one payment, and a payment below the
+  invoice amount never closes it. The plugin does not stop you creating such a payment, so create
+  payments on the server from `invoice.amount` and `invoice.currency`, never from values the
+  browser sent.
+- **Marking an invoice paid by hand leaves its payment alone.** Updating an invoice to `paid` does
+  not change the linked payment. A payment's status changes only through its provider (webhook or
+  sync), the test provider, or an update of the payment itself.
 - **`status` is an ordinary writable field.** Anyone with create or update access to payments can
   store `succeeded`. Access control is the only guard.
 - **The return token is a bearer secret for one payment.** It is in the return URL, so it ends up
@@ -284,7 +288,8 @@ Before deploying:
    call fails, the create throws and no document is stored.
 2. The customer pays on the provider's page (Mollie, test) or in your Stripe.js form (Stripe).
 3. The provider reports the result to the plugin's webhook, which updates `payment.status`. A
-   payment that becomes `succeeded` marks its linked invoice `paid` and sets `paidAt`.
+   payment that becomes `succeeded` marks its linked invoice `paid` and sets `paidAt`, when it is
+   in the invoice's currency for at least the invoice's `amount`.
 4. The customer comes back to the payment's `redirectUrl`. Mollie and the test page send the
    customer there after a failed or canceled payment too, so the return page has to handle those.
    The webhook and the customer arrive independently: the return page can load while the payment
@@ -475,8 +480,9 @@ The work goes in a job, and not in the hook, for two reasons:
   again. On a database without transactions the status is kept, and the error is logged and not
   passed on. Keep the hook to the one `jobs.queue` call.
 
-The hook runs after the plugin's own hook, so the invoice is already `paid` when read with `req`.
-It also fires when a payment is created as `succeeded` and when an invoice is marked paid by hand.
+The hook runs after the plugin's own hook, so an invoice the payment covers is already `paid` when
+read with `req`. It also fires when a payment is created as `succeeded`. Marking an invoice paid by
+hand does not change the payment, so it does not fire then.
 It fires once per change of status: a provider that reports `succeeded` twice does not trigger it
 again. Adding `jobs` to a config adds Payload's jobs collections, which needs a migration on
 Postgres and SQLite.
@@ -517,7 +523,8 @@ const payment = await payload.create({
   `taxAmount` yourself, on the discounted amount.
 - To show a discount, keep the items at their normal prices and set `discountAmount`. A discount
   larger than the subtotal is refused.
-- The link that matters is `payment.invoice`: it is what marks the invoice paid. `invoice.payment`
+- The link that matters is `payment.invoice`: it is what marks the invoice paid, when the payment
+  is in the invoice's currency for at least `invoice.amount`. `invoice.payment`
   is filled in by the Mollie and Stripe webhooks. Creating an invoice with `payment` set also sets
   that payment's `invoice`.
 - `void` and `uncollectible` are labels for your own use. The plugin attaches no behaviour to them,
@@ -1121,8 +1128,8 @@ const full = await payload.findByID({
 | `payment` | Linked payment. Shown in the admin panel once the invoice is paid |
 | `notes`, `metadata` | Text and JSON, yours |
 
-Updating an invoice to `paid` moves a linked `pending` or `processing` payment to `succeeded`. An
-invoice created as `paid` leaves its payment alone.
+Marking an invoice `paid`, on create or by an update, leaves its linked payment alone. Use it for
+an invoice settled outside the provider, such as a bank transfer.
 
 ### Refunds
 
@@ -1219,7 +1226,7 @@ without transactions. On other database adapters the plugin compares versions af
 which narrows the window but does not close it.
 
 **A related document that no longer exists** is not a failure. When a payment succeeds and its
-invoice is gone, when an invoice is marked paid and its payment is gone, or when a refund changes
+invoice is gone, when an invoice is created and its payment is gone, or when a refund changes
 and its payment is gone, the plugin logs a warning, skips that update and saves your document.
 Refund hooks then get `payment: null`. This happens on MongoDB, which keeps the id of a deleted
 document in the documents that point at it. On Postgres and SQLite, deleting an invoice clears
@@ -1262,8 +1269,10 @@ repeat the request.
   `syncPaymentFromProvider`. The webhook finds the payment by its `providerId`.
 - **Mollie refuses the payment because of its URL.** The webhook URL or redirect URL is not a
   public HTTPS address. Set the [server URL](#server-url), during development to your tunnel's URL.
-- **The invoice is not marked paid.** The payment needs its `invoice` set and has to reach
-  `succeeded`.
+- **The invoice is not marked paid.** The payment needs its `invoice` set, has to reach
+  `succeeded`, and has to be in the invoice's currency for at least the invoice's `amount`. An
+  invoice created without `currency` is in USD. The log names the payment and the invoice when
+  they do not match.
 - **`Provider <key> not found.`** The provider is not in `providers`, or it is the test provider
   with `enabled: false`.
 - **`Billing plugin not initialized`.** `getPayload` was called with a config other than the one

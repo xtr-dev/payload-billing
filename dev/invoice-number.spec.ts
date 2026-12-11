@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 
 describe('Invoice number generation', () => {
-  test('auto-generates a number in the INV-<unix-ms-timestamp> form when none is provided', async () => {
+  test('auto-generates a number in the INV-<unix-ms-timestamp>-<three digits> form when none is provided', async () => {
     const before = Date.now()
 
     // number, status and currency are omitted on purpose: this test asserts that the
@@ -69,9 +69,9 @@ describe('Invoice number generation', () => {
 
     expect(generateInvoiceNumber).toHaveBeenCalledTimes(1)
     expect(invoice.number).toBe(vi.mocked(generateInvoiceNumber).mock.results[0]?.value)
-    expect(invoice.number).toMatch(/^INV-\d+$/)
+    expect(invoice.number).toMatch(/^INV-\d+-\d{3}$/)
 
-    const timestamp = Number(invoice.number!.slice('INV-'.length))
+    const timestamp = Number(invoice.number!.split('-')[1])
     expect(timestamp).toBeGreaterThanOrEqual(before)
     expect(timestamp).toBeLessThanOrEqual(after)
   })
@@ -110,7 +110,7 @@ describe('Invoice number generation', () => {
   test('generates a number when create passes a blank one', async () => {
     const invoice = await payload.create({ collection: 'invoices', data: { ...invoiceData, number: '  ' } as any })
 
-    expect(invoice.number).toMatch(/^INV-\d+$/)
+    expect(invoice.number).toMatch(/^INV-\d+-\d{3}$/)
   })
 
   test('rejects an update that clears the number', async () => {
@@ -119,5 +119,52 @@ describe('Invoice number generation', () => {
     await expect(
       payload.update({ collection: 'invoices', id: invoice.id, data: { number: '' } as any }),
     ).rejects.toThrow()
+  })
+
+  test('gives invoices created at the same moment different numbers', async () => {
+    // One process creates these faster than the clock ticks, so with a number made of the
+    // millisecond alone several of them shared a number and all but one failed on the unique
+    // index.
+    const invoices = await Promise.all(
+      Array.from({ length: 25 }, () => payload.create({ collection: 'invoices', data: invoiceData as any })),
+    )
+
+    expect(new Set(invoices.map((invoice) => invoice.number)).size).toBe(25)
+  })
+
+  test('draws another number when a stored invoice already has the generated one', async () => {
+    const taken = await payload.create({ collection: 'invoices', data: invoiceData as any })
+    // What another server that drew the same number a moment earlier looks like from here.
+    vi.mocked(generateInvoiceNumber).mockReturnValueOnce(taken.number!)
+
+    const invoice = await payload.create({ collection: 'invoices', data: invoiceData as any })
+
+    expect(invoice.number).not.toBe(taken.number)
+    expect(invoice.number).toMatch(/^INV-\d+-\d{3}$/)
+  })
+
+  test('leaves a number the caller passed alone, also when it is in use', async () => {
+    const taken = await payload.create({ collection: 'invoices', data: invoiceData as any })
+
+    await expect(
+      payload.create({ collection: 'invoices', data: { ...invoiceData, number: taken.number } as any }),
+    ).rejects.toThrow()
+    expect(generateInvoiceNumber).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('generateInvoiceNumber', () => {
+  test('never repeats a number within one millisecond', () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    try {
+      // A thousand numbers exist per millisecond; asking for all of them leaves no room for a
+      // repeat to go unnoticed.
+      const numbers = Array.from({ length: 1000 }, () => generateInvoiceNumber())
+
+      expect(new Set(numbers).size).toBe(1000)
+      expect(numbers.every((number) => /^INV-1800000000000-\d{3}$/.test(number))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

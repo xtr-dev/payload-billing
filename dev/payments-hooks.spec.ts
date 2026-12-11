@@ -8,9 +8,15 @@ import type { PaymentProvider } from '../src/providers/types'
 const getHooks = (config: BillingPluginConfig = {}) => {
   const collection = createPaymentsCollection(config)
 
+  const beforeChange = collection.hooks!.beforeChange![0] as any
+
   return {
     afterChange: collection.hooks!.afterChange![0] as any,
-    beforeChange: collection.hooks!.beforeChange![0] as any,
+    // Payload hands every hook the collection's config. The hook validates a new payment's
+    // fields against it before calling the provider; these tests are about the rest of the
+    // hook, so the collection they pass has no fields to validate.
+    beforeChange: (args: Record<string, unknown>) =>
+      beforeChange({ collection: { slug: 'payments', fields: [], hooks: { beforeChange: [beforeChange] } }, ...args }),
   }
 }
 

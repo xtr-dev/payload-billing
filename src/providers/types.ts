@@ -42,7 +42,13 @@ export type ProviderRefund = {
 }
 
 export type PaymentProvider = {
+  /**
+   * The value stored in a payment's `provider` field. The plugin adds it to the options of that
+   * field, so on Postgres a new key is a new value of the field's enum type (a schema change).
+   */
   key: string
+  /** How the provider is shown in the admin panel's provider select. Defaults to `key`. */
+  label?: string
   onConfig?: (config: Config, pluginConfig: BillingPluginConfig) => void
   onInit?: (payload: Payload) => Promise<void> | void
   initPayment: InitPayment

@@ -4,7 +4,11 @@ import type { Id } from './id'
 
 export interface Payment {
   id: Id;
-  provider: 'stripe' | 'mollie' | 'test';
+  /**
+   * The key of the provider that handles the payment: one of the built-in ones, or the `key` of
+   * a provider of your own. `string & {}` keeps the built-in keys in editor completion.
+   */
+  provider: 'stripe' | 'mollie' | 'test' | (string & {});
   /**
    * The payment ID from the payment provider
    */

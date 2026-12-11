@@ -10,7 +10,7 @@ import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
-import { generateInvoiceNumber } from '../utils/invoiceNumber'
+import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS, isInvoiceNumberTaken } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
@@ -34,7 +34,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'number',
       type: 'text',
       admin: {
-        description: 'Invoice number (auto-generated as INV-<unix-ms-timestamp>, e.g. INV-1755289904123, unless set explicitly)',
+        description: 'Invoice number (auto-generated as INV-<unix-ms-timestamp>-<three digits>, e.g. INV-1755289904123-042, unless set explicitly)',
       },
       index: true,
       // Not `required: true`: that would make `number` mandatory in the host's generated types,
@@ -435,18 +435,30 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           }
 
           if (operation === 'create') {
-            // Generate invoice number if not provided (a blank one counts as not provided). The
-            // `number` field's validator relies on this running first: it rejects an empty number.
-            if (!data.number?.trim()) {
-              data.number = generateInvoiceNumber()
-            }
-
             // Normalize and validate the ISO 4217 currency code
             if (data.currency) {
               data.currency = data.currency.toUpperCase()
               if (!isValidCurrencyCode(data.currency)) {
                 throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
               }
+            }
+
+            // Generate invoice number if not provided (a blank one counts as not provided). The
+            // `number` field's validator relies on this running first: it rejects an empty number.
+            if (!data.number?.trim()) {
+              // A number is only looked for among the stored invoices, never reserved, so two
+              // servers can still pass this check with the same number at the same moment. The
+              // unique index refuses the second of those writes, and that create fails with a
+              // validation error on `number`; it can be sent again. A number the caller passed
+              // is left alone: when it is in use, the index reports that on the field.
+              let number = generateInvoiceNumber()
+              for (let attempt = 1; attempt < INVOICE_NUMBER_ATTEMPTS; attempt += 1) {
+                if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {
+                  break
+                }
+                number = generateInvoiceNumber()
+              }
+              data.number = number
             }
 
             // Set due date if not provided (30 days from now)

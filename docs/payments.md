@@ -15,7 +15,7 @@ The **provider payment id** is the id the provider gave the payment, stored in
 | `provider` | Yes | `'test'`, `'mollie'`, `'stripe'` or the `key` of a [provider of your own](./providers.md#custom-providers). The provider must be in `providers`, otherwise the create throws `Provider <key> not found.` |
 | `amount` | Yes | Integer of at least 1, in the currency's smallest unit: cents for EUR and USD, whole units for a currency without decimals such as JPY. At most 99,999,999,999 |
 | `currency` | Yes | A current ISO 4217 code. Stored in upper case |
-| `status` | In TypeScript | Defaults to `pending`, but Payload's generated types ask for it. Pass `'pending'` |
+| `status` | No | Defaults to `pending` |
 | `description` | No | Sent to the provider. For Stripe at most 1000 characters |
 | `redirectUrl` | No | Where the customer goes after paying. Falls back to the provider's `redirectUrl` (Mollie) or `returnUrl` (Stripe, test provider) option |
 | `invoice` | No | The invoice this payment pays |

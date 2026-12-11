@@ -40,8 +40,8 @@ describe('Invoice number generation', () => {
     const before = Date.now()
 
     // number, status and currency are omitted on purpose: this test asserts that the
-    // beforeValidate hook fills `number` in. The cast is for status and currency, which the
-    // generated `Invoice` type still marks required.
+    // beforeValidate hook fills `number` in. The cast is for currency, which the generated
+    // `Invoice` type marks required.
     const invoice = await payload.create({
       collection: 'invoices',
       data: {

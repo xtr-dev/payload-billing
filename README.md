@@ -59,7 +59,6 @@ const payment = await payload.create({
     provider: 'test',
     amount: 5000, // in the currency's smallest unit: EUR 50.00
     currency: 'EUR',
-    status: 'pending', // the default, but Payload's generated types require it
     description: 'Order 123',
   },
 })
@@ -162,7 +161,6 @@ export async function POST(request: Request) {
     collection: 'payments',
     data: {
       provider: 'test',
-      status: 'pending',
       // The plugin calculated invoice.amount from the items: 5000. Payload's generated types
       // make a calculated field optional, hence the `!`.
       amount: invoice.amount!,

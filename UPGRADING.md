@@ -8,6 +8,28 @@ Until 1.0, a minor version can contain breaking changes.
 
 These apply when upgrading from 0.11.0 or older.
 
+### `status` is optional in the generated types, and its column is nullable (breaking)
+
+The `status` fields of payments, invoices and refunds were marked required although they have a
+default, so Payload's generated types demanded `status` on every create. The fields are no longer
+marked required. A validator keeps the rule that a stored document has a status: an update that
+clears it, or sets a value that is no option, is refused as before.
+
+- **Run `payload generate:types`.** `status` becomes
+  `status?: ('pending' | ...) | null` in the generated `Payment`, `Invoice` and `Refund` types. A
+  create no longer has to pass it. Code that hands a document's `status` to something that
+  expects a status string no longer compiles under `strictNullChecks`: add a fallback
+  (`payment.status ?? 'pending'`) or a non-null assertion. The plugin never stores a document
+  without a status, so the value is there at runtime.
+- **On Postgres and SQLite the three `status` columns lose `NOT NULL`**, which is a schema
+  change. With migrations, create and run one (`payload migrate:create`); it contains an
+  `ALTER COLUMN "status" DROP NOT NULL` for each of the three tables on Postgres, and rebuilds
+  the tables on SQLite. With schema push (development) Payload applies it on start. MongoDB
+  needs nothing.
+- The types the plugin exports (`Payment`, `Invoice`, `Refund` from `@xtr-dev/payload-billing`)
+  are unchanged: `status` stays required there.
+- In the admin panel the status select no longer shows the required marker.
+
 ### A new payment is validated before the provider is called
 
 A create with an invalid field (a `status` that is no option, a missing `currency`) used to start

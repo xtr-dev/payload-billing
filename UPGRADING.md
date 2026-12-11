@@ -89,7 +89,7 @@ Stripe.
 On SQLite without `transactionOptions`, and on MongoDB without a replica set, the plugin logs one
 warning when Payload starts. Set `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING=true` if you run that
 way on purpose. See
-[Databases and transactions](https://github.com/xtr-dev/payload-billing#databases-and-transactions).
+[Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions).
 
 ### One of two simultaneous provider updates is refused on Postgres and SQLite
 
@@ -105,7 +105,7 @@ The plugin depends on `@xtr-dev/payload-tx`, which is installed with it.
 
 Up to 0.7.0 the payment stored a list of refund ids in `refunds`, which a hook rewrote for every
 new refund. Since 0.8.0 it is a join field, see
-[Payments](https://github.com/xtr-dev/payload-billing#payments). No refund is lost: the refunds
+[Read a payment's refunds](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#read-a-payments-refunds). No refund is lost: the refunds
 collection always had each refund's `payment`, and the join reads that.
 
 **Your code.** `payment.refunds` was an array of ids (or refund documents) and is

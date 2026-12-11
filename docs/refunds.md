@@ -1,8 +1,205 @@
-# How refunds are issued
+# Refunds
 
-This page explains what `refundPayment`, `processRefund` and the refund sweeps do to keep a payment
-from being refunded for more than it is worth, and what that asks of your setup. The
-[README](https://github.com/xtr-dev/payload-billing#refund-a-payment) covers how to use them.
+How to refund a payment, which function to call in which situation, and how the plugin keeps a
+payment from being refunded for more than it is worth. The
+[README](https://github.com/xtr-dev/payload-billing#refund-a-payment) has the short version.
+
+On this page the **payment id** and the **refund id** are ids of Payload documents. The
+**provider refund id** is the id the provider gave the refund, stored in `refund.providerId`
+(`re_...` at Mollie, `test_re_...` for the test provider).
+
+## Kinds of refund
+
+A refund is a document in the `refunds` collection that belongs to one payment.
+
+| Kind | How you create it | What the plugin does |
+|---|---|---|
+| Issued | `refundPayment(payload, { paymentId })` | Asks the provider to pay the money back. Mollie and the test provider only |
+| Reserved | A refund document without `providerId` (admin panel, REST, `payload.create`) | Counts its amount against what can still be refunded. Nothing sends it until [refund jobs](#refund-jobs), `processRefund` or `processPendingRefunds` do |
+| Recorded | A refund document with the provider refund id in `providerId`, or with `manual: true` | Stores it. No call to the provider |
+
+The payment's status follows its `succeeded` refunds: `partially_refunded` while their sum is below
+the payment's amount, `refunded` when it reaches it. An invoice that the payment paid stays `paid`.
+
+## Which function to call
+
+| Situation | Mollie, test provider | Stripe |
+|---|---|---|
+| Pay money back from your code | `refundPayment(payload, { paymentId })`, after your own transaction has committed | Refund in the Stripe dashboard or with the Stripe SDK. `refundPayment` throws |
+| The refund must be saved together with your own writes, in one transaction | `payload.create({ collection: 'refunds', data, req })` and [refund jobs](#refund-jobs), or `processRefund(payload, refund.id)` after the commit | Not possible |
+| Staff create refunds in the admin panel or over REST | Turn on [refund jobs](#refund-jobs). Without them, run `processPendingRefunds(payload)` from a cron | The create is refused, unless the refund is recorded (see below) |
+| A refund is still `pending` after the provider could not be reached | `processPendingRefunds(payload)` from a cron, or the refund jobs sweep. For one refund: `processRefund(payload, refund.id)` | Does not occur |
+| A refund is `processing` and no webhook reaches your site | Mollie: `syncOpenRefunds(payload)` from a cron, or the refund jobs sweep. Test provider: `POST /api/payload-billing/test/refund` | Does not occur |
+| A refund was made in the provider's dashboard | Mollie: nothing, the next webhook creates the refund document. Without webhooks: `syncPaymentFromProvider(payload, paymentId)` | The `charge.refunded` webhook sets the payment's status. For a refund document, record it yourself |
+| The money went back another way (bank transfer, cash) | Record it: `payload.create` with `manual: true` and `status: 'succeeded'` | The same |
+
+What each function takes:
+
+| Function | Takes | Does |
+|---|---|---|
+| `refundPayment(payload, args)` | `args.paymentId`: the payment id | Reserves a refund, checks it against the payment's other refunds and sends it |
+| `processRefund(payload, refundId)` | The refund id | Checks and sends one `pending` refund |
+| `processPendingRefunds(payload)` | | Runs `processRefund` for every `pending` refund without a `providerId` that is not `manual` |
+| `syncPaymentRefunds(payload, payment)` | The payment document | Fetches the payment's refunds from the provider and creates or updates the refund documents. Mollie only: for other providers it returns `[]` |
+| `syncOpenRefunds(payload)` | | Runs `syncPaymentRefunds` for every payment that has a `processing` refund with a `providerId` |
+
+## Issue a refund
+
+```typescript
+import { refundPayment } from '@xtr-dev/payload-billing'
+
+const refund = await refundPayment(payload, {
+  paymentId: payment.id, // the payment id, not payment.providerId
+  amount: 1000, // cents. Omit to refund everything still refundable
+  reason: 'requested_by_customer', // or 'duplicate', 'fraudulent', 'other'
+  description: 'Event sold out',
+  idempotencyKey: `order-${order.id}-sold-out`, // optional, recommended. `order` is your own document
+})
+
+refund.status // 'processing' until Mollie has paid it out, then 'succeeded' or 'failed'
+refund.providerId // the provider refund id, 're_...'
+```
+
+A payment is refundable while it is `succeeded` or `partially_refunded`, for its amount minus its
+`pending`, `processing` and `succeeded` refunds.
+
+**Check `refund.status` after the call.** A refund the provider refuses is returned as `failed`,
+not thrown, so `try`/`catch` alone treats it as a success.
+
+| Situation | Result |
+|---|---|
+| The payment is not refundable, or the amount is more than what is left | Throws an `Error`. Nothing is stored |
+| The payment's provider cannot issue refunds (Stripe) | Throws an `Error`. Nothing is stored |
+| The provider accepts | The refund, `processing` or `succeeded`, with its `providerId` |
+| The provider refuses (a 4xx answer) | The refund, `failed`, with `failureReason` |
+| The provider cannot be reached (network error, 5xx, 408, 429) | The refund, still `pending`. `processPendingRefunds` or the refund jobs sweep sends it later |
+| Another refund of the same payment was reserved at the same moment and together they exceed the payment | The refund, `failed`, with a `failureReason` that starts with `Exceeds the refundable amount`. When both were reserved before either was checked, both fail. Call again for one of them |
+| The `idempotencyKey` was used before for the same payment and amount | The refund from the first call. No second payout |
+| The `idempotencyKey` was used before for another payment or amount | Throws an `Error` |
+
+- **Call it after your own transaction has committed**, not from a hook of the request that is
+  still saving your order. A payout cannot be rolled back. On Postgres there is also a deadlock:
+  when your open transaction has changed the payment, the call waits for a row lock that your
+  transaction holds, and never returns. No timeout ends it unless your database sets
+  `lock_timeout`.
+- **Pass an `idempotencyKey` derived from your own event**, such as an order id. It makes a retry
+  of your code return the first refund instead of paying twice. Without one, a key is generated,
+  which protects only the provider call.
+- **Payload must read from the primary database**, see
+  [What this needs from the database](#what-this-needs-from-the-database).
+
+Mollie reports a refund's progress through the payment's webhook, and the plugin updates the refund
+documents from it.
+
+## Refund from the admin panel or REST
+
+A refund created under **Billing > Refunds**, over REST or with `payload.create`, without a
+`providerId`, is only reserved. Turn on [refund jobs](#refund-jobs) to have it sent through
+Payload's jobs queue, or call `processRefund(payload, refund.id)` yourself after the create has
+committed.
+
+Creating it is refused in the same cases in which `refundPayment` throws. Over REST the refusal is
+answered with HTTP 500 and Payload's generic message. The reason is in the server log.
+
+## Record a refund made elsewhere
+
+For a refund that already happened, such as one made in the Stripe dashboard, store it with the
+provider refund id:
+
+```typescript
+await payload.create({
+  collection: 'refunds',
+  data: {
+    payment: payment.id,
+    amount: 1000,
+    currency: payment.currency,
+    providerId: 're_from_stripe',
+    status: 'succeeded',
+    reason: 'requested_by_customer',
+  },
+})
+// The payment becomes 'partially_refunded', or 'refunded' for the full amount
+```
+
+A refund with a `providerId` is stored as given. The plugin does not check the id with the
+provider, the amount against the payment, or the payment's status, and `status` is `pending`
+unless you pass one. Pass `status: 'succeeded'` for a refund that has been paid out.
+
+For a refund without a provider refund id, or one you want to hold back, set `manual: true` (the
+**Manual** checkbox in the admin sidebar). The plugin never sends a manual refund and never asks
+the provider about it. Its amount and the payment's status are checked as for a reserved refund,
+and it counts against the refundable amount while it is `pending`, `processing` or `succeeded`.
+Clearing `manual` on a pending refund releases it to be sent. Anyone who can update refunds can do
+that, so if not all staff may pay out refunds, restrict `manual` and `providerId` with field
+access through `collections.refunds.extend`.
+
+## Refund hooks
+
+The plugin's `hooks` option holds refund hooks only. They are separate from Payload's collection
+hooks.
+
+```typescript
+billingPlugin({
+  hooks: {
+    onRefundSucceeded: async ({ refund, payment, payload, req }) => { /* tell the buyer */ },
+    onRefundFailed: async ({ refund, payment, payload, req }) => { /* alert staff: refund.failureReason */ },
+    onRefundStatusChange: async ({ refund, previousStatus }) => {},
+  },
+})
+```
+
+| Hook | Called when |
+|---|---|
+| `onRefundStatusChange` | A refund is created (`previousStatus` is `null`) or its status changes |
+| `onRefundSucceeded` | A refund reaches `succeeded` |
+| `onRefundFailed` | A refund reaches `failed` |
+
+Each receives `{ refund, previousStatus, payment, payload, req }`. `payment` is the refunded
+payment at depth 0, or `null` when it no longer exists. `refund.metadata` is yours to fill, for
+example with the order lines being refunded, and is there in every hook.
+
+- A hook runs once per change of status, however the refund was changed: `refundPayment`, a
+  webhook, the admin panel, REST.
+- **It runs before the refund's transaction commits.** On a database with transactions, an email
+  sent from the hook can go out for a refund that is rolled back afterwards. Queue a Payload job
+  with the `req` you receive, as in
+  [Run work when a payment is paid](./payments.md#run-work-when-a-payment-is-paid), and send the
+  email from the job.
+- An error thrown by a hook is logged and the refund is kept. One case differs: when the error
+  comes from a Payload call the hook made with that `req`, Payload has already rolled the
+  transaction back, and the whole request fails.
+
+## Refund jobs
+
+`refundJobs` sends reserved refunds through
+[Payload's jobs queue](https://payloadcms.com/docs/jobs-queue/overview). It is off by default.
+
+```typescript
+billingPlugin({
+  refundJobs: true, // or { queue: 'billing', sweepSchedule: '*/5 * * * *' }
+})
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `queue` | `string` | `'default'` | The queue both tasks run in. Your `jobs.autoRun` entry, or your call to `/api/payload-jobs/run`, has to name the same queue |
+| `sweepSchedule` | `string \| false` | `'*/5 * * * *'` | Cron for the sweep task. With `false` the task is registered without a schedule and runs only when you queue it: `payload.jobs.queue({ task: REFUND_SWEEP_TASK_SLUG, input: {} })` |
+
+It registers two tasks:
+
+- `billingProcessRefund` (`REFUND_TASK_SLUG`) sends one refund. It is queued, in the same
+  transaction, when a refund is created without a `providerId` or when `manual` is cleared on a
+  pending refund. `refundPayment` sends its refund itself and queues nothing.
+- `billingRefundSweep` (`REFUND_SWEEP_TASK_SLUG`) runs `processPendingRefunds` and then
+  `syncOpenRefunds`: it sends refunds left `pending` when the provider could not be reached, and
+  asks the provider about refunds that are still `processing`.
+
+**Your app has to run the queue**, or refunds stay `pending`. Use `jobs.autoRun` on a long-running
+server, or call `GET /api/payload-jobs/run` from a cron on serverless hosting. Both also queue the
+scheduled sweep.
+
+The option adds Payload's `payload-jobs` collection, and `payload-job-stats` for the schedule, so
+create and run a migration on Postgres and SQLite.
 
 ## Reserve, verify, send
 

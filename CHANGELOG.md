@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.2](https://github.com/xtr-dev/payload-billing/compare/v0.11.1...v0.11.2) - 2026-12-11
+
+### Fixes
+- keep status required in the generated types ([#149](https://github.com/xtr-dev/payload-billing/issues/149)) ([c3bd112](https://github.com/xtr-dev/payload-billing/commit/c3bd11244620ccf48d465ae55ed89f8e52e35eb0))
+
+### Other
+- name the 0.11.2 section and say what 0.11.1 contained ([#150](https://github.com/xtr-dev/payload-billing/issues/150)) ([b88c56c](https://github.com/xtr-dev/payload-billing/commit/b88c56cb7eaa4e98410805fb5109e115f9b4750e))
+
 ## [0.11.1](https://github.com/xtr-dev/payload-billing/compare/v0.11.0...v0.11.1) - 2026-12-11
 
 ### Breaking

@@ -2,103 +2,720 @@
 
 [![npm version](https://badge.fury.io/js/@xtr-dev%2Fpayload-billing.svg)](https://badge.fury.io/js/@xtr-dev%2Fpayload-billing)
 
-Payments, invoices and refunds for PayloadCMS 3.x, with Stripe, Mollie and a local test provider.
-Provider webhooks keep payment, invoice and refund statuses in sync.
+A [Payload CMS](https://payloadcms.com) 3 plugin that adds `payments`, `invoices` and `refunds`
+collections and connects them to Mollie, Stripe and a local test provider. Creating a payment
+document starts the payment at the provider, and the provider's webhook updates the payment, its
+invoice and its refunds.
 
-**v0.x** — minor versions may contain breaking changes until 1.0.
+It is for developers who take one-off payments on a Payload site and want the records in Payload:
+a shop, tickets, bookings, invoices paid online.
+
+It does not do subscriptions or recurring billing, Stripe Checkout sessions (it creates
+PaymentIntents that you confirm with Stripe.js), tax calculation, invoice PDFs, emails or any
+frontend. It ships no React components.
+
+```typescript
+// payload.config.ts
+billingPlugin({ providers: [mollieProvider({ apiKey: process.env.MOLLIE_API_KEY! })] })
+
+// Server-side, for example in a route handler
+const payment = await payload.create({
+  collection: 'payments',
+  data: { provider: 'mollie', status: 'pending', amount: 5000, currency: 'EUR', description: 'Order 123' },
+})
+// Send the customer to payment.checkoutUrl. The webhook moves payment.status to 'succeeded'.
+```
+
+**v0.x**: minor versions may contain breaking changes until 1.0. See the
+[changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) and the
+[upgrade notes](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md). Report problems
+in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues).
 
 ## Contents
 
+- [What each provider supports](#what-each-provider-supports)
+- [Requirements](#requirements)
 - [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Payment Providers](#payment-providers): [Stripe](#stripe), [Mollie](#mollie), [Test Provider](#test-provider), [Server URL](#server-url)
-- [Configuration](#configuration): [Customers](#customer-management), [Collections](#collection-slugs-and-extensions), [Access Control](#access-control)
-- [Collections](#collections): [Payments](#payments), [Invoices](#invoices), [Refunds](#refunds)
-- [Refunds](#issuing-a-refund)
-- [Transactions](#transactions)
-- [Webhooks](#webhooks)
-- [API Reference](#api-reference)
+- [Quick start](#quick-start)
+- [Security and production](#security-and-production)
+- [How a payment moves](#how-a-payment-moves)
+- Tasks
+  - [Take a payment from your site](#take-a-payment-from-your-site)
+  - [Find the payment on your return page](#find-the-payment-on-your-return-page)
+  - [React to a paid payment](#react-to-a-paid-payment)
+  - [Create an invoice and charge it](#create-an-invoice-and-charge-it)
+  - [Refund a payment](#refund-a-payment)
+  - [Recover a missed webhook](#recover-a-missed-webhook)
+- [Providers](#providers): [test](#test-provider), [Mollie](#mollie), [Stripe](#stripe),
+  [server URL](#server-url), [custom](#custom-providers)
+- [Configuration](#configuration): [customers](#customers),
+  [slugs and extensions](#collection-slugs-and-extensions), [access control](#access-control),
+  [refund hooks](#refund-hooks), [refund jobs](#refund-jobs),
+  [environment variables](#environment-variables)
+- [Collections](#collections): [payments](#payments), [invoices](#invoices), [refunds](#refunds)
+- [API reference](#api-reference)
+- [Databases and transactions](#databases-and-transactions)
+- [Limits and known caveats](#limits-and-known-caveats)
 - [Troubleshooting](#troubleshooting)
-- [Upgrading](#upgrading)
-- [Development](#development)
+- [Upgrading, contributing, license](#upgrading-contributing-license)
+
+## What each provider supports
+
+| | Test provider | Mollie | Stripe |
+|---|---|---|---|
+| Create a payment | Yes. `checkoutUrl` is a local test page | Yes. `checkoutUrl` is Mollie's hosted checkout | Yes. A PaymentIntent that your frontend confirms with Stripe.js. No `checkoutUrl` |
+| Status updates by webhook | Not needed: the test page settles the payment itself | Yes. The endpoint is always registered | Only when `webhookSecret` is set. Without it there is no endpoint and statuses never change |
+| Pull the status (`syncPaymentFromProvider`) | No, it throws | Yes | No, it throws |
+| Issue a refund (`refundPayment`) | Yes, simulated | Yes | No. The call is rejected and nothing is stored |
+| Follow a refund the provider is still processing | Settle it by hand with `POST /api/payload-billing/test/refund` | Yes, by webhook and by `syncOpenRefunds` | No |
+| Refunds made in the provider's dashboard | Not applicable | Recorded as refund documents at the next webhook or sync | The `charge.refunded` webhook sets the payment to `refunded` or `partially_refunded`. No refund document is created |
+| Record a refund made elsewhere | Yes | Yes | Yes. This is the only way to get a refund document for a Stripe payment |
+
+## Requirements
+
+| | |
+|---|---|
+| Payload | `^3.37.0` |
+| Node.js | `^18.20.2` or `>=20.9.0` |
+| Database | SQLite, Postgres or MongoDB. The test suite runs on all three, MongoDB as a replica set. Use one with transactions in production, see [Databases and transactions](#databases-and-transactions) |
+| `stripe` | `^18.5.0` up to `^22`, only if you use Stripe |
+| `@mollie/api-client` | `^3.7.0` or `^4`, only if you use Mollie |
+
+The plugin does not import Next.js or React. It registers Payload endpoints and collections, so it
+runs wherever Payload does. `@xtr-dev/payload-tx`, which it uses for transaction checks, is
+installed with it.
 
 ## Installation
 
 ```bash
 pnpm add @xtr-dev/payload-billing
 
-# Provider SDKs are optional peer dependencies; install the ones you use
-pnpm add stripe              # ^18.5.0 – ^22
-pnpm add @mollie/api-client  # ^3.7.0 || ^4
+# The SDK of each provider you use. The test provider needs neither.
+pnpm add stripe
+pnpm add @mollie/api-client
 ```
 
-The test provider needs no extra packages.
+After adding the plugin to your config:
 
-## Quick Start
+- **Schema.** The plugin adds three collections. On Postgres and SQLite, create and run a
+  migration before deploying: `pnpm payload migrate:create billing`, then `pnpm payload migrate`.
+  In development those adapters push the schema themselves. MongoDB needs nothing. Turning on
+  [`refundJobs`](#refund-jobs) later adds Payload's jobs collections and needs another migration.
+- **Types.** Run `pnpm payload generate:types` so `payments`, `invoices` and `refunds` are typed
+  in the Local API.
+- **Import map.** Nothing to do. The plugin adds no admin components.
+
+## Quick start
+
+This uses only the test provider: no account, no SDK and no secrets. It ends with a payment that
+is `succeeded` and an invoice that is `paid`. It assumes a Payload 3 app with Next.js on
+`http://localhost:3000`.
+
+**1. Install the plugin.**
+
+```bash
+pnpm add @xtr-dev/payload-billing
+```
+
+**2. Add it to `payload.config.ts`.**
 
 ```typescript
 import { buildConfig } from 'payload'
 import { billingPlugin, testProvider } from '@xtr-dev/payload-billing'
-import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
-import { mollieProvider } from '@xtr-dev/payload-billing/mollie'
 
 export default buildConfig({
   // ...
   plugins: [
     billingPlugin({
-      providers: [
-        stripeProvider({
-          secretKey: process.env.STRIPE_SECRET_KEY!,
-          webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
-        }),
-        mollieProvider({ apiKey: process.env.MOLLIE_API_KEY! }),
-        testProvider({ enabled: process.env.NODE_ENV === 'development' }),
-      ],
+      // Never enable the test provider in production: anyone can settle its payments.
+      providers: [testProvider({ enabled: process.env.NODE_ENV === 'development' })],
     }),
   ],
 })
 ```
 
-This adds `payments`, `invoices` and `refunds` collections. Creating a payment calls the provider:
+**3. Generate types.**
+
+```bash
+pnpm payload generate:types
+```
+
+**4. Add a route that creates an invoice and a payment for it**, in `src/app/checkout/route.ts`.
+The billing collections cannot be written by visitors, so your server creates the documents through
+the Local API and gives the browser only the checkout URL.
 
 ```typescript
+import config from '@payload-config'
+import { getPayload } from 'payload'
+
+export async function POST(request: Request) {
+  const payload = await getPayload({ config })
+
+  // Work out what the customer owes on the server. Never take the amount from the request.
+  const invoice = await payload.create({
+    collection: 'invoices',
+    data: {
+      status: 'open',
+      currency: 'EUR',
+      customerInfo: { name: 'Ada Lovelace', email: 'ada@example.com' },
+      billingAddress: { line1: 'Keizersgracht 1', city: 'Amsterdam', postalCode: '1015 CJ', country: 'NL' },
+      items: [{ description: 'Workshop ticket', quantity: 2, unitAmount: 2500 }],
+    },
+  })
+
+  const payment = await payload.create({
+    collection: 'payments',
+    data: {
+      provider: 'test',
+      status: 'pending',
+      amount: invoice.amount!, // 5000, in cents: EUR 50.00
+      currency: invoice.currency,
+      description: `Invoice ${invoice.number}`,
+      invoice: invoice.id,
+      // The plugin replaces {returnToken} with a random token stored on the payment
+      redirectUrl: `${new URL(request.url).origin}/checkout/return?token={returnToken}`,
+    },
+  })
+
+  return Response.json({ checkoutUrl: payment.checkoutUrl })
+}
+```
+
+**5. Add the return page**, in `src/app/checkout/return/route.ts`. It finds the payment by the
+token and shows only its status.
+
+```typescript
+import config from '@payload-config'
+import { getPayload } from 'payload'
+
+export async function GET(request: Request) {
+  const token = new URL(request.url).searchParams.get('token')
+  if (!token) return Response.json({ error: 'Missing token' }, { status: 400 })
+
+  const payload = await getPayload({ config })
+  const { docs } = await payload.find({
+    collection: 'payments',
+    where: { returnToken: { equals: token } },
+    depth: 1,
+    limit: 1,
+  })
+  const payment = docs[0]
+  if (!payment) return Response.json({ error: 'Unknown payment' }, { status: 404 })
+
+  const invoice = typeof payment.invoice === 'object' ? payment.invoice : null
+  return Response.json({ payment: payment.status, invoice: invoice?.status ?? null })
+}
+```
+
+**6. Run it.**
+
+```bash
+pnpm dev
+curl -X POST http://localhost:3000/checkout
+# {"checkoutUrl":"http://localhost:3000/api/payload-billing/test/payment/test_pay_..."}
+```
+
+Open the `checkoutUrl` in a browser, pick a payment method and **Instant Success**, and press
+**Process Test Payment**. Two seconds later the page sends you to the return route, which answers:
+
+```json
+{"payment":"succeeded","invoice":"paid"}
+```
+
+Both documents are also in the admin panel under **Billing**. Pick **Declined Payment** instead and
+the return route answers `{"payment":"failed","invoice":"open"}`.
+
+If your app runs on another port or host, set `PAYLOAD_SERVER_URL` (for example
+`http://localhost:4000`), which the test provider uses to build `checkoutUrl`.
+
+On SQLite, and on MongoDB without a replica set, Payload logs a warning from the plugin at startup
+about writes that are not atomic. It does not affect the quick start.
+[Databases and transactions](#databases-and-transactions) explains it.
+
+Next: read [Security and production](#security-and-production) before you deploy, then set up
+[Mollie](#mollie) or [Stripe](#stripe) and [react to a paid payment](#react-to-a-paid-payment).
+
+## Security and production
+
+These are the defaults as the code has them. Read them before going live.
+
+- **The test provider has no production safeguard.** Its endpoints take no authentication and it
+  does not check `NODE_ENV`. Whoever has a test payment's `checkoutUrl` can settle that payment as
+  paid, which marks its invoice paid, and can later move the same payment to `failed`. This is not
+  limited to test payments: `POST /api/payload-billing/test/process` accepts the `providerId` of a
+  Mollie or Stripe payment too, and a Stripe PaymentIntent id is part of the client secret the
+  browser receives. Enable the test provider only in development, as the quick start does.
+- **Default access admits every user of your admin collection.** A request may read, create,
+  update and delete billing documents when its user signed in through the collection Payload uses
+  for the admin panel (`admin.user`, normally `users`). There is no role check. If customers sign
+  up in that same collection, every customer can read all invoices, set a payment to `succeeded`
+  and create refunds. Set [`access`](#access-control) yourself in that case.
+- **A payment's amount and currency are not compared with its invoice.** Any linked payment that
+  becomes `succeeded` marks the invoice `paid`, also a payment of 1 cent in another currency.
+  Create payments on the server from `invoice.amount` and `invoice.currency`, never from values
+  the browser sent.
+- **Marking an invoice paid by hand sets its payment to `succeeded`.** Updating an invoice to
+  `paid` moves a linked payment that is `pending` or `processing` to `succeeded`, although the
+  provider never confirmed it. That payment then counts as refundable.
+- **`status` is an ordinary writable field.** Anyone with create or update access to payments can
+  store `succeeded`. Access control is the only guard.
+- **The return token is a bearer secret for one payment.** It is in the return URL, so it ends up
+  in browser history, server logs and the provider's dashboard. On the return page, show only what
+  the customer may see, and do not return the whole payment document from a public endpoint keyed
+  by the token.
+- **Webhooks.** Stripe requests are verified with `webhookSecret`. Mollie's webhook carries only a
+  payment id, and the plugin fetches that payment from Mollie instead of trusting the request.
+
+Before deploying:
+
+1. The test provider is off.
+2. `access` is set if customers share the admin collection.
+3. Stripe has a `webhookSecret`. Mollie can reach your site over public HTTPS.
+4. The server URL comes from a runtime variable or from the provider config, see
+   [Server URL](#server-url).
+5. The database has transactions, and Payload reads from the primary.
+6. Migrations have run.
+7. If you use `refundJobs`, something runs Payload's jobs queue.
+
+## How a payment moves
+
+1. Your server creates a payment document. A hook calls the provider, which returns its payment id
+   (stored as `providerId`) and, for Mollie and the test provider, a `checkoutUrl`. If the provider
+   call fails, the create throws and no document is stored.
+2. The customer pays on the provider's page (Mollie, test) or in your Stripe.js form (Stripe).
+3. The provider reports the result to the plugin's webhook, which updates `payment.status`. A
+   payment that becomes `succeeded` marks its linked invoice `paid` and sets `paidAt`.
+4. The customer comes back to the payment's `redirectUrl`. Mollie and the test page send the
+   customer there after a failed or canceled payment too, so the return page has to handle those.
+   The webhook and the customer arrive independently: the return page can load while the payment
+   is still `pending`.
+
+`Payment.status` is one of `pending`, `processing`, `succeeded`, `failed`, `canceled`, `refunded`
+and `partially_refunded`. Each provider's own statuses map onto these:
+
+| Test scenario outcome | Mollie payment status | Stripe webhook event | `Payment.status` |
+|---|---|---|---|
+| `paid` | `paid` | `payment_intent.succeeded` | `succeeded` |
+| `failed` | `failed` | `payment_intent.payment_failed` | `failed` |
+| `cancelled`, `expired` | `canceled`, `expired` | `payment_intent.canceled` | `canceled` |
+| `pending` | `open`, `pending`, `authorized` | | `pending` |
+| | any other status | | `processing` |
+| | | `charge.refunded`, full amount | `refunded` |
+| | | `charge.refunded`, part of the amount | `partially_refunded` |
+
+Other Stripe events are logged and ignored. On every provider, a refund document that becomes
+`succeeded` also moves its payment to `partially_refunded` or `refunded`.
+
+A provider's update never moves a settled payment backwards:
+
+| Current status | A provider update may set |
+|---|---|
+| `pending`, `processing` | any status |
+| `succeeded` | `partially_refunded`, `refunded` |
+| `failed` | `succeeded`, `canceled` |
+| `canceled` | `succeeded` |
+| `partially_refunded` | `refunded` |
+| `refunded` | nothing |
+
+`failed` and `canceled` can still become `succeeded` because Stripe lets a customer retry a
+PaymentIntent. This guard applies to webhooks and `syncPaymentFromProvider`. It does not apply to
+your own `payload.update` calls or to the test provider's checkout page.
+
+## Take a payment from your site
+
+The [quick start](#quick-start) shows the whole flow for the test provider. The same route works
+for a real provider with these changes.
+
+**Mollie.** Set `provider: 'mollie'` and redirect the browser to `payment.checkoutUrl`. The
+`redirectUrl` must be a public HTTPS URL in production.
+
+**Stripe.** There is no `checkoutUrl`. Give the browser the PaymentIntent's client secret and the
+return URL, and confirm the payment with Stripe.js:
+
+```typescript
+// Server: src/app/checkout/route.ts
 const payment = await payload.create({
   collection: 'payments',
   data: {
-    provider: 'mollie',   // 'stripe' | 'mollie' | 'test'
-    amount: 5000,         // in cents: €50.00
+    provider: 'stripe',
+    status: 'pending',
+    amount: invoice.amount!,
+    currency: invoice.currency,
+    invoice: invoice.id,
+    redirectUrl: `${new URL(request.url).origin}/checkout/return?token={returnToken}`,
+  },
+})
+
+const intent = (payment.providerData as { raw: { client_secret: string } }).raw
+return Response.json({ clientSecret: intent.client_secret, returnUrl: payment.redirectUrl })
+```
+
+```typescript
+// Browser, with @stripe/stripe-js and a mounted Payment Element
+const { error } = await stripe.confirmPayment({
+  elements,
+  clientSecret,
+  confirmParams: { return_url: returnUrl },
+})
+```
+
+The PaymentIntent is created with `automatic_payment_methods` enabled. Stripe accepts a return URL
+only when the payment is confirmed, so the plugin does not send it to Stripe. It stores the URL on
+`payment.redirectUrl`, with the token filled in, for you to pass to `confirmPayment`.
+
+What a payment needs:
+
+| Field | Required | Notes |
+|---|---|---|
+| `provider` | Yes | `'test'`, `'mollie'` or `'stripe'`. The provider must be in `providers`, otherwise the create throws `Provider <key> not found.` |
+| `amount` | Yes | Integer of at least 1, in the currency's smallest unit (cents). At most 99,999,999,999 |
+| `currency` | Yes | A current ISO 4217 code. Stored in upper case |
+| `status` | In TypeScript | Defaults to `pending`, but Payload's generated types ask for it. Pass `'pending'` |
+| `description` | No | Sent to the provider. For Stripe at most 1000 characters |
+| `redirectUrl` | No | Falls back to the provider's `redirectUrl` or `returnUrl` option |
+| `invoice` | No | The invoice this payment pays |
+| `metadata` | No | Yours. An object is also sent to Stripe as the PaymentIntent's metadata |
+
+An invalid amount or currency, an unknown provider and an error from the provider (wrong API key,
+network failure, a URL the provider refuses) all make `payload.create` throw, and no document is
+stored.
+
+## Find the payment on your return page
+
+The return URL goes to the provider while the payment is being created, before the document has an
+id, so there is no `{paymentId}` placeholder. Instead every payment gets a `returnToken` on create:
+32 random hex characters, unique, generated by the plugin and never taken from your data. The
+plugin replaces `{returnToken}` in the payment's `redirectUrl`, and in the provider option
+`redirectUrl` (Mollie) or `returnUrl` (Stripe, test provider).
+
+```typescript
+const { docs } = await payload.find({
+  collection: 'payments',
+  where: { returnToken: { equals: token } },
+  limit: 1,
+})
+```
+
+The stored `payment.redirectUrl` has the token filled in. An update cannot change the token. Treat
+it as a secret, see [Security and production](#security-and-production).
+
+The customer can arrive before the webhook. If the payment is still `pending` on the return page,
+show that the payment is being processed and let the page check again, or for Mollie
+[pull the status](#recover-a-missed-webhook).
+
+## React to a paid payment
+
+The plugin has no "payment succeeded" option. Add an `afterChange` hook to the payments collection
+with `extend`, and have it queue a [Payload job](https://payloadcms.com/docs/jobs-queue/overview)
+that does the work:
+
+```typescript
+import type { CollectionAfterChangeHook } from 'payload'
+
+const PAID = ['succeeded', 'partially_refunded', 'refunded']
+
+const queueFulfilment: CollectionAfterChangeHook = async ({ doc, previousDoc, operation, req }) => {
+  // A payment that was already paid can come back to 'succeeded'; that is not a new sale
+  const wasPaid = operation === 'update' && PAID.includes(previousDoc?.status)
+  if (doc.status !== 'succeeded' || wasPaid) return doc
+
+  // `req` writes the job in the same transaction as the payment's new status
+  await req.payload.jobs.queue({ task: 'fulfilOrder', input: { paymentId: doc.id }, req })
+  return doc
+}
+
+export default buildConfig({
+  // ...
+  jobs: {
+    tasks: [
+      {
+        slug: 'fulfilOrder',
+        inputSchema: [{ name: 'paymentId', type: 'json', required: true }],
+        handler: async ({ input, req }) => {
+          const payment = await req.payload.findByID({
+            collection: 'payments',
+            id: input.paymentId as number, // string on MongoDB
+            depth: 1, // payment.invoice is the invoice document
+          })
+          // Ship the order, send the receipt. A failed job runs again, so make this safe to repeat.
+          req.payload.logger.info(`Fulfilling payment ${payment.id}`)
+          return { output: {} }
+        },
+      },
+    ],
+    autoRun: [{ cron: '* * * * *' }], // or call GET /api/payload-jobs/run from a cron
+  },
+  plugins: [
+    billingPlugin({
+      providers: [/* ... */],
+      collections: {
+        payments: {
+          extend: (collection) => ({
+            ...collection,
+            hooks: {
+              ...collection.hooks,
+              afterChange: [...(collection.hooks?.afterChange ?? []), queueFulfilment],
+            },
+          }),
+        },
+      },
+    }),
+  ],
+})
+```
+
+The work goes in a job, and not in the hook, for two reasons:
+
+- **The hook runs before the status is committed.** On a database with transactions, the webhook
+  writes the new status in a transaction, and `afterChange` hooks run inside it. An email sent
+  straight from the hook goes out even if the transaction rolls back afterwards, and a read without
+  `req` still sees the old status. A job queued with `req` is stored only if the status is.
+- **A hook that throws undoes the payment update.** The transaction rolls back, the payment stays
+  as it was, and the webhook still answers the provider with 200, so the provider does not try
+  again. On a database without transactions the status is kept, and the error is logged and not
+  passed on. Keep the hook to the one `jobs.queue` call.
+
+The hook runs after the plugin's own hook, so the invoice is already `paid` when read with `req`.
+It also fires when a payment is created as `succeeded` and when an invoice is marked paid by hand.
+It fires once per change of status: a provider that reports `succeeded` twice does not trigger it
+again. Adding `jobs` to a config adds Payload's jobs collections, which needs a migration on
+Postgres and SQLite.
+
+## Create an invoice and charge it
+
+```typescript
+const invoice = await payload.create({
+  collection: 'invoices',
+  data: {
+    status: 'open',
     currency: 'EUR',
-    description: 'Order #123',
-    redirectUrl: 'https://example.com/thank-you?t={returnToken}',
+    customerInfo: { name: 'Acme Corp', email: 'billing@acme.com' },
+    billingAddress: { line1: '123 Business Blvd', city: 'Amsterdam', postalCode: '1011 AA', country: 'NL' },
+    items: [
+      { description: 'Website development', quantity: 40, unitAmount: 15000 },
+      { description: 'Hosting (annual)', quantity: 1, unitAmount: 50000 },
+    ],
+    discountAmount: 50000, // optional
+    taxAmount: 126000, // the plugin does not calculate tax
+  },
+})
+// subtotal 650000, amount 650000 - 50000 + 126000 = 726000
+
+const payment = await payload.create({
+  collection: 'payments',
+  data: {
+    provider: 'mollie',
+    status: 'pending',
+    amount: invoice.amount!,
+    currency: invoice.currency,
+    invoice: invoice.id,
   },
 })
 ```
 
-- **Stripe**: `providerId` is the PaymentIntent id. Confirm it on the frontend with Stripe.js
-  using `payment.providerData.raw.client_secret`, and pass `payment.redirectUrl` as
-  `confirmParams.return_url`. The plugin stores the resolved return URL there (the provider's
-  `returnUrl` when the payment has none, `{returnToken}` filled in); Stripe only accepts it at
-  confirm time, not when the PaymentIntent is created.
-- **Mollie** and **test**: redirect the customer to `payment.checkoutUrl`.
+- The plugin calculates each item's `totalAmount`, the `subtotal` and the `amount`. Work out
+  `taxAmount` yourself, on the discounted amount.
+- To show a discount, keep the items at their normal prices and set `discountAmount`. A discount
+  larger than the subtotal is refused.
+- The link that matters is `payment.invoice`: it is what marks the invoice paid. `invoice.payment`
+  is filled in by the Mollie and Stripe webhooks. Creating an invoice with `payment` set also sets
+  that payment's `invoice`.
+- `void` and `uncollectible` are labels for your own use. The plugin attaches no behaviour to them,
+  nor to `dueDate`.
+- Who the invoice is billed to depends on the [customer options](#customers).
 
-## Payment Providers
+## Refund a payment
 
-### Stripe
+A refund is a document in the `refunds` collection that belongs to one payment. It is one of three
+things:
+
+| Kind | How you create it | What the plugin does |
+|---|---|---|
+| Issued by the plugin | `refundPayment(payload, { paymentId })` | Asks the provider to pay the money back. Mollie and the test provider only |
+| Reserved for sending | A refund document without `providerId` (admin panel, REST, `payload.create`) | Nothing, until [refund jobs](#refund-jobs), `processRefund` or `processPendingRefunds` send it |
+| A record | A refund document with the provider's `providerId`, or with `manual: true` | Stores it. No call to the provider |
+
+The payment's status follows its `succeeded` refunds: `partially_refunded` while their sum is below
+the payment's amount, `refunded` when it reaches it.
+
+### Issue a refund
 
 ```typescript
-import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
+import { refundPayment } from '@xtr-dev/payload-billing'
 
-stripeProvider({
-  secretKey: string        // sk_test_... or sk_live_...
-  webhookSecret?: string   // whsec_...; the webhook endpoint is only registered when set
-  apiVersion?: string      // default '2025-08-27.basil'
-  returnUrl?: string       // stored as the payment's redirectUrl when it has none
+const refund = await refundPayment(payload, {
+  paymentId: payment.id, // the Payload document id, not the provider's
+  amount: 1000, // cents. Omit to refund everything still refundable
+  reason: 'requested_by_customer', // or 'duplicate', 'fraudulent', 'other'
+  description: 'Event sold out',
+  idempotencyKey: `order-${order.id}-sold-out`, // optional, recommended
 })
+
+refund.status // 'processing' until Mollie settles it, then 'succeeded' or 'failed'
+refund.providerId // Mollie's refund id, 're_...'
 ```
 
-Stripe refunds are not issued by the plugin yet: [record them](#recording-a-refund) with a `providerId`.
-For a Stripe payment, `refundPayment` and creating a refund without a `providerId` are rejected
-and store nothing, unless the refund is marked `manual`.
+The outcomes:
+
+| Situation | Result |
+|---|---|
+| The payment is not `succeeded` or `partially_refunded` | Throws. Nothing is stored |
+| The amount is more than what is left after pending, processing and succeeded refunds | Throws. Nothing is stored |
+| The payment's provider cannot issue refunds (Stripe) | Throws. Nothing is stored |
+| The provider accepts | The refund, `processing` or `succeeded`, with its `providerId` |
+| The provider refuses (a 4xx answer) | The refund, `failed`, with `failureReason` |
+| The provider cannot be reached (network error, 5xx, 429) | The refund, still `pending`. `processPendingRefunds` or the [refund jobs](#refund-jobs) sweep sends it later |
+| Another refund of the same payment was reserved at the same moment and together they exceed the payment | The refund, `failed`, with a `failureReason` that starts with `Exceeds the refundable amount`. In a tie both fail. Call again for one of them |
+| The `idempotencyKey` was used before for the same payment and amount | The refund from the first call. No second payout |
+| The `idempotencyKey` was used before for another payment or amount | Throws |
+
+Three rules:
+
+- **Call it after your own transaction has committed**, not from a hook of the request that is
+  still saving your order. A payout cannot be rolled back, and on Postgres the call waits forever
+  if your open transaction has changed the payment. To make a refund part of your transaction,
+  create the refund document with your `req` and turn on [refund jobs](#refund-jobs).
+- **Pass an `idempotencyKey` derived from your own event**, such as an order id. It makes a retry
+  of your code return the first refund instead of paying twice. Without one, a key is generated,
+  which protects only the provider call.
+- **Payload must read from the primary database.** The check against concurrent refunds needs a
+  committed write to be visible to the next read. With lagging read replicas, two simultaneous
+  refunds can both pass and overpay.
+
+[docs/refunds.md](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md) explains
+how the reservation and the concurrency checks work.
+
+Mollie reports a refund's progress through the payment's webhook, and the plugin updates the refund
+documents from it. Refund statuses only move forward, so a late webhook cannot undo a later state.
+Refunds made in the Mollie dashboard are recorded as new refund documents the same way. Without
+webhooks, call `syncOpenRefunds(payload)` from a cron.
+
+### Refund from the admin panel or REST
+
+A refund created under **Billing > Refunds**, over REST or with `payload.create`, without a
+`providerId`, is only reserved: its amount counts against what can still be refunded, and nothing
+sends it. Turn on [`refundJobs`](#refund-jobs) to have such a refund sent through Payload's jobs
+queue, or call `processRefund(payload, refund.id)` yourself after the create has committed.
+
+Creating it is refused in the same cases as `refundPayment`: wrong payment status, amount too
+high, provider that cannot issue refunds.
+
+### Record a refund made elsewhere
+
+For a refund that already happened, such as one made in the Stripe dashboard, store it with the
+provider's refund id:
+
+```typescript
+await payload.create({
+  collection: 'refunds',
+  data: {
+    payment: payment.id,
+    amount: 1000,
+    currency: payment.currency,
+    providerId: 're_from_stripe',
+    status: 'succeeded',
+    reason: 'requested_by_customer',
+  },
+})
+// The payment becomes 'partially_refunded', or 'refunded' for the full amount
+```
+
+A refund with a `providerId` is stored as given. The plugin does not check the id with the
+provider, the amount against the payment, or the payment's status, and `status` is `pending`
+unless you pass one. Pass `status: 'succeeded'` for a refund that has been paid out.
+
+To keep a refund as a record without a provider id, or to hold one back, set `manual: true` (the
+**Manual** checkbox in the admin sidebar). The plugin never sends or polls a manual refund. It
+still counts against the refundable amount while it is `pending`, `processing` or `succeeded`.
+Clearing `manual` on a pending refund releases it to be sent. Anyone who can update refunds can do
+that, so if not all staff may pay out refunds, restrict `manual` and `providerId` with field
+access through `collections.refunds.extend`.
+
+### Refunds on the test provider
+
+Pick the outcome per refund with `metadata: { testScenario }`:
+
+| `testScenario` | What happens |
+|---|---|
+| `refund-success` (default) | `succeeded` at once |
+| `refund-processing` | Stays `processing` until you settle it with `POST /api/payload-billing/test/refund` and the body `{ "refundId": "test_re_...", "outcome": "succeeded" }` (or `"failed"`). `refundId` is the refund's `providerId` |
+| `refund-failed` | The provider accepts the refund and reports it `failed` |
+| `refund-rejected` | The provider refuses the request. The refund is `failed` |
+
+The ids and descriptions are exported as `TEST_REFUND_SCENARIOS`.
+
+## Recover a missed webhook
+
+After a webhook request has passed verification, the plugin answers 200 even when the payment is
+unknown or its own processing fails. The error is logged and the provider does not retry.
+
+**Mollie.** Pull the payment through the same code the webhook uses: status, invoice, refunds.
+
+```typescript
+import { syncPaymentFromProvider } from '@xtr-dev/payload-billing'
+
+const payment = await syncPaymentFromProvider(payload, paymentId) // the Payload document id
+```
+
+It is safe to run next to the webhook, from a cron or from the return page. It returns the payment
+as stored afterwards, which may be unchanged when the update was refused, so check `status`.
+
+**Stripe.** The plugin cannot pull a Stripe payment. Have Stripe deliver the event again, from its
+dashboard or CLI.
+
+**Test provider.** Open the payment's `checkoutUrl` again and pick a scenario.
+
+## Providers
+
+### Test provider
+
+A provider that runs inside your app. Its checkout page lets you choose a payment method and an
+outcome. Keep it out of production, see [Security and production](#security-and-production).
+
+```typescript
+import { testProvider } from '@xtr-dev/payload-billing'
+
+testProvider({ enabled: process.env.NODE_ENV === 'development' })
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `enabled` | `boolean` | required | With `false`, `testProvider()` returns `undefined` and nothing is registered. Creating a `provider: 'test'` payment then throws `Provider test not found.` |
+| `scenarios` | `PaymentScenario[]` | the six below | Replaces the default list |
+| `defaultDelay` | `number` (ms) | `1000` | Used by scenarios without their own `delay` |
+| `baseUrl` | `string` | the [server URL](#server-url), then `http://localhost:3000` | Origin used in `checkoutUrl` and the default return URL |
+| `returnUrl` | `string` | `/payment/success` | A path on `baseUrl`, used when the payment has no `redirectUrl`. `{returnToken}` is filled in |
+| `customUiRoute` | `string` | none | Makes `checkoutUrl` point at your own page: `<baseUrl><customUiRoute>/<providerId>` |
+| `testModeIndicators` | `{ showWarningBanners?, showTestBadges?, consoleWarnings? }` | all `true` | Banners and badges on the checkout page, and warnings in the server log and the browser console |
+
+Default scenarios:
+
+| Name | `id` | Outcome | `Payment.status` | Delay |
+|---|---|---|---|---|
+| Instant Success | `instant-success` | `paid` | `succeeded` | 0 ms |
+| Delayed Success | `delayed-success` | `paid` | `succeeded` | 3000 ms |
+| Cancelled Payment | `cancelled-payment` | `cancelled` | `canceled` | 1000 ms |
+| Declined Payment | `declined-payment` | `failed` | `failed` | 2000 ms |
+| Expired Payment | `expired-payment` | `expired` | `canceled` | 5000 ms |
+| Pending Payment | `pending-payment` | `pending` | `pending` | 1500 ms |
+
+A scenario is `{ id, name, description, outcome, delay?, method? }`. `outcome` is one of `paid`,
+`failed`, `cancelled`, `expired` and `pending`. After a `paid`, `failed`, `cancelled` or `expired`
+outcome, the checkout page sends the customer to the payment's redirect URL.
+
+Endpoints, all under `/api` and all without authentication:
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `GET /payload-billing/test/payment/:id` | `:id` is the payment's `providerId` (`test_pay_...`) | The checkout page (HTML) |
+| `GET /payload-billing/test/config` | | `{ enabled, scenarios, methods, testModeIndicators, defaultDelay, customUiRoute }` (type `TestProviderConfigResponse`) |
+| `POST /payload-billing/test/process` | `{ paymentId, scenarioId, method }`. `paymentId` is the `providerId`. `method` is `ideal`, `creditcard`, `paypal`, `applepay` or `banktransfer` | `{ success, status: 'processing', scenario, delay }`. The payment is updated after `delay` ms |
+| `GET /payload-billing/test/status/:id` | | `{ status, scenario?, method? }`. `status` is the scenario outcome, not `Payment.status` |
+| `POST /payload-billing/test/refund` | `{ refundId, outcome }` | `{ status }` of the refund |
+
+A page of your own behind `customUiRoute` uses the `config`, `process` and `status` endpoints. The
+demo app has one in
+[dev/app/test-payment](https://github.com/xtr-dev/payload-billing/tree/main/dev/app/test-payment).
 
 ### Mollie
 
@@ -106,67 +723,74 @@ and store nothing, unless the refund is marked `manual`.
 import { mollieProvider } from '@xtr-dev/payload-billing/mollie'
 
 mollieProvider({
-  apiKey: string           // test_... or live_...
-  webhookUrl?: string      // default: <server URL>/api/payload-billing/mollie/webhook
-  redirectUrl?: string     // used when the payment has no redirectUrl
+  apiKey: process.env.MOLLIE_API_KEY!, // test_... or live_...
+  redirectUrl: 'https://example.com/checkout/return?token={returnToken}',
 })
 ```
 
-- Without `webhookUrl` the plugin builds it from the [server URL](#server-url). Outside production
-  it falls back to `https://localhost:3000`. In production it throws when no valid HTTPS URL can be
-  determined (Mollie rejects `http://` and localhost URLs).
-- Amounts are sent to Mollie as decimal strings (`5000` → `"50.00"`, `5000` JPY → `"5000"`).
+Prerequisites:
 
-### Test Provider
+- `pnpm add @mollie/api-client`.
+- **A public HTTPS URL for your site.** The plugin sends Mollie a webhook URL with every payment,
+  and Mollie has to reach it. On a development machine, run a tunnel (for example `ngrok http 3000`)
+  and set `PAYLOAD_SERVER_URL` to the tunnel's `https://` URL. There is nothing to set up in the
+  Mollie dashboard.
 
-A local provider with a checkout page where you pick a payment method and an outcome. Sessions are
-kept in memory, so open test payments are lost on restart.
+| Option | Type | Default | |
+|---|---|---|---|
+| `apiKey` | `string` | required | `mollieProvider()` throws without it |
+| `webhookUrl` | `string` | `<server URL>/api/payload-billing/mollie/webhook` | See [Server URL](#server-url) |
+| `redirectUrl` | `string` | none | Used when the payment has no `redirectUrl`. `{returnToken}` is filled in |
+| other | | | Passed to `createMollieClient` from `@mollie/api-client` |
+
+- Outside production (`NODE_ENV` is not `production`), a missing webhook URL falls back to
+  `https://localhost:3000/api/payload-billing/mollie/webhook` and a missing redirect URL to
+  `https://localhost:3000/payment/success`. Mollie cannot call localhost, so set the server URL.
+- In production, creating a payment throws when the webhook URL or the redirect URL is missing,
+  is not `https://`, or contains `localhost` or `127.0.0.1`.
+- Amounts are sent as decimal strings in the currency's own precision: `5000` EUR is `"50.00"`,
+  `5000` JPY is `"5000"`, `5000` KWD is `"5.000"`.
+- The webhook is `POST /api/payload-billing/mollie/webhook` with the body `id=tr_...`.
+
+### Stripe
 
 ```typescript
-import { testProvider } from '@xtr-dev/payload-billing'
+import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
 
-testProvider({
-  enabled: boolean            // required; must be true to register the provider
-  scenarios?: PaymentScenario[]
-  defaultDelay?: number       // ms, default 1000
-  baseUrl?: string            // default: the server URL, then http://localhost:3000
-  customUiRoute?: string      // serve the checkout from your own page: <baseUrl><route>/<id>
-  returnUrl?: string          // path on baseUrl used when the payment has no redirectUrl (default /payment/success)
-  testModeIndicators?: {      // all default true
-    showWarningBanners?: boolean
-    showTestBadges?: boolean
-    consoleWarnings?: boolean
-  }
+stripeProvider({
+  secretKey: process.env.STRIPE_SECRET_KEY!, // sk_test_... or sk_live_...
+  webhookSecret: process.env.STRIPE_WEBHOOK_SECRET!, // whsec_...
 })
 ```
 
-Default scenarios (`outcome` is the scenario outcome, not `Payment.status`):
+Prerequisites:
 
-| Scenario | `id` | Outcome | Delay |
-|----------|------|---------|-------|
-| Instant Success | `instant-success` | `paid` | 0ms |
-| Delayed Success | `delayed-success` | `paid` | 3000ms |
-| Cancelled Payment | `cancelled-payment` | `cancelled` | 1000ms |
-| Declined Payment | `declined-payment` | `failed` | 2000ms |
-| Expired Payment | `expired-payment` | `expired` | 5000ms |
-| Pending Payment | `pending-payment` | `pending` | 1500ms |
+- `pnpm add stripe`, and Stripe.js in your frontend to confirm payments.
+- **A webhook secret.** Without `webhookSecret` the plugin registers no webhook endpoint, logs a
+  warning at startup, and no payment ever leaves `pending`. In the Stripe dashboard, under
+  Developers > Webhooks, add the endpoint `https://<your site>/api/payload-billing/stripe/webhook`
+  with the events `payment_intent.succeeded`, `payment_intent.payment_failed`,
+  `payment_intent.canceled` and `charge.refunded`, and copy its signing secret.
+- Locally, `stripe listen --forward-to localhost:3000/api/payload-billing/stripe/webhook` forwards
+  events and prints a secret to use as `STRIPE_WEBHOOK_SECRET`.
 
-Passing `scenarios` replaces this list. Each scenario is
-`{ id, name, description, outcome, delay?, method? }`, where `method` is one of `ideal`, `creditcard`,
-`paypal`, `applepay` or `banktransfer`. A scenario's `delay` (including `0`) takes precedence over
-`defaultDelay`. Once a scenario settles as `paid`, `failed`, `cancelled` or `expired`, the checkout
-page sends the customer to the payment's redirect URL, as Mollie and Stripe do, so your return page
-also handles declined payments.
+| Option | Type | Default | |
+|---|---|---|---|
+| `secretKey` | `string` | required | `stripeProvider()` throws without it |
+| `webhookSecret` | `string` | none | Required in practice, see above |
+| `apiVersion` | `string` | `'2025-08-27.basil'` | The Stripe API version the SDK is created with, whichever SDK version is installed |
+| `returnUrl` | `string` | none | Stored as the payment's `redirectUrl` when it has none. `{returnToken}` is filled in |
 
-Endpoints (under `/api`): `GET /payload-billing/test/payment/:id` (checkout page),
-`GET /payload-billing/test/config`, `POST /payload-billing/test/process`,
-`GET /payload-billing/test/status/:id` and `POST /payload-billing/test/refund` (see
-[refunds](#refunds-from-the-admin-panel)).
+- `payment.providerId` is the PaymentIntent id. The whole PaymentIntent, with its `client_secret`,
+  is in `payment.providerData.raw`.
+- A webhook request without a valid `stripe-signature` gets a 400.
+- The plugin cannot issue Stripe refunds or pull a Stripe payment's status, see
+  [What each provider supports](#what-each-provider-supports).
 
 ### Server URL
 
-When a provider config has no `webhookUrl` (Mollie) or `baseUrl` (test provider), the plugin builds
-those URLs from the environment, checking in order:
+When Mollie has no `webhookUrl` or the test provider has no `baseUrl`, the plugin builds the URL
+from the environment, checking in this order:
 
 1. `PAYLOAD_SERVER_URL`
 2. `PAYLOAD_PUBLIC_SERVER_URL`
@@ -176,48 +800,65 @@ those URLs from the environment, checking in order:
 `NEXT_PUBLIC_SERVER_URL` is checked last, and the plugin logs a warning when it uses it. Next.js
 replaces every `process.env.NEXT_PUBLIC_*` with its value at `next build`, so an image built once
 and deployed under another URL would send Mollie webhooks and test-checkout redirects to the URL it
-was built with. Set one of the runtime variables, or pass the URL in the config:
+was built with. Set one of the first three, which are read at runtime, or pass the URL in the
+config:
 
 ```typescript
 mollieProvider({
   apiKey: process.env.MOLLIE_API_KEY!,
   webhookUrl: `${process.env.PAYLOAD_SERVER_URL}/api/payload-billing/mollie/webhook`,
 })
-
-testProvider({ enabled: true, baseUrl: process.env.PAYLOAD_SERVER_URL })
 ```
+
+### Custom providers
+
+A provider is an object of type `PaymentProvider`:
+
+| Member | Signature | |
+|---|---|---|
+| `key` | `string` | The value stored in `payment.provider` |
+| `initPayment` | `(payload, payment) => Partial<Payment>`, sync or async | Called while the payment is created. Start the payment at the provider and return the payment data with `providerId` set, plus `checkoutUrl` and `providerData` where they apply. Throw to refuse the payment |
+| `onConfig` | `(config, pluginConfig) => void` | Optional. Runs while the Payload config is built, for example to register a webhook endpoint |
+| `onInit` | `(payload) => void`, sync or async | Optional. Runs when Payload starts |
+| `refundPayment` | `(payload, request: ProviderRefundRequest) => Promise<ProviderRefund>` | Optional. Without it, refunds of this provider's payments can only be recorded. A second call with the same `request.idempotencyKey` must return the same refund |
+| `fetchRefunds` | `(payload, payment) => Promise<ProviderRefund[]>` | Optional. Lists the provider's refunds of a payment, for `syncPaymentRefunds` and `syncOpenRefunds` |
+| `syncPayment` | `(payload, pluginConfig, payment) => Promise<boolean>` | Optional. Used by `syncPaymentFromProvider`. Returns whether the payment document was updated |
+
+Two things the plugin does not do for a custom provider:
+
+- The `provider` field accepts only `stripe`, `mollie` and `test`. Add your key to the field's
+  options through `collections.payments.extend`, or the create fails validation.
+- The function the built-in webhooks update a payment with is not exported. A webhook of your own
+  updates the payment with `payload.update`, without the [backwards guard](#how-a-payment-moves)
+  and the version check.
 
 ## Configuration
 
 ```typescript
-billingPlugin({
-  providers?: PaymentProvider[]
-  collections?: { payments?, invoices?, refunds? }   // slug string or { slug?, access?, extend? }
-  customerRelationSlug?: string
-  customerInfoExtractor?: CustomerInfoExtractor
-  hooks?: { onRefundStatusChange?, onRefundSucceeded?, onRefundFailed? }
-  refundJobs?: boolean | { queue?: string; sweepSchedule?: string | false }
-  disabled?: boolean
-})
+billingPlugin({ providers: [/* ... */] })
 ```
 
-`disabled: true` keeps the collection schemas registered, so stored billing data is preserved, but
-denies all access to them, hides their admin views and skips their hooks, endpoints and provider
-wiring.
+| Option | Type | Default | |
+|---|---|---|---|
+| `providers` | `PaymentProvider[]` | `[]` | `undefined` and `null` entries are skipped, so `testProvider({ enabled: false })` can stay in the list |
+| `collections` | `{ payments?, invoices?, refunds? }` | slugs `payments`, `invoices`, `refunds` | Each a slug string or `{ slug?, access?, extend? }`, see [below](#collection-slugs-and-extensions) |
+| `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
+| `customerInfoExtractor` | `(customer) => CustomerInfo` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
+| `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed? }` | none | See [Refund hooks](#refund-hooks) |
+| `refundJobs` | `boolean \| { queue?, sweepSchedule? }` | off | See [Refund jobs](#refund-jobs) |
+| `disabled` | `boolean` | `false` | Keeps the collections in the schema, so stored data stays, but denies all access to them, hides them in the admin panel and skips their hooks, the endpoints and the providers |
 
-### Customer Management
+### Customers
 
-Invoices store a customer snapshot (`customerInfo` and `billingAddress`). There are three ways to fill it.
+Every invoice stores the customer's details on the invoice itself, in `customerInfo` and
+`billingAddress`, so an invoice does not change when the customer record does. There are three
+options for filling them.
 
-**1. Customer relationship with an extractor.** The extractor fills the snapshot whenever an
-invoice is created with a `customer` or its `customer` changes, replacing any `customerInfo` and
-`billingAddress` passed alongside it. Later edits to the customer record are not copied to existing
-invoices.
-
-An invoice for a guest leaves `customer` empty and passes the name and email in `customerInfo`
-itself (other snapshot fields are optional); the extractor is not called. An invoice with neither a
-`customer` nor a name and email is refused. The snapshot fields are read-only in the admin panel,
-so guest invoices are created through the Local API or REST.
+**Option 1: `customerRelationSlug` and `customerInfoExtractor`.** When an invoice is created with a
+`customer`, or its `customer` changes, the plugin loads that customer document and calls the
+extractor. The result replaces any `customerInfo` passed alongside, and the `billingAddress` when
+the extractor returns one. The extractor is synchronous. When it throws, the invoice is refused
+with `Failed to extract customer information`.
 
 ```typescript
 import type { CustomerInfoExtractor } from '@xtr-dev/payload-billing'
@@ -234,107 +875,215 @@ const customerInfoExtractor: CustomerInfoExtractor = (customer) => ({
 billingPlugin({ customerRelationSlug: 'customers', customerInfoExtractor })
 ```
 
-**2. Customer relationship without an extractor.** Give either a `customer` or a name and email in
-`customerInfo`. The snapshot stays editable.
+An invoice for a guest leaves `customer` empty and passes a name and an email in `customerInfo`.
+The extractor is not called. An invoice with neither is refused. The customer fields are read-only
+in the admin panel with this option, so guest invoices are created through the Local API or REST.
 
-**3. No `customerRelationSlug`.** There is no relationship field, and the customer name and email
-are required.
+**Option 2: `customerRelationSlug` only.** Give a `customer`, or a name and an email in `customerInfo`.
+Nothing is copied: an invoice created with only a `customer` has empty customer fields.
 
-### Collection Slugs and Extensions
+**Option 3: neither.** There is no `customer` field. `customerInfo.name`, `customerInfo.email` and the
+address fields `line1`, `city`, `postalCode` and `country` are required.
 
-Each entry under `collections` is a slug string or an object:
+### Collection slugs and extensions
 
 ```typescript
 billingPlugin({
   collections: {
-    payments: 'transactions',
+    payments: 'billing-payments',
     invoices: {
       slug: 'bills',
-      extend: (config) => ({
-        ...config,
-        fields: [...config.fields, { name: 'customMessage', type: 'textarea' }],
+      extend: (collection) => ({
+        ...collection,
+        fields: [...collection.fields, { name: 'customMessage', type: 'textarea' }],
       }),
     },
-    refunds: { slug: 'chargebacks', access: { create: isStaff } },
+    refunds: { access: { create: isFinance } },
   },
 })
 ```
 
 `extend` receives the finished collection config and runs last, so it can change fields, hooks,
-admin options and access.
+admin options and access. Spread the existing hooks when adding your own, as in
+[React to a paid payment](#react-to-a-paid-payment): dropping them removes the plugin's behaviour.
 
-### Access Control
+### Access control
 
-The `payments`, `invoices` and `refunds` collections are **admin-only by default**: a request is allowed
-only when `req.user` signed in through the collection Payload uses for its admin panel
-(`admin.user`, normally `users`). This governs REST, GraphQL and the admin panel. The plugin's own
-code (webhooks, providers, `refundPayment`, the sweeps) uses the Local API without a user and is not
-affected.
+The default for `read`, `create`, `update` and `delete` on all three collections: the request's
+user signed in through the admin collection (`admin.user`). Anonymous requests and users of other
+auth collections are denied. API-key users of the admin collection count as its users. This covers
+REST, GraphQL and the admin panel. The plugin's own work (webhooks, providers, `refundPayment`, the
+refund jobs) uses the Local API without a user and is not affected.
 
-> **If customers sign up in the same collection as your staff** (for example a single `users`
-> collection with roles), the default cannot tell them apart and every customer would be allowed.
-> Set `access` yourself. Without it a signed-in customer could `PATCH` their own payment to
-> `succeeded`, read every invoice (names, emails, addresses) and reserve refund payouts.
+> If customers sign up in the same collection as your staff, the default lets every customer in.
+> See [Security and production](#security-and-production).
 
-Set per-operation access with the `access` option of each collection. An override replaces only the
-operation it names; the others keep the default:
+`access` replaces the operations it names. The others keep the default:
 
 ```typescript
-const isStaff = ({ req }) => req.user?.role === 'staff'
+import type { Access } from 'payload'
+
+const isStaff: Access = ({ req }) => req.user?.role === 'staff'
 
 billingPlugin({
   collections: {
     payments: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
-    invoices: { access: { read: isStaff } },       // create/update/delete stay admin-only
-    refunds: { slug: 'chargebacks', access: { create: isStaff } },
+    invoices: { access: { read: isStaff, create: isStaff, update: isStaff, delete: isStaff } },
+    refunds: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
   },
 })
 ```
 
-API-key users of the admin collection are treated like its other users. Passing `undefined` for an
-operation keeps the default.
+Creating a refund reserves a payout, and with [refund jobs](#refund-jobs) sends it, so keep
+`refunds.create` to staff.
+
+To let customers from their own auth collection read their invoices and payments, return a query
+from `read`. Payments have no customer field. They are reached through their invoice:
+
+```typescript
+billingPlugin({
+  customerRelationSlug: 'customers',
+  collections: {
+    invoices: {
+      access: {
+        read: ({ req }) => {
+          if (!req.user) return false
+          if (req.user.collection === 'users') return true
+          return { customer: { equals: req.user.id } }
+        },
+      },
+    },
+    payments: {
+      access: {
+        read: ({ req }) => {
+          if (!req.user) return false
+          if (req.user.collection === 'users') return true
+          return { 'invoice.customer': { equals: req.user.id } }
+        },
+      },
+    },
+  },
+})
+```
+
+A customer who can read a payment can read all of it, `providerData` and `returnToken` included.
+
+### Refund hooks
+
+```typescript
+billingPlugin({
+  hooks: {
+    onRefundSucceeded: async ({ refund, payment, payload, req }) => { /* tell the buyer */ },
+    onRefundFailed: async ({ refund, payment, payload, req }) => { /* alert staff: refund.failureReason */ },
+    onRefundStatusChange: async ({ refund, previousStatus }) => {},
+  },
+})
+```
+
+| Hook | Called when |
+|---|---|
+| `onRefundStatusChange` | A refund is created (`previousStatus` is `null`) or its status changes |
+| `onRefundSucceeded` | A refund reaches `succeeded` |
+| `onRefundFailed` | A refund reaches `failed` |
+
+Each receives `{ refund, previousStatus, payment, payload, req }`. `payment` is the refunded
+payment at depth 0, or `null` when it no longer exists. `refund.metadata` is yours to fill, for
+example with the order lines being refunded, and is there in every hook.
+
+- A hook runs once per change of status, however the refund was changed: `refundPayment`, a
+  webhook, the admin panel, REST.
+- **It runs before the refund's transaction commits.** On a database with transactions, an email
+  sent from the hook can go out for a refund that is rolled back afterwards. Queue a Payload job
+  with the `req` you receive, as in [React to a paid payment](#react-to-a-paid-payment), and send
+  the email from the job.
+- An error thrown by a hook is logged and the refund is kept. The exception is a Payload call made
+  with that `req` that fails: Payload has rolled the transaction back by then, so the whole
+  request fails.
+
+### Refund jobs
+
+`refundJobs` sends reserved refunds through
+[Payload's jobs queue](https://payloadcms.com/docs/jobs-queue/overview). It is off by default.
+
+```typescript
+billingPlugin({
+  refundJobs: true, // or { queue: 'billing', sweepSchedule: '*/5 * * * *' }
+})
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `queue` | `string` | `'default'` | The queue both tasks run in |
+| `sweepSchedule` | `string \| false` | `'*/5 * * * *'` | Cron for the sweep task. With `false` the task is registered without a schedule and runs only when you queue it: `payload.jobs.queue({ task: REFUND_SWEEP_TASK_SLUG, input: {} })` |
+
+It registers two tasks:
+
+- `billingProcessRefund` (`REFUND_TASK_SLUG`) sends one refund. It is queued, in the same
+  transaction, when a refund is created without a `providerId` or when `manual` is cleared on a
+  pending refund. `refundPayment` sends its refund itself and queues nothing.
+- `billingRefundSweep` (`REFUND_SWEEP_TASK_SLUG`) runs `processPendingRefunds` and then
+  `syncOpenRefunds`: it sends refunds left `pending` by a provider outage and polls refunds the
+  provider is still processing.
+
+**Your app has to run the queue**, or refunds stay `pending`. Use `jobs.autoRun` on a long-running
+server, or call `GET /api/payload-jobs/run` from a cron on serverless hosting. Both also queue the
+scheduled sweep.
+
+The option adds Payload's `payload-jobs` collection, and `payload-job-stats` for the schedule, so
+create and run a migration on Postgres and SQLite.
+
+### Environment variables
+
+The plugin reads these itself:
+
+| Variable | Used for |
+|---|---|
+| `PAYLOAD_SERVER_URL`, `PAYLOAD_PUBLIC_SERVER_URL`, `SERVER_URL`, `NEXT_PUBLIC_SERVER_URL` | The site's public origin, in that order, for the Mollie webhook URL and the test checkout. See [Server URL](#server-url) |
+| `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost |
+| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's logger, for example `debug`. Defaults to `info` |
+| `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` | `true` or `1` silences the startup warning on a database without transactions |
+
+The examples in this README read the following, but the names are yours to choose, because you
+pass the values in the config:
+
+| Variable | Passed to |
+|---|---|
+| `MOLLIE_API_KEY` | `mollieProvider({ apiKey })` |
+| `STRIPE_SECRET_KEY` | `stripeProvider({ secretKey })` |
+| `STRIPE_WEBHOOK_SECRET` | `stripeProvider({ webhookSecret })` |
 
 ## Collections
+
+All three collections are in the **Billing** group of the admin panel, with Payload's standard list
+and edit views. Amounts are integers in the currency's smallest unit: cents for EUR and USD, whole
+units for currencies without decimals such as JPY.
 
 ### Payments
 
 | Field | Notes |
-|-------|-------|
-| `provider` | `'stripe' \| 'mollie' \| 'test'` |
-| `providerId` | The provider's payment id |
-| `status` | `pending`, `processing`, `succeeded`, `failed`, `canceled`, `refunded`, `partially_refunded` |
-| `amount` / `currency` | Integer in the smallest currency unit / ISO 4217 code (stored uppercase) |
-| `description`, `metadata` | Free text / JSON. Stripe receives `metadata` too |
-| `checkoutUrl` | Where to send the customer (Mollie, test), read-only |
-| `redirectUrl` | Per-payment return URL. `{returnToken}` is filled in |
-| `returnToken` | Random token set on create, read-only |
-| `invoice` | Linked invoice |
-| `providerData` | `{ raw, timestamp, provider }`: the provider's response, read-only |
-| `refunds` | The payment's refunds as a [join](#reading-a-payments-refunds): `{ docs, hasNextPage }`, computed on read, not stored |
-| `version` | Bumped on every update for optimistic locking |
+|---|---|
+| `provider` | `'stripe'`, `'mollie'` or `'test'`. Required |
+| `providerId` | The provider's payment id. Set by the plugin. Unique |
+| `status` | See [How a payment moves](#how-a-payment-moves). Defaults to `pending` |
+| `amount`, `currency` | Required. `currency` is checked on create only |
+| `description` | Text, sent to the provider |
+| `checkoutUrl` | Where to send the customer (Mollie, test). Read-only in the admin panel |
+| `redirectUrl` | Where the customer goes afterwards, `{returnToken}` filled in |
+| `returnToken` | Random token set on create. Read-only. Payments created before version 0.4.0 have none |
+| `invoice` | The invoice this payment pays |
+| `metadata` | JSON, yours |
+| `providerData` | The provider's last response. Read-only in the admin panel |
+| `refunds` | The payment's refunds, read from the refunds collection. See below |
+| `version` | A counter the plugin raises on every update and uses to detect two provider updates arriving at once. Not related to Payload's document versions. Leave it out of your own updates |
 
-- Creating a payment calls the provider's `initPayment`. An invalid amount or currency is rejected.
-- When a payment becomes `succeeded`, its linked invoice is marked `paid`.
-- Provider webhooks never move a settled payment back: `succeeded` only moves on to the refund
-  statuses, and `failed` / `canceled` only to `succeeded` (Stripe allows a retry after a failed
-  attempt). Status writes are version-checked, and the check is a conditional write in the
-  database: of two webhooks that read the same payment at the same moment, one is written and the
-  other is refused. That holds on Postgres, SQLite and MongoDB, with or without transactions.
-- Redirect URL priority: `payment.redirectUrl` > the provider's `redirectUrl` / `returnUrl` > the
-  provider's default.
-
-#### Reading a payment's refunds
-
-`payment.refunds` is a Payload [join field](https://payloadcms.com/docs/fields/join) on the refunds
-collection's `payment` relationship. Nothing is stored on the payment: every read looks the refunds
-up, so the list always matches the refunds collection.
+`payment.refunds` is a Payload [join field](https://payloadcms.com/docs/fields/join) on the refunds'
+`payment` relationship. Nothing is stored on the payment.
 
 ```typescript
 const payment = await payload.findByID({ collection: 'payments', id, depth: 0 })
-payment.refunds // { docs: [refundId, …], hasNextPage: false }, oldest first
+payment.refunds // { docs: [refundId, ...], hasNextPage: false }, oldest first
 
-// Refund documents instead of ids: depth 1 or higher
-// More than 10, or all of them: ask for another limit (0 = no limit)
+// Refund documents instead of ids: depth 1 or higher. All of them: limit 0.
 const full = await payload.findByID({
   collection: 'payments',
   id,
@@ -343,532 +1092,194 @@ const full = await payload.findByID({
 })
 ```
 
-- `docs` holds at most 10 refunds unless the read sets `joins.refunds.limit`; `hasNextPage` is
-  `true` when there are more. `joins.refunds` also takes `sort`, `where`, `page` and `count`
-  (which adds `totalDocs`). Over REST: `?joins[refunds][limit]=0`.
-- `docs` are ids at `depth: 0` and refund documents from `depth: 1`.
-- The field is missing from the document that `payload.create` and `payload.update` return, and
-  therefore from `doc` in your own `afterChange` hooks, and from reads with `joins: false` or a
-  `select` that leaves it out. Read the payment again, or query the refunds collection:
-  `payload.find({ collection: 'refunds', where: { payment: { equals: id } } })`.
-- It cannot be written. `refunds` in the data of a create or update is ignored; a refund belongs
-  to a payment through its own `payment` field.
-- Payments can be queried by their refunds: `where: { 'refunds.status': { equals: 'failed' } }`.
-
-The plugin itself never reads this field: refund totals, the refundable amount and the payment's
-`refunded` / `partially_refunded` status are computed from the refunds collection.
-
-**Finding the payment on your return page (`{returnToken}`).** The return URL is sent to the
-provider while the payment is being created, before it has a database id, so there is no
-`{paymentId}` placeholder. Instead every payment gets a random `returnToken` on create (32 random
-hex characters, unique, stored on the payment), and the plugin replaces `{returnToken}` in the
-redirect URL with it. This works in `payment.redirectUrl` and in the provider config's
-`redirectUrl` (Mollie) / `returnUrl` (Stripe, test provider).
-
-```typescript
-// On https://example.com/thank-you?t=...
-const { docs } = await payload.find({
-  collection: 'payments',
-  where: { returnToken: { equals: token } },
-  limit: 1,
-})
-```
-
-The plugin always generates the token itself: a `returnToken` passed on create is replaced, and an
-update cannot change it. Payments created before this feature have no token.
-
-Treat the token as a bearer secret for that one payment. Anyone who has the return URL can use it,
-and it also ends up in browser history, server logs and the provider's dashboard. On the return
-page, show only what the customer may see (for example the status), and don't expose the whole
-payment document on a public endpoint keyed only by the token. The stored `redirectUrl` already
-has the token filled in.
+- `docs` holds at most 10 refunds unless the read sets `joins.refunds.limit`. `hasNextPage` tells
+  whether there are more. `joins.refunds` also takes `sort`, `where`, `page` and `count`. Over
+  REST: `?joins[refunds][limit]=0`.
+- The field is missing from the document that `payload.create` and `payload.update` return, so
+  also from `doc` in your `afterChange` hooks, and from reads with `joins: false` or a `select`
+  that leaves it out. Read the payment again, or query the refunds collection by `payment`.
+- It cannot be written. A refund belongs to a payment through its own `payment` field.
+- Payments can be queried by it: `where: { 'refunds.status': { equals: 'failed' } }`.
 
 ### Invoices
 
 | Field | Notes |
-|-------|-------|
-| `number` | Unique. Generated as `INV-<unix ms>` when blank |
-| `customer` | Relationship, when `customerRelationSlug` is set |
+|---|---|
+| `number` | Unique. Generated as `INV-<unix time in ms>` when left blank |
+| `customer` | Relationship to your customers collection. Only with `customerRelationSlug` |
 | `customerInfo` | `{ name, email, phone?, company?, taxId? }` |
-| `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }` (ISO 3166-1 alpha-2) |
-| `status` | `draft`, `open`, `paid`, `void`, `uncollectible` |
-| `currency` | ISO 4217 |
-| `items[]` | `{ description, quantity, unitAmount, totalAmount }`. `totalAmount` = quantity × unitAmount |
+| `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |
+| `status` | `draft` (default), `open`, `paid`, `void`, `uncollectible` |
+| `currency` | ISO 4217 code. Defaults to `USD` |
+| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is at least 1, `unitAmount` at least 0. `totalAmount` is calculated |
 | `subtotal` | Sum of the items' `totalAmount`. Calculated |
-| `discountAmount` | Optional discount in cents, from 0 up to `subtotal`. Defaults to 0 |
-| `taxAmount` | Tax in cents. Defaults to 0 |
-| `amount` | `subtotal` − `discountAmount` + `taxAmount`. Calculated |
+| `discountAmount` | From 0 up to `subtotal`. Defaults to 0 |
+| `taxAmount` | Defaults to 0 |
+| `amount` | `subtotal` - `discountAmount` + `taxAmount`. Calculated |
 | `dueDate` | Defaults to 30 days after creation |
 | `paidAt` | Set when the status becomes `paid` |
-| `payment` | Linked payment. Linking on create also sets the payment's `invoice` |
-| `notes`, `metadata` | Free text / JSON |
+| `payment` | Linked payment. Shown in the admin panel once the invoice is paid |
+| `notes`, `metadata` | Text and JSON, yours |
 
-When an invoice is marked `paid`, its linked payment becomes `succeeded`, unless the provider has
-already reported a final status for it.
-
-To show a discount, keep the items at their normal prices and set `discountAmount`. An invoice
-whose discount is larger than its subtotal is refused, so `amount` cannot become negative through
-a discount. Item `unitAmount` values cannot be negative. The plugin does not calculate tax: work
-out `taxAmount` on the discounted amount yourself. Providers are charged whatever `amount` you pass
-when creating the payment, so pass `invoice.amount` to charge the discounted total.
-
-```typescript
-const invoice = await payload.create({
-  collection: 'invoices',
-  data: {
-    customerInfo: { name: 'Acme Corp', email: 'billing@acme.com' },
-    billingAddress: { line1: '123 Business Blvd', city: 'Amsterdam', postalCode: '1011 AA', country: 'NL' },
-    currency: 'EUR',
-    items: [
-      { description: 'Website development', quantity: 40, unitAmount: 15000 },
-      { description: 'Hosting (annual)', quantity: 1, unitAmount: 50000 },
-    ],
-    discountAmount: 50000, // optional
-    taxAmount: 126000,
-    status: 'open',
-  },
-})
-// subtotal 650000, amount 650000 − 50000 + 126000 = 726000
-
-await payload.create({
-  collection: 'payments',
-  data: { provider: 'mollie', amount: invoice.amount, currency: invoice.currency, invoice: invoice.id },
-})
-```
+Updating an invoice to `paid` moves a linked `pending` or `processing` payment to `succeeded`. An
+invoice created as `paid` leaves its payment alone.
 
 ### Refunds
 
 | Field | Notes |
-|-------|-------|
+|---|---|
 | `payment` | Required |
-| `amount` / `currency` | Cents / ISO 4217 |
-| `status` | `pending`, `processing`, `succeeded`, `failed`, `canceled` |
+| `amount`, `currency` | Required when recording. For a refund the plugin sends, they default to the refundable remainder and the payment's currency |
+| `status` | `pending` (default), `processing`, `succeeded`, `failed`, `canceled` |
 | `reason` | `duplicate`, `fraudulent`, `requested_by_customer`, `other` |
-| `providerId` | The provider's refund id, set when the provider accepts the refund |
-| `idempotencyKey` | Generated if not given. Sent to the provider so retries never pay out twice |
-| `failureReason` | Why the provider failed or canceled the refund |
-| `manual` | Record only: never sent or polled by the plugin (see below) |
-| `description`, `metadata`, `providerData` | |
+| `providerId` | The provider's refund id. Unique. Set when the provider accepts the refund, or by you to record one |
+| `idempotencyKey` | Unique. Generated for a refund the plugin sends, unless given. Sent to the provider |
+| `failureReason` | Why the refund failed or was canceled. Anyone who can read refunds can read it |
+| `manual` | A record only: never sent or polled |
+| `description` | Text. Sent to Mollie as the refund's description |
+| `metadata` | JSON, yours. An object is sent to Mollie as the refund's metadata. The test provider reads `testScenario` from it |
+| `providerData` | The provider's last response |
 
-The payment's status follows its succeeded refunds (`partially_refunded` / `refunded`). A refund
-created without a `providerId` is a reservation that the plugin **sends to the provider** (Mollie
-and the test provider) through `refundPayment`, the [refund jobs](#refunds-from-the-admin-panel) or
-`processRefund` / `processPendingRefunds`.
+Mollie's refund statuses `queued`, `pending` and `processing` become `processing`, `refunded`
+becomes `succeeded`, and `failed` and `canceled` keep their names.
 
-## Issuing a Refund
+## API reference
 
-`refundPayment` makes the payment's provider carry out a refund (Mollie:
-`POST /v2/payments/{id}/refunds`):
+From `@xtr-dev/payload-billing`:
 
-```typescript
-import { refundPayment } from '@xtr-dev/payload-billing'
+| Function | Arguments | Returns | Throws when |
+|---|---|---|---|
+| `billingPlugin` | `config?: BillingPluginConfig` | A Payload plugin | |
+| `testProvider` | `config: TestProviderConfig` | A provider, or `undefined` when `enabled` is `false` | |
+| `refundPayment` | `payload`, `{ paymentId, amount?, description?, reason?, metadata?, idempotencyKey? }` | `Promise<Refund>`, see [Issue a refund](#issue-a-refund) | The payment does not exist or is not refundable, the amount is too high, the provider cannot issue refunds, or the key was used for a different refund |
+| `processRefund` | `payload`, `refundId` | `Promise<Refund>`. Sends one `pending` refund. A refund that has a `providerId`, is not `pending` or is `manual` is returned unchanged | The refund does not exist, or was created in a transaction that has not committed |
+| `processPendingRefunds` | `payload` | `Promise<Refund[]>`: the refunds it processed, oldest first, whatever their outcome. Sends every `pending`, non-manual refund without a `providerId`. One that throws is logged, stays `pending` and is left out | |
+| `syncPaymentRefunds` | `payload`, `payment: Payment` | `Promise<Refund[]>`: the payment's refunds as the provider reports them, created or updated. `[]` for a provider without `fetchRefunds` | The provider call fails |
+| `syncOpenRefunds` | `payload` | `Promise<void>`. Runs `syncPaymentRefunds` for every payment with a `processing`, non-manual refund that has a `providerId` | A provider call fails |
+| `syncPaymentFromProvider` | `payload`, `paymentId` | `Promise<Payment>`: the payment as stored afterwards | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (only Mollie has) |
+| `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md) | |
+| `getPluginLogger` | `payload` | The plugin's logger: a child of `payload.logger` at the level in `PAYLOAD_BILLING_LOG_LEVEL` | |
+| `createContextLogger` | `payload`, `context: string` | `{ debug, info, warn, error }` that prefix messages with `[context]` | |
 
-const refund = await refundPayment(payload, {
-  paymentId: payment.id,          // our payment id
-  amount: 1000,                   // cents; omit to refund what is still refundable
-  description: 'Event sold out',
-  reason: 'other',
-  idempotencyKey: `order-${order.id}-sold-out`, // optional but recommended
-})
-refund.providerId  // 're_…' from Mollie
-refund.status      // 'processing' until Mollie settles it, then 'succeeded' | 'failed'
-```
+The refund and sync functions also throw when `billingPlugin` is not in that Payload instance's
+config, or is `disabled`. A `pending` refund whose provider cannot
+issue refunds is stored as `failed` by `processRefund` and `processPendingRefunds`, which calls
+`onRefundFailed`.
 
-- **Reserve, verify, send:** `refundPayment` first creates the refund document (a committed
-  *reservation*), then re-checks it against every other pending, processing or succeeded refund of
-  the payment, and only then calls the provider. A refund that would exceed the payment is marked
-  `failed` (`onRefundFailed` fires) and the provider is never called. Of two concurrent refunds
-  that together exceed the payment at least one always fails; in a true tie both fail, so retry
-  one. This needs no database transactions or locks, but it does need a committed write to be visible
-  to the next read: true for a single primary at read-committed or stronger, **not** for lagging
-  read replicas or Mongo reads from secondaries. If your Payload reads go to a replica, two
-  concurrent refunds can both pass verification; point Payload at the primary. The tests run on
-  SQLite, Postgres and a MongoDB replica set. Creating a `pending` refund document by hand **only reserves it**: send it with
-  `processRefund(payload, refund.id)`, let `processPendingRefunds` pick it up, or turn on
-  [`refundJobs`](#refunds-from-the-admin-panel).
-- **Call it outside your own transaction:** `refundPayment`, `processRefund` and
-  `processPendingRefunds` take no `req`, because they must work on committed data: the reservation
-  has to be visible to other requests before the provider is asked to pay, and a payout cannot be
-  rolled back. Call them after your transaction has committed, not from a hook of the request
-  that is still saving your order. Inside an open transaction the refund would be paid even if
-  that transaction rolls back afterwards, and on Postgres the call waits forever if the
-  transaction has changed the payment being refunded. To make a refund part of your own
-  transaction, create the refund document with your `req` instead (`payload.create({ collection:
-  'refunds', data, req })`) with [`refundJobs`](#refunds-from-the-admin-panel) on: the job is
-  queued in the same transaction and sends the refund once it has committed. Without `refundJobs`,
-  call `processRefund` after the commit; before it, the refund is not found.
-- **Validation:** the payment must be `succeeded` / `partially_refunded`, and the amount may not
-  exceed what is left after pending, processing and succeeded refunds.
-- **Status:** Mollie's `queued`/`pending`/`processing` map to `processing`, `refunded` to
-  `succeeded`. Mollie calls the payment webhook when a refund changes, and the plugin syncs the
-  payment's refunds from it (refunds made in the Mollie dashboard are recorded too). Statuses only
-  move forward, so a late webhook can't undo a later state. Without webhooks, poll with
-  `syncOpenRefunds(payload)`.
-- **Payment status:** follows the succeeded refunds (`partially_refunded` / `refunded`). Mollie keeps
-  reporting such a payment as `paid`; the webhook no longer resets it to `succeeded`. Refunds of one
-  payment that succeed at the same moment are all counted: in a database transaction the request
-  that settles a refund first writes the payment (only its `updatedAt`), so a second request waits
-  for the first on Postgres, and is aborted with a write conflict on MongoDB. `refundPayment` and
-  `processRefund` run that request again themselves. Your own `payload.update` of a refund's
-  status can get that write conflict on MongoDB; repeat it. The wait on Postgres assumes the
-  default isolation level, read committed.
-- **Idempotency:** every refund has an `idempotencyKey` (yours, or generated) that is sent to
-  Mollie as `Idempotency-Key` and stored in the refund's metadata, and `refundPayment` with a key
-  you've used returns the existing refund, also when several calls with that key run at the same
-  time (on every database, MongoDB replica sets included). A webhook + sweep retry can't pay out
-  twice.
-- **Provider errors:** a 4xx rejection stores the refund as `failed` with `failureReason`; a network
-  or 5xx error leaves it `pending` for `processPendingRefunds(payload)` (run it from a cron/job).
-- **Sweeps:** `processPendingRefunds` and `syncOpenRefunds` work through every matching refund,
-  oldest first, not just one page. `syncOpenRefunds` only polls `processing` refunds with a
-  `providerId` (the only ones the provider can still move on). `processPendingRefunds` returns the
-  refunds it processed. One whose processing throws is logged, stays `pending` for the next run
-  and is not returned; the refunds after it are still handled. A `pending` refund without a
-  `providerId` whose provider cannot issue refunds (one that 0.9.0 or earlier left behind for a
-  Stripe payment) is stored as `failed` with a `failureReason`, which frees its amount and calls
-  `onRefundFailed`.
-- **Manual refunds:** tick `manual` on a refund (field in the admin sidebar, or `manual: true` on
-  create) to keep it as a record only: `processRefund`, `processPendingRefunds` and
-  `syncOpenRefunds` skip it, so it is never paid out by the plugin. Use it for refunds handled by
-  hand or to hold one back; untick it to let the next sweep send it. A manual refund still counts
-  against what can be refunded while it is `pending` / `processing` / `succeeded`. It only stops
-  the plugin from *sending* or *polling* it: a manual refund with a `providerId` is still updated
-  when the payment's webhook or `syncPaymentRefunds` reports that refund. Anyone who can update
-  refunds can clear `manual` (and so release it to the sweep): restrict it together with
-  `providerId`, e.g. with field-level access via `collections.refunds.extend`.
+Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `TEST_REFUND_SCENARIOS`.
 
-### Refunds from the admin panel
+From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)`.
 
-A refund created in the admin panel (Billing > Refunds > Create), over REST or with
-`payload.create` is only a reservation. `refundJobs` is **opt-in** (off by default): without it
-nothing sends that refund until you call `processRefund` or `processPendingRefunds` yourself. Set
-it to have the plugin send the refund through
-[Payload's jobs queue](https://payloadcms.com/docs/jobs-queue/overview), which your app must run
-(see below):
+From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)` and
+`mapMollieStatusToPaymentStatus(status: string)`, which returns the `Payment.status` for a Mollie
+payment status, as in the [table above](#how-a-payment-moves).
 
-```typescript
-billingPlugin({
-  refundJobs: true, // or { queue: 'billing', sweepSchedule: '*/5 * * * *' }
-})
-```
+Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
+`RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
+`CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundHook`,
+`RefundHookArgs`, `PaymentProvider`, `ProviderData`, `InitPayment`, `ProviderRefund`,
+`ProviderRefundRequest`, `StripeProviderConfig`, `MollieProviderConfig`, `TestProviderConfig`,
+`AdvancedTestProviderConfig`, `TestProviderConfigResponse`, `PaymentScenario`, `PaymentOutcome`,
+`PaymentMethod`, `RefundScenarioId`.
 
-- Creating a refund without a `providerId` (or clearing `manual` on a pending one) queues a
-  `billingProcessRefund` job (`REFUND_TASK_SLUG`) in the same transaction. The job runs
-  `processRefund`, which does the same reserve, verify, send as `refundPayment`. `refundPayment`
-  sends the refund itself and queues nothing.
-- A `billingRefundSweep` task (`REFUND_SWEEP_TASK_SLUG`) runs `processPendingRefunds` and
-  `syncOpenRefunds` every 5 minutes by default (`sweepSchedule`; `false` registers it unscheduled).
-  It retries refunds left `pending` by a provider outage and polls refunds the provider is still
-  processing.
-- Both tasks use the `default` queue unless you set `queue`. The plugin only queues the jobs: your
-  app has to **run** that queue, or refunds stay `pending`. Do so either with `jobs.autoRun` on a
-  long-running server or with a cron calling `GET /api/payload-jobs/run` (serverless). That call also queues the scheduled sweep.
-- This adds Payload's `payload-jobs` collection (and `payload-job-stats` for the schedule), so run
-  a migration on Postgres/SQLite.
+There are no `/client` or `/rsc` entry points.
 
-**Access:** refunds are admin-only by default (see [Access Control](#access-control)). Creating a
-refund reserves a real payout (or, with a `providerId`, marks it `succeeded`), so if you open
-`collections.refunds.access.create` keep it limited to staff.
+## Databases and transactions
 
-**Hooks** (e.g. to email the buyer and alert staff). They run once per status transition, inside
-the request that changes the refund and before its transaction commits, so pass the `req` they
-receive to any Payload call that should be part of it. An error thrown in one is logged and does
-not roll the refund back, with one exception: a Payload call made with that `req` that fails has
-already rolled the transaction back, and then the request fails (see
-[Transactions](#transactions)).
+The plugin keeps documents in step by writing several of them in one request: a refund that
+succeeds updates its payment, a payment that succeeds marks its invoice paid. These writes use the
+request that triggered them.
 
-```typescript
-billingPlugin({
-  hooks: {
-    onRefundSucceeded: async ({ refund, payment, payload }) => { /* email the buyer */ },
-    onRefundFailed: async ({ refund, payment, payload }) => { /* alert staff: refund.failureReason */ },
-    onRefundStatusChange: async ({ refund, previousStatus }) => {},
-  },
-})
-```
+| Database | Transactions |
+|---|---|
+| Postgres | Yes |
+| MongoDB | Only as a replica set (a single node is enough) with `replicaSet` in the connection URL |
+| SQLite | Only when the adapter is given `transactionOptions` |
 
-`refund.metadata` is yours to fill (e.g. the line items refunded, for partial refunds) and is
-available in every hook.
+**With transactions**, the related writes are committed or rolled back together with the document
+being saved. If one of them fails, the request fails and nothing is stored.
 
-**Test provider:** pick the outcome per refund with `metadata: { testScenario }`:
-`refund-success` (default), `refund-processing` (settle it with
-`POST /api/payload-billing/test/refund` `{ refundId, outcome: 'succeeded' | 'failed' }`),
-`refund-failed` (provider reports it failed) and `refund-rejected` (provider rejects the request).
-
-Providers implement this with the optional `refundPayment` and `fetchRefunds` members of
-`PaymentProvider`.
-
-### Recording a Refund
-
-A refund that already has a `providerId` is only recorded, not sent to the provider:
-
-```typescript
-await payload.create({
-  collection: 'refunds',
-  data: {
-    payment: payment.id,
-    amount: 1000,
-    currency: payment.currency,
-    providerId: 're_from_provider',
-    status: 'succeeded',
-    reason: 'requested_by_customer',
-  },
-})
-// The payment becomes 'partially_refunded' (or 'refunded' for the full amount)
-```
-
-## Transactions
-
-The collection hooks keep related documents in step: a refund that succeeds moves its payment to
-`partially_refunded` / `refunded`, an invoice created with a `payment` links that payment back, and
-a payment and its invoice mark each other paid. These writes use the
-request that triggered them, so on a database with transactions (Postgres, MongoDB on a replica
-set, SQLite with `transactionOptions`) they are committed or rolled back together with the
-document being saved.
-
-If one of these writes fails there, the whole request fails and nothing is stored: Payload rolls
-the transaction back as soon as an operation in it fails, so there is no saved document left to
-return. On a database without transactions (SQLite by default, MongoDB without a replica set) the
-failure is logged and the document you saved is kept, as before.
-
-Because that second case leaves related documents out of step, the plugin checks at startup
-whether the database has transactions and logs one warning with `payload.logger.warn` when it has
-none, for example on SQLite:
+**Without transactions**, a related write that fails is logged and the document you saved is kept.
+That can leave a `succeeded` payment with an unpaid invoice. The plugin checks for this when
+Payload starts and logs one warning, for example on SQLite:
 
 ```
 Writes spanning several documents are not atomic on this database (SQLite). Reported for: @xtr-dev/payload-billing. Set PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING=true to silence this warning.
 ```
 
-On MongoDB the warning says that a replica set (a single node is enough) with `replicaSet` in the
-connection URL enables transactions. If you run without transactions on purpose, set the
-environment variable `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` to `true` or `1`. The check opens
-a transaction and rolls it back at once, so it writes nothing, and when the check itself fails the
-plugin starts anyway. The check and the warning come from
-[`@xtr-dev/payload-tx`](https://github.com/xtr-dev/payload-tx), which is installed with the plugin;
-other plugins that use it share the one warning.
+The check opens a transaction and rolls it back, so it writes nothing, and the plugin starts even
+when the check itself fails. It comes from
+[`@xtr-dev/payload-tx`](https://github.com/xtr-dev/payload-tx), and other plugins that use it share
+the one warning.
 
-A related document that no longer exists is not such a failure. When a payment succeeds and its
-invoice has been deleted, when an invoice is marked paid (or created) and its payment is gone, or
-when a refund changes and its payment is gone, the plugin logs a warning, skips the update and
-saves your document; refund callbacks then get `payment: null`. This matters on MongoDB, which
-keeps the id of a deleted document in the documents that point at it. On Postgres and SQLite
-deleting an invoice clears `payment.invoice`, and a payment that has refunds cannot be deleted. A
-refund without a `providerId` still needs its payment: it is a request to pay money back, and is
-rejected when there is no payment to refund.
+**Two provider updates of one payment at the same moment.** When two webhooks, or a webhook and
+`syncPaymentFromProvider`, read the same payment at once, one of them is written and the other is
+refused and logged as a version conflict. This holds on Postgres, SQLite and MongoDB, with or
+without transactions. On other database adapters the plugin compares versions after reading again,
+which narrows the window but does not close it.
 
-On MongoDB two requests that change the same payment at the same time (two refunds of one payment
-that both succeed, for example) can collide: MongoDB aborts one of them with a write conflict
-instead of letting the later write silently overwrite the earlier one. `refundPayment`,
-`processRefund` and the refund sweeps handle that themselves: they wait briefly and try again, so
-parallel `refundPayment` calls with one idempotency key all return the same refund, and a
-provider's answer is stored even when another refund of the payment settles at that moment. Your
-own writes (`payload.update` on a payment or refund, a refund recorded with `payload.create`) are
-not retried for you: retry the failed request. Creating a refund does not write to its payment, so
-refunds that are only being reserved or recorded as `pending` / `processing` do not collide.
+**A related document that no longer exists** is not a failure. When a payment succeeds and its
+invoice is gone, when an invoice is marked paid and its payment is gone, or when a refund changes
+and its payment is gone, the plugin logs a warning, skips that update and saves your document.
+Refund hooks then get `payment: null`. This happens on MongoDB, which keeps the id of a deleted
+document in the documents that point at it. On Postgres and SQLite, deleting an invoice clears
+`payment.invoice`, and a payment that has refunds cannot be deleted.
 
-## Webhooks
+**Write conflicts on MongoDB.** Two requests that change the same payment at the same moment can
+collide, and MongoDB aborts one of them. `refundPayment`, `processRefund` and the refund sweeps
+wait and try again themselves. Your own `payload.update` of a payment or refund is not retried:
+repeat the request.
 
-| Provider | Endpoint | Notes |
-|----------|----------|-------|
-| Stripe | `POST /api/payload-billing/stripe/webhook` | Registered only with `webhookSecret`. Requests without a valid `stripe-signature` get a 400 |
-| Mollie | `POST /api/payload-billing/mollie/webhook` | Body `id=tr_…`. The plugin fetches the payment from Mollie rather than trusting the body |
+## Limits and known caveats
 
-**Stripe:** add the endpoint in Dashboard → Developers → Webhooks with the `payment_intent.*` and
-`charge.refunded` events, and set `STRIPE_WEBHOOK_SECRET`. Handled events:
-`payment_intent.succeeded`, `payment_intent.payment_failed` and `payment_intent.canceled` set the
-payment status, and `charge.refunded` sets `refunded` / `partially_refunded`. To test locally, run
-`stripe listen --forward-to localhost:3000/api/payload-billing/stripe/webhook`.
-
-**Mollie:** the webhook URL is passed per payment, so there is nothing to set up in the dashboard.
-To test locally, expose your app over HTTPS (e.g. `ngrok http 3000`) and use that URL as the
-server URL.
-
-After verification, webhooks answer 200 even when the payment is unknown or processing fails. The
-error is logged, and the response body stays generic.
-
-**Syncing without the webhook:** when a webhook never arrived (local development, an outage), pull
-the payment from the provider through the same code path the webhook uses (status update, invoice
-marked paid, refunds synced), e.g. from a cron job or a thank-you page:
-
-```typescript
-import { syncPaymentFromProvider } from '@xtr-dev/payload-billing'
-
-const payment = await syncPaymentFromProvider(payload, paymentId) // our payment id
-```
-
-It throws when the payment has no provider payment id yet or its provider cannot sync
-(currently only Mollie can). To only read a Mollie status the way the plugin does, use
-`mapMollieStatusToPaymentStatus` from `@xtr-dev/payload-billing/mollie`.
-
-## API Reference
-
-| Import | Exports |
-|--------|---------|
-| `@xtr-dev/payload-billing` | `billingPlugin`, `testProvider`, `refundPayment`, `processRefund`, `processPendingRefunds`, `syncPaymentRefunds`, `syncOpenRefunds`, `syncPaymentFromProvider`, `removeStoredPaymentRefunds`, `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `TEST_REFUND_SCENARIOS`, `getPluginLogger`, `createContextLogger` |
-| `@xtr-dev/payload-billing/stripe` | `stripeProvider` |
-| `@xtr-dev/payload-billing/mollie` | `mollieProvider`, `mapMollieStatusToPaymentStatus` |
-
-There are no `/client` or `/rsc` entry points: the plugin ships no React components. They held
-unwired demo components until 0.5.x and were removed.
-
-Types (from the main entry): `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
-`RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
-`CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundHook`,
-`RefundHookArgs`, `PaymentProvider`, `ProviderData`, `InitPayment`, `ProviderRefund`,
-`ProviderRefundRequest`, `StripeProviderConfig`, `MollieProviderConfig`, `TestProviderConfig`,
-`TestProviderConfigResponse`, `PaymentScenario`, `PaymentOutcome`, `PaymentMethod`,
-`RefundScenarioId`.
-
-A custom provider implements `PaymentProvider`:
-
-```typescript
-type PaymentProvider = {
-  key: string                                   // the value stored in payment.provider
-  initPayment: (payload, payment) => Partial<Payment> | Promise<Partial<Payment>>
-  onConfig?: (config, pluginConfig) => void     // e.g. register endpoints
-  onInit?: (payload) => void | Promise<void>
-  refundPayment?: (payload, request: ProviderRefundRequest) => Promise<ProviderRefund>
-  fetchRefunds?: (payload, payment) => Promise<ProviderRefund[]>
-  syncPayment?: (payload, pluginConfig, payment) => Promise<boolean>
-}
-```
+- Stripe: no refunds issued by the plugin, no status sync, no refund documents from webhooks, and
+  no status updates at all without `webhookSecret`.
+- The plugin does not compare a payment with its invoice, and an enabled test provider lets
+  anyone settle payments. See [Security and production](#security-and-production).
+- A webhook whose processing fails is answered with 200 and not retried by the provider. See
+  [Recover a missed webhook](#recover-a-missed-webhook).
+- Hooks run before the transaction commits, both your own `afterChange` hooks and the
+  [refund hooks](#refund-hooks).
+- The provider is called before Payload validates the payment's other fields and inserts the
+  document. A create that fails after that point, on a field that fails validation or on a
+  database error, leaves a payment at the provider that has no document.
+- Refund checks need Payload to read from the primary database, and at most 1000 refunds per
+  payment are counted.
+- Invoice numbers come from the clock. Two invoices created in the same millisecond get the same
+  number, and the second create fails on the unique `number`. Pass your own `number` if you create
+  invoices in parallel.
+- The test provider, and Mollie's default webhook URL, assume Payload's API is served under `/api`.
+- With Stripe, the `payloadPaymentId` key the plugin adds to the PaymentIntent's metadata is always
+  empty, because the PaymentIntent is created before the payment document has an id.
+- The `provider` field lists only the three built-in providers, see
+  [Custom providers](#custom-providers).
 
 ## Troubleshooting
 
-- **Payment status not updating:** check the webhook deliveries in the Stripe/Mollie dashboard,
-  check that the Stripe `webhookSecret` is set (without it there is no endpoint), and check that a
-  payment with that `providerId` exists. Resync a Mollie payment with
-  `syncPaymentFromProvider(payload, paymentId)`.
-- **Mollie "invalid URL":** Mollie needs public HTTPS URLs. Set a [server URL](#server-url), for
-  example an ngrok URL during development.
-- **Invoice not marked paid:** the payment needs `invoice` set and must reach `succeeded`.
-- **MongoDB, version 0.8.0 or 0.8.1, after upgrading from 0.7.0 or older: updating or deleting a
-  payment that has refunds fails with `Cannot set properties of undefined (setting '0')`:** the
-  payment still holds the refund list the old versions stored, and these two versions cannot
-  handle it. Upgrade, or remove the lists as described under [Upgrading](#upgrading).
-- **Postgres, version 0.7.0 or older: creating a refund or an invoice with `payment` set hangs, or
-  a refunded payment stays `succeeded`:** upgrade. Those versions updated the payment on a second
-  database connection, outside the request's transaction. That update waited for a row lock the
-  request itself held (the request never returns and two pool connections stay busy; with
-  `lock_timeout` set you get `canceling statement due to lock timeout` in the log and a payment
-  without the refund or invoice link), and the payment's status was derived without seeing the
-  refund being saved, so it never became `refunded` / `partially_refunded`. `refundPayment` calls
-  with the same idempotency key in parallel timed out for the same reason. The stale status also
-  happened on MongoDB replica sets. A payment left `succeeded` by an older version is corrected
-  the next time one of its refunds changes status.
-- **Test checkout says "session not found":** test sessions live in memory and are lost on restart.
-  Create a new payment.
+- **A payment stays `pending`.** Look at the webhook deliveries in the provider's dashboard. For
+  Stripe, check that `webhookSecret` is set: without it there is no endpoint. For Mollie, check
+  that the webhook URL is your public HTTPS address, then pull the payment with
+  `syncPaymentFromProvider`. The webhook finds the payment by its `providerId`.
+- **Mollie refuses the payment because of its URL.** The webhook URL or redirect URL is not a
+  public HTTPS address. Set the [server URL](#server-url), during development to your tunnel's URL.
+- **The invoice is not marked paid.** The payment needs its `invoice` set and has to reach
+  `succeeded`.
+- **`Provider <key> not found.`** The provider is not in `providers`, or it is the test provider
+  with `enabled: false`.
+- **`Billing plugin not initialized`.** `getPayload` was called with a config other than the one
+  the plugin is in, or the plugin is `disabled`.
+- **TypeScript asks for `status` on create.** `status` has a default on all three collections, but
+  Payload's generated types make it required. Pass it.
+- **Problems after upgrading.** See the
+  [upgrade notes](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md), which also
+  list errors specific to older versions.
 
-## Upgrading
+Set `PAYLOAD_BILLING_LOG_LEVEL=debug` for more detail in the log.
 
-### From 0.7.0 or older: `payment.refunds` is a join
+## Upgrading, contributing, license
 
-Up to 0.7.0 the payment stored a list of refund ids in `refunds`, which a hook rewrote for every
-new refund. It is now a join field (see [Reading a payment's refunds](#reading-a-payments-refunds)).
-No refund is lost: the refunds collection always had each refund's `payment`, and the join reads
-that.
-
-**Your code.** `payment.refunds` was an array of ids (or refund documents) and is now
-`{ docs, hasNextPage }`. Replace `payment.refunds` with `payment.refunds?.docs ?? []`, and mind the
-limit of 10 and the cases where the field is absent. Code that wrote the list can drop that write.
-
-**Postgres and SQLite.** The stored list lived in the `payments_rels` table (column `refunds_id`),
-which the schema no longer has. With migrations (production), create and run one after upgrading:
-
-```bash
-pnpm payload migrate:create payment_refunds_join
-pnpm payload migrate
-```
-
-The generated migration drops `payments_rels` (or only its `refunds_id` column, when you extended
-the payments collection with another relationship that uses the table) and with it the stored
-lists. Without the migration the table stays behind unused, which does no harm. In development,
-where the adapter pushes the schema, Payload asks you to confirm dropping the table.
-
-**MongoDB.** There is no schema to migrate, so payment documents written by 0.7.0 or older keep
-the stored array. What that means depends on the version you upgrade to:
-
-- **0.8.0 and 0.8.1: the arrays must be removed.** Reads through the Local API and REST are fine
-  (the join replaces the stored value), but a payment with a non-empty stored list cannot be
-  updated or deleted, cannot be read over GraphQL or with `joins: false`, and a refund or webhook
-  that changes its status fails. All of these end in `Cannot set properties of undefined (setting
-  '0')`. Run the cleanup below together with the deploy, or upgrade past 0.8.1.
-- **Versions after 0.8.1: the arrays are ignored.** The plugin takes a stored list out of every payment
-  it reads, so nothing fails and the join is all you see. The cleanup is optional: it only frees
-  the space the arrays take and keeps them out of database dumps and queries you run against
-  MongoDB yourself.
-
-`removeStoredPaymentRefunds` removes the arrays. Call it once after the upgrade, from a
-[migration](https://payloadcms.com/docs/database/migrations) or a one-off script:
-
-```typescript
-import { removeStoredPaymentRefunds } from '@xtr-dev/payload-billing'
-
-const removed = await removeStoredPaymentRefunds(payload)
-payload.logger.info(`Removed the stored refund list from ${removed} documents`)
-```
-
-- It unsets `refunds` on the documents of your payments collection (and `version.refunds` on their
-  stored versions, if you extended the collection with `versions`) and nothing else. No hook runs,
-  and `updatedAt` and `version` keep their values. No refund is touched.
-- It returns the number of documents it changed. A second run finds nothing and returns `0`, so
-  running it twice, or in a migration that is retried, is safe.
-- On Postgres and SQLite it does nothing and returns `0`.
-- The write goes to MongoDB directly, outside of a transaction of the caller.
-- Instances still running 0.7.0 keep writing the list, so run it once they are gone.
-
-On 0.8.0 or 0.8.1, which do not have the function, run the same statement yourself:
-`db.payments.updateMany({ refunds: { $exists: true } }, { $unset: { refunds: '' } })` in `mongosh`
-(`payments` is your payments collection).
-
-## Development
-
-```bash
-pnpm install
-pnpm dev            # demo app from dev/ on http://localhost:3000 (dev@payloadcms.com / test)
-pnpm test           # vitest (dev/*.spec.ts, SQLite)
-pnpm test:postgres  # the same tests on a Postgres server, see below
-pnpm test:mongo     # the same tests on a MongoDB replica set, see below
-pnpm typecheck
-pnpm lint
-pnpm test:pack      # build and check the packed exports
-```
-
-`pnpm test:postgres` needs a running Postgres server and `DATABASE_URI` set to a connection string
-for it. The user must be allowed to create databases: every Payload instance the tests start gets a
-database of its own, named `ptx_…`, and the run drops them afterwards. Nothing is written to
-the database named in the URI.
-
-```bash
-docker run --rm -d --name billing-test-postgres -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:16
-DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:postgres
-docker stop billing-test-postgres
-```
-
-The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
-its own request fails after a few seconds instead of hanging the run.
-
-`pnpm test:mongo` needs nothing running: without `DATABASE_URI` it starts a single-node MongoDB
-replica set with [mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server) (which
-downloads the server binary on first use) and stops it after the run. A replica set, because only
-then does Payload's MongoDB adapter use transactions, which is where the plugin behaves differently
-from the SQLite run. With `DATABASE_URI` set (also through `dev/.env`), the tests run on that server
-instead. The URL must then name the replica set (`?replicaSet=rs0`), and the run's databases
-(`ptx_…`) are left on the server, so use one you throw away. A test that cannot apply to one of the
-databases is skipped there, with a comment in the spec file saying why.
-
-The database setup of the tests comes from `@xtr-dev/payload-tx/testing`.
-
-See [dev/README.md](./dev/README.md) for the demo app. Pull request titles use conventional-commit
-form. Releases run from the manual Release workflow (xtr-dev/changelog), so don't bump the version
-in a PR.
-
-## Requirements
-
-- **PayloadCMS**: ^3.37.0
-- **Node.js**: ^18.20.2 || >=20.9.0
-- **Package Manager**: pnpm ^9 || ^10
-
-## License
-
-MIT
+- [UPGRADING.md](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md): what to do
+  when moving between versions.
+- [CONTRIBUTING.md](https://github.com/xtr-dev/payload-billing/blob/main/CONTRIBUTING.md): the demo
+  app and how to run the tests on each database.
+- License: MIT.

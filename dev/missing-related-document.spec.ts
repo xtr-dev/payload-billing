@@ -61,6 +61,8 @@ const createInvoiceFor = async (payment: Payment) =>
     collection: 'invoices',
     data: {
       billingAddress: { city: 'Example City', country: 'NL', line1: '1 Example Street', postalCode: '1234AB' },
+      // An invoice is USD unless told otherwise, and only a payment in its currency settles it
+      currency: payment.currency,
       customerInfo: { name: 'Missing documents', email: 'missing-documents@example.com' },
       items: [{ description: 'Item', quantity: 1, unitAmount: payment.amount }],
       payment: payment.id,
@@ -114,7 +116,7 @@ describe('a payment whose invoice was deleted', () => {
 })
 
 describe('an invoice whose payment was deleted', () => {
-  test('can be marked paid; a warning says no payment was updated', async () => {
+  test('can be marked paid; the payment is not looked for, so nothing is logged', async () => {
     const payment = await createPayment()
     const invoice = await createInvoiceFor(payment)
     await payload.delete({ id: payment.id, collection: 'payments' })
@@ -129,9 +131,8 @@ describe('an invoice whose payment was deleted', () => {
     expect(updated.status).toBe('paid')
     const stored = (await payload.findByID({ id: invoice.id, collection: 'invoices', depth: 0 })) as unknown as Invoice
     expect(stored.status).toBe('paid')
-    expect(warnings).toEqual([
-      `[Invoices Collection] Invoice ${invoice.id} was marked paid, but its payment ${payment.id} does not exist; no payment was updated`,
-    ])
+    // Marking an invoice paid never touches its payment, so a missing one goes unnoticed
+    expect(warnings).toEqual([])
   })
 })
 

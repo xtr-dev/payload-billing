@@ -22,7 +22,11 @@ const createPayload = () => {
   } as any
 }
 
-describe('invoice afterChange payment settlement', () => {
+// Marking an invoice paid says nothing about its linked payment: only the payment's provider
+// (webhook or sync), the test endpoints or an explicit update of the payment settle it. Up to
+// 0.9.x the invoice hook moved a pending or processing payment to `succeeded`, which made a
+// provider payment refundable that the provider had never collected.
+describe('invoice afterChange hook when an invoice is marked paid', () => {
   const hook = createInvoicesCollection({}).hooks!.afterChange![0] as any
 
   const runHook = async (paymentStatus: string) => {
@@ -43,24 +47,13 @@ describe('invoice afterChange payment settlement', () => {
     vi.clearAllMocks()
   })
 
-  test.each(['succeeded', 'failed', 'canceled', 'refunded', 'partially_refunded'])(
-    'preserves a provider-reported %s payment',
+  test.each(['pending', 'processing', 'succeeded', 'failed', 'canceled', 'refunded', 'partially_refunded'])(
+    'neither reads nor writes its %s payment',
     async (paymentStatus) => {
       const payload = await runHook(paymentStatus)
 
+      expect(payload.findByID).not.toHaveBeenCalled()
       expect(payload.update).not.toHaveBeenCalled()
     },
   )
-
-  test.each(['pending', 'processing'])('settles a %s payment', async (paymentStatus) => {
-    const payload = await runHook(paymentStatus)
-
-    expect(payload.update).toHaveBeenCalledWith({
-      collection: 'payments',
-      id: 'pay1',
-      data: { status: 'succeeded' },
-      // The hook's request, so the update joins the transaction of the request that triggered it
-      req: expect.objectContaining({ payload }),
-    })
-  })
 })

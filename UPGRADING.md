@@ -4,6 +4,39 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## From 0.9.1 or older
+
+### Marking an invoice paid no longer changes its payment
+
+Updating an invoice to `paid` used to move a linked `pending` or `processing` payment to
+`succeeded`. It leaves the payment alone now: a payment's status changes only through its provider
+(webhook or sync), the test provider, or an update of the payment itself.
+
+- If you mark invoices paid in your own code and relied on the payment following, update the
+  payment there too: `payload.update({ collection: 'payments', id, data: { status: 'succeeded' } })`.
+  Do that only for money you know the provider collected.
+- For an invoice settled outside the provider, such as a bank transfer, there is nothing to do. The
+  payment keeps the status it really has.
+- An `afterChange` hook on payments no longer runs when an invoice is marked paid by hand.
+
+### A payment marks its invoice paid only when it covers it
+
+A payment that becomes `succeeded` used to mark its linked invoice `paid` whatever its amount or
+currency. Now it does so when it is in the invoice's currency (letter case is ignored) and its
+`amount` is at least the invoice's `amount`, the total after discount and tax. Otherwise the
+payment is still `succeeded`, the invoice keeps its status, and a warning is logged:
+
+```
+Payment 12 (1 USD) succeeded, but does not cover its invoice 7 (10000 EUR); the invoice was not marked paid
+```
+
+- An invoice created without `currency` is in `USD`. A payment in another currency no longer
+  closes it, so set `currency` on the invoice.
+- A payment for less than `invoice.amount`, such as a deposit or the subtotal without tax, no
+  longer closes the invoice. There are no partial payments: an invoice links one payment. Charge
+  `invoice.amount`, or mark the invoice paid yourself.
+- Invoices that are already `paid` stay `paid`.
+
 ## From 0.9.0 or older
 
 These changes are in 0.9.1.

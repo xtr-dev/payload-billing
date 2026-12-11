@@ -29,9 +29,10 @@ const createPayload = () => {
     logger: {
       child: vi.fn(() => logger),
     },
-    // The linked invoice exists unless a test says otherwise; the afterChange hook looks it
-    // up before updating it.
-    findByID: vi.fn(({ id }) => Promise.resolve({ id })),
+    // The linked invoice exists, for the amount and in the currency of the payments these
+    // tests settle, unless a test says otherwise; the afterChange hook reads it before
+    // deciding whether to mark it paid.
+    findByID: vi.fn(({ id }) => Promise.resolve({ id, amount: 1000, currency: 'EUR' })),
     update: vi.fn(),
   } as any
 }
@@ -189,7 +190,7 @@ describe('payments afterChange hook', () => {
 
   const runAfterChange = async ({
     config = {},
-    doc = { id: 'pay1', invoice: 'inv1', status: 'succeeded' },
+    doc = { id: 'pay1', amount: 1000, currency: 'EUR', invoice: 'inv1', status: 'succeeded' },
     operation = 'update',
     payload = createPayload(),
     previousDoc = { status: 'pending' },
@@ -239,7 +240,7 @@ describe('payments afterChange hook', () => {
 
   test('extracts an invoice id from a populated relationship', async () => {
     const payload = await runAfterChange({
-      doc: { id: 'pay1', invoice: { id: 'inv1' }, status: 'succeeded' },
+      doc: { id: 'pay1', amount: 1000, currency: 'EUR', invoice: { id: 'inv1' }, status: 'succeeded' },
     })
 
     expect(payload.update).toHaveBeenCalledWith(
@@ -264,6 +265,19 @@ describe('payments afterChange hook', () => {
     expect(payload.findByID).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'inv1', collection: 'invoices', disableErrors: true }),
     )
+    expect(payload.update).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { name: 'a smaller amount', invoice: { amount: 1001, currency: 'EUR' } },
+    { name: 'another currency', invoice: { amount: 1000, currency: 'USD' } },
+  ])('does not update the invoice when the payment has $name', async ({ invoice }) => {
+    const payload = createPayload()
+    payload.findByID.mockResolvedValue({ id: 'inv1', ...invoice })
+
+    // The warning this logs is asserted against a real database in invoice-settlement.spec.ts
+    await runAfterChange({ payload })
+
     expect(payload.update).not.toHaveBeenCalled()
   })
 

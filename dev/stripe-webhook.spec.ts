@@ -32,18 +32,24 @@ function webhookEvent(type: string, paymentIntent: Record<string, unknown>): str
   return JSON.stringify({ id: `evt_${type}`, type, data: { object: paymentIntent } })
 }
 
-async function makeFakePayload(eventBody: string) {
+/**
+ * `invoice` is the invoice the payment points at (id 55). By default it is for exactly what the
+ * payment was created for, so a succeeded payment settles it.
+ */
+async function makeFakePayload(eventBody: string, invoice = { id: 55, amount: 1999, currency: 'EUR' }) {
   const updates: Array<{ collection: string; data: any }> = []
   const paymentDoc: any = {
     id: 1,
     providerId: 'pi_test_1',
     status: 'pending',
     version: 1,
+    amount: 1999,
+    currency: 'EUR',
     invoice: 55,
   }
   const payload: any = {
     find: async () => ({ docs: [paymentDoc] }),
-    findByID: async () => paymentDoc,
+    findByID: async ({ collection }: any) => (collection === 'invoices' ? invoice : paymentDoc),
     update: async ({ collection, data }: any) => {
       updates.push({ collection, data })
       // Only payments-collection writes land on the payment doc; invoice updates
@@ -109,4 +115,20 @@ it('payment_intent.succeeded still records succeeded and marks the invoice paid'
   expect(paymentDoc.status).toBe('succeeded')
   const invoiceUpdate = updates.find((u) => u.collection === 'invoices')
   expect(invoiceUpdate?.data.status).toBe('paid')
+})
+
+it('payment_intent.succeeded records succeeded but leaves an invoice for a larger amount untouched', async () => {
+  const body = webhookEvent('payment_intent.succeeded', {
+    id: 'pi_test_1',
+    status: 'succeeded',
+    amount: 1999,
+    currency: 'eur',
+  })
+
+  const { res, paymentDoc, updates } = await makeFakePayload(body, { id: 55, amount: 5000, currency: 'EUR' })
+
+  expect(res.status).toBe(200)
+  // The money was collected, so the payment is recorded; it just does not close the invoice
+  expect(paymentDoc.status).toBe('succeeded')
+  expect(updates.some((u) => u.collection === 'invoices')).toBe(false)
 })

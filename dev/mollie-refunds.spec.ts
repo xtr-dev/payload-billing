@@ -132,14 +132,20 @@ describe('mollie webhook with refunds', () => {
 })
 
 describe('mollie syncPayment (the path syncPaymentFromProvider takes)', () => {
-  const runSync = async (paymentStatus: string, mollieStatus: string) => {
+  // `invoice` is the invoice the payment points at (id 55), by default for exactly the
+  // payment's amount and currency, so a paid payment settles it.
+  const runSync = async (
+    paymentStatus: string,
+    mollieStatus: string,
+    invoice = { id: 55, amount: payment.amount, currency: payment.currency },
+  ) => {
     const stored: any = { ...payment, invoice: 55, status: paymentStatus, version: 1 }
     const updates: any[] = []
     const logger = { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() }
     const sp: any = {
       db: {},
       find: vi.fn(async () => ({ docs: [] })),
-      findByID: vi.fn(async () => stored),
+      findByID: vi.fn(async ({ collection }: any) => (collection === 'invoices' ? invoice : stored)),
       logger: { child: () => logger },
       update: vi.fn(async (args: any) => {
         updates.push(args)
@@ -164,6 +170,13 @@ describe('mollie syncPayment (the path syncPaymentFromProvider takes)', () => {
     expect(updates.find((u) => u.collection === 'invoices')?.data.status).toBe('paid')
     // Refunds are synced too, as in the webhook
     expect(client.paymentRefunds.page).toHaveBeenCalledWith({ limit: 250, paymentId: 'tr_abc' })
+  })
+
+  test('records a paid payment but leaves an invoice in another currency untouched', async () => {
+    const { stored, updated, updates } = await runSync('pending', 'paid', { id: 55, amount: 2500, currency: 'USD' })
+    expect(updated).toBe(true)
+    expect(stored.status).toBe('succeeded')
+    expect(updates.some((u) => u.collection === 'invoices')).toBe(false)
   })
 
   test('running the sync twice (e.g. cron next to the webhook) records the refund only once', async () => {

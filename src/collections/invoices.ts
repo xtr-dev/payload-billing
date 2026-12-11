@@ -14,7 +14,7 @@ import { generateInvoiceNumber } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
-import type { Invoice, Payment } from '../plugin/types/index'
+import type { Invoice } from '../plugin/types/index'
 
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
@@ -334,7 +334,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     fields,
     hooks: {
       afterChange: [
-        async ({ doc, operation, req, previousDoc }) => {
+        async ({ doc, operation, req }) => {
           const logger = createContextLogger(req.payload, 'Invoices Collection')
 
           if (operation === 'create') {
@@ -372,49 +372,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             }
           }
 
-          // If invoice status changes to paid, ensure linked payment is also marked as paid
-          const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
-          if (statusChanged && doc.status === 'paid' && doc.payment) {
-            const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
-            await runHookSideEffect(req, async () => {
-              // Fetch the payment to check its status. Read inside this request's transaction:
-              // when the payment's own hook marked this invoice paid, the payment's new status
-              // is not committed yet and only visible there.
-              const payment = await findSideEffectTarget<Payment>(req, paymentsSlug, paymentId)
-              if (!payment) {
-                // The invoice is paid whether or not its payment document still exists
-                logger.warn(`Invoice ${doc.id} was marked paid, but its payment ${paymentId} does not exist; no payment was updated`)
-                return
-              }
-
-              // Do not overwrite a provider-reported terminal payment status.
-              const terminalPaymentStatuses = [
-                'succeeded',
-                'failed',
-                'canceled',
-                'refunded',
-                'partially_refunded',
-              ]
-              if (!terminalPaymentStatuses.includes(payment.status)) {
-                logger.info(`Invoice ${doc.id} marked as paid, updating payment ${paymentId}`)
-
-                await req.payload.update({
-                  // The payments slug is configurable: without generated types CollectionSlug is plain string
-                  // and the cast looks redundant to ESLint, but tsc needs it when the host app has generated types
-                  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
-                  collection: paymentsSlug as CollectionSlug,
-                  id: paymentId,
-                  data: {
-                    status: 'succeeded',
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  } as any,
-                  req,
-                })
-
-                logger.info(`Payment ${paymentId} marked as succeeded`)
-              }
-            }, (error) => logger.error(`Failed to update payment status: ${String(error)}`))
-          }
+          // An invoice that is marked paid does not change its linked payment. Whether that
+          // payment was collected is for its provider to say (webhook or sync) or for an explicit
+          // update of the payment: an invoice can be settled by hand, for example by a bank
+          // transfer, while the provider payment was never paid and must not become refundable.
         },
       ] satisfies CollectionAfterChangeHook<Invoice>[],
       beforeChange: [

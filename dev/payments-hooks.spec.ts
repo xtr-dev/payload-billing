@@ -211,7 +211,8 @@ describe('payments afterChange hook', () => {
     expect(payload.update).toHaveBeenCalledWith({
       collection: 'invoices',
       id: 'inv1',
-      data: { status: 'paid' },
+      // The invoice also records which payment paid it
+      data: { payment: 'pay1', status: 'paid' },
       // The hook's request, so the update joins the transaction of the request that triggered it
       req: expect.objectContaining({ payload }),
     })
@@ -225,7 +226,7 @@ describe('payments afterChange hook', () => {
     expect(payload.update).toHaveBeenCalledWith({
       collection: 'bills',
       id: 'inv1',
-      data: { status: 'paid' },
+      data: { payment: 'pay1', status: 'paid' },
       req: expect.objectContaining({ payload }),
     })
   })

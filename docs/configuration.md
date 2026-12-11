@@ -1,0 +1,181 @@
+# Configuration
+
+The options of `billingPlugin`, the three ways to bill a customer, access control, the environment
+variables the plugin reads, and how it behaves with and without database transactions. The
+[README](https://github.com/xtr-dev/payload-billing#readme) covers setup.
+
+## Options
+
+```typescript
+billingPlugin({ providers: [/* ... */] })
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `providers` | `PaymentProvider[]` | `[]` | See [providers.md](./providers.md). `undefined` and `null` entries are skipped, so `testProvider({ enabled: false })` can stay in the list |
+| `collections` | `{ payments?, invoices?, refunds? }` | slugs `payments`, `invoices`, `refunds` | Each a slug string or `{ slug?, access?, extend? }`, see [Collection slugs and extensions](#collection-slugs-and-extensions) |
+| `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
+| `customerInfoExtractor` | `(customer) => CustomerInfo` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
+| `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed? }` | none | Refund hooks only, see [refunds.md](./refunds.md#refund-hooks). For payments and invoices, add Payload collection hooks with `extend` |
+| `refundJobs` | `boolean \| { queue?, sweepSchedule? }` | off | See [refunds.md](./refunds.md#refund-jobs) |
+| `disabled` | `boolean` | `false` | Turns the plugin off without changing the database schema, for example in one environment. The collections stay in the schema, so stored data stays, but all access to them is denied, they are hidden in the admin panel, and their hooks, the endpoints and the providers are skipped |
+
+## Customers
+
+Every invoice stores the customer's details on the invoice itself, in `customerInfo`
+(`{ name, email, phone?, company?, taxId? }`) and `billingAddress`
+(`{ line1, line2?, city, state?, postalCode, country }`), so an invoice does not change when the
+customer's own document does. Which of these fields you have to pass depends on two options.
+
+**Neither option (the default).** There is no `customer` field. `customerInfo.name`,
+`customerInfo.email` and the address fields `line1`, `city`, `postalCode` and `country` are
+required.
+
+**`customerRelationSlug` only.** The invoice gets a `customer` relationship to that collection.
+Give a `customer`, or a name and an email in `customerInfo`. The address is optional. Nothing is
+copied: an invoice created with only a `customer` has empty customer fields, and you read the
+details through the relationship.
+
+**`customerRelationSlug` and `customerInfoExtractor`.** When an invoice is created with a
+`customer`, or its `customer` changes, the plugin loads that customer document and calls the
+extractor with it. The result replaces any `customerInfo` passed alongside, and the
+`billingAddress` when the extractor returns one.
+
+```typescript
+import type { CustomerInfoExtractor } from '@xtr-dev/payload-billing'
+
+// `customer` is a document of your customers collection. Its type is `any`.
+const customerInfoExtractor: CustomerInfoExtractor = (customer) => ({
+  name: customer.name,
+  email: customer.email,
+  phone: customer.phone,
+  company: customer.company,
+  taxId: customer.taxId,
+  billingAddress: customer.address, // { line1, line2?, city, state?, postalCode, country }
+})
+
+billingPlugin({ customerRelationSlug: 'customers', customerInfoExtractor })
+```
+
+- The extractor must return its result directly. A promise is not awaited, so keep everything it
+  needs on the customer document.
+- When it throws, the invoice is refused with `Failed to extract customer information`.
+- An invoice for a guest leaves `customer` empty and passes a name and an email in `customerInfo`.
+  The extractor is not called. An invoice with neither is refused.
+- The customer fields are read-only in the admin panel with this option, so guest invoices are
+  created through the Local API or REST.
+
+## Collection slugs and extensions
+
+```typescript
+billingPlugin({
+  collections: {
+    payments: 'billing-payments',
+    invoices: {
+      slug: 'bills',
+      extend: (collection) => ({
+        ...collection,
+        fields: [...collection.fields, { name: 'customMessage', type: 'textarea' }],
+      }),
+    },
+  },
+})
+```
+
+`extend` receives the finished collection config and runs last, so it can change fields, hooks,
+admin options and access. Spread the existing hooks when adding your own: dropping them removes
+the plugin's behaviour.
+
+## Access control
+
+The default for `read`, `create`, `update` and `delete` on all three collections: the request's
+user signed in through the collection Payload uses for the admin panel (`admin.user`, normally
+`users`). There is no role check. Anonymous requests and users of other auth collections are
+denied. API-key users of the admin collection count as its users. This covers REST, GraphQL and
+the admin panel. The plugin's own work (webhooks, providers, `refundPayment`, the refund jobs) uses
+the Local API without a user and is not affected.
+
+`access` replaces the operations it names. The others keep the default:
+
+```typescript
+import type { Access } from 'payload'
+
+// `role` is a field of your own users collection
+const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+
+billingPlugin({
+  collections: {
+    payments: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
+    invoices: { access: { read: isStaff, create: isStaff, update: isStaff, delete: isStaff } },
+    refunds: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
+  },
+})
+```
+
+- `status` is an ordinary writable field on all three collections. Whoever may create or update
+  payments can store `succeeded`, and access control is the only guard.
+- Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,
+  so keep `refunds.create` to the people who may pay money back.
+- Access functions decide per document. To hide single fields, such as `providerData`, add field
+  access with `extend`. The README has an example under
+  [Let customers read their own payments](https://github.com/xtr-dev/payload-billing#let-customers-read-their-own-payments).
+
+## Environment variables
+
+The plugin reads these itself:
+
+| Variable | Used for |
+|---|---|
+| `PAYLOAD_SERVER_URL`, `PAYLOAD_PUBLIC_SERVER_URL`, `SERVER_URL`, `NEXT_PUBLIC_SERVER_URL` | The site's public origin, in that order, for the Mollie webhook URL and the test checkout. See [Server URL](./providers.md#server-url) |
+| `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost, and an enabled test provider makes Payload's initialization fail unless it has `allowInProduction` |
+| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's logger, for example `debug`. Defaults to `info` |
+| `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` | `true` or `1` silences the startup warning on a database without transactions |
+
+`MOLLIE_API_KEY`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in the examples are names of
+your own choosing: you pass their values in the provider config.
+
+## Databases and transactions
+
+The plugin keeps documents in step by writing several of them in one request: a refund that
+succeeds updates its payment, a payment that succeeds marks its invoice paid. These writes use the
+request that triggered them.
+
+| Database | Transactions |
+|---|---|
+| Postgres | Yes |
+| MongoDB | Only as a replica set (a single node is enough) with `replicaSet` in the connection URL |
+| SQLite | Only when the adapter is given `transactionOptions` |
+
+**With transactions**, the related writes are committed or rolled back together with the document
+being saved. If one of them fails, the request fails and nothing is stored.
+
+**Without transactions**, a related write that fails is logged and the document you saved is kept.
+That can leave a `succeeded` payment with an unpaid invoice. The plugin checks for this when
+Payload starts and logs one warning, for example on SQLite:
+
+```
+Writes spanning several documents are not atomic on this database (SQLite). Reported for: @xtr-dev/payload-billing. Set PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING=true to silence this warning.
+```
+
+The check opens a transaction and rolls it back, so it writes nothing, and the plugin starts even
+when the check itself fails. It comes from
+[`@xtr-dev/payload-tx`](https://github.com/xtr-dev/payload-tx), and other plugins that use it share
+the one warning.
+
+**Two provider updates of one payment at the same moment.** When two webhooks, or a webhook and
+`syncPaymentFromProvider`, read the same payment at once, one of them is written and the other is
+refused and logged as a version conflict. This holds on Postgres, SQLite and MongoDB, with or
+without transactions. The plugin detects this with the payment's `version` field, a counter it
+raises on every update. It is not related to Payload's document versions.
+
+**A related document that no longer exists** is not a failure. When a payment succeeds and its
+invoice is gone, when an invoice is created and its payment is gone, or when a refund changes
+and its payment is gone, the plugin logs a warning, skips that update and saves your document.
+Refund hooks then get `payment: null`. This happens on MongoDB, which keeps the id of a deleted
+document in the documents that point at it. On Postgres and SQLite, deleting an invoice clears
+`payment.invoice`, and a payment that has refunds cannot be deleted.
+
+**Write conflicts on MongoDB.** Two requests that change the same payment at the same moment can
+collide, and MongoDB aborts one of them. `refundPayment`, `processRefund` and the refund sweeps
+wait and try again themselves. Your own `payload.update` of a payment or refund is not retried:
+repeat the request.

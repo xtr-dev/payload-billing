@@ -1,0 +1,215 @@
+# Providers
+
+A provider is the object that talks to one payment service. The plugin ships three: the test
+provider, Mollie and Stripe. This page lists their options, endpoints and limits, how the plugin
+finds your site's URL, and what a provider of your own has to implement. The
+[README](https://github.com/xtr-dev/payload-billing#readme) covers the first setup of each.
+
+On this page the **provider payment id** is `payment.providerId`, the id the provider gave the
+payment. The **payment id** is the id of the Payload document.
+
+## Test provider
+
+A provider that runs inside your app and needs no account. Its checkout page lets you choose a
+payment method and a scenario, which decides how the payment ends.
+
+```typescript
+import { testProvider } from '@xtr-dev/payload-billing'
+
+testProvider({ enabled: process.env.NODE_ENV !== 'production' })
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `enabled` | `boolean` | required | With `false`, `testProvider()` returns `undefined` and nothing is registered. Creating a `provider: 'test'` payment then throws `Provider test not found.` |
+| `allowInProduction` | `boolean` | `false` | Lets the provider run when `NODE_ENV` is `production`, see below |
+| `scenarios` | `PaymentScenario[]` | the six below | Replaces the default list |
+| `defaultDelay` | `number` (ms) | `1000` | Used by scenarios without their own `delay` |
+| `baseUrl` | `string` | the [server URL](#server-url), then `http://localhost:3000` | Origin used in `checkoutUrl` and the default return URL |
+| `returnUrl` | `string` | `/payment/success` | A path on `baseUrl`, used when the payment has no `redirectUrl`. `{returnToken}` is filled in. Your app has to serve this path: the plugin does not |
+| `customUiRoute` | `string` | none | Makes `checkoutUrl` point at a page of your own: `<baseUrl><customUiRoute>/<provider payment id>` |
+| `testModeIndicators` | `{ showWarningBanners?, showTestBadges?, consoleWarnings? }` | all `true` | Banners and badges on the checkout page, and warnings in the server log and the browser console |
+
+### In production
+
+The provider's endpoints take no authentication: whoever has a test payment's `checkoutUrl` can
+mark that payment paid, which marks its invoice paid. So with the provider enabled and `NODE_ENV`
+set to `production`:
+
+- Payload's initialization fails with an error that names the `allowInProduction` option.
+- Each endpoint answers 403, and creating a `provider: 'test'` payment throws.
+- `next build` and `payload generate:types` still work.
+
+Pass `allowInProduction: true` only on a production build that takes no real payments, such as a
+staging or demo server.
+
+### Scenarios
+
+| Name | `id` | Outcome | `Payment.status` | Delay |
+|---|---|---|---|---|
+| Instant Success | `instant-success` | `paid` | `succeeded` | 0 ms |
+| Delayed Success | `delayed-success` | `paid` | `succeeded` | 3000 ms |
+| Cancelled Payment | `cancelled-payment` | `cancelled` | `canceled` | 1000 ms |
+| Declined Payment | `declined-payment` | `failed` | `failed` | 2000 ms |
+| Expired Payment | `expired-payment` | `expired` | `canceled` | 5000 ms |
+| Pending Payment | `pending-payment` | `pending` | `pending` | 1500 ms |
+
+A scenario is `{ id, name, description, outcome, delay?, method? }`. `outcome` is one of `paid`,
+`failed`, `cancelled`, `expired` and `pending`. `name` and `description` are shown on the checkout
+page. `method` is part of the type and not used.
+
+The payment is updated `delay` ms after the scenario is chosen. Two seconds after a `paid`,
+`failed`, `cancelled` or `expired` outcome, the checkout page sends the customer to the payment's
+redirect URL.
+
+A scenario is applied like a provider webhook, so a payment does not move back from a final
+status: a `succeeded` or refunded payment keeps its status whatever scenario is processed
+afterwards, while a `failed` or `canceled` payment can still become `succeeded`. See
+[Statuses](./payments.md#statuses).
+
+### Endpoints
+
+All are under `/api` and take no authentication. They act only on payments whose `provider` is
+`test`, and on refunds of those payments. For a Mollie or Stripe payment they answer as for an
+unknown id.
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `GET /payload-billing/test/payment/:id` | `:id` is the provider payment id (`test_pay_...`) | The checkout page (HTML) |
+| `GET /payload-billing/test/config` | | `{ enabled, scenarios, methods, testModeIndicators, defaultDelay, customUiRoute }` (type `TestProviderConfigResponse`) |
+| `POST /payload-billing/test/process` | `{ paymentId, scenarioId, method }`. `paymentId` takes the provider payment id, despite its name. `method` is `ideal`, `creditcard`, `paypal`, `applepay` or `banktransfer` | `{ success, status: 'processing', scenario, delay }`. The payment is updated after `delay` ms |
+| `GET /payload-billing/test/status/:id` | `:id` is the provider payment id | `{ status, scenario?, method? }`. `status` is the scenario outcome, not `Payment.status` |
+| `POST /payload-billing/test/refund` | `{ refundId, outcome }`. `refundId` takes the provider refund id (`test_re_...`, the refund's `providerId`). `outcome` is `succeeded` or `failed` | `{ status }` of the refund |
+
+A page of your own behind `customUiRoute` receives the provider payment id as the last path
+segment and uses the `config`, `process` and `status` endpoints. The demo app has one in
+[dev/app/test-payment](https://github.com/xtr-dev/payload-billing/tree/main/dev/app/test-payment).
+
+### Refunds
+
+Pick the outcome per refund with `metadata: { testScenario }`:
+
+| `testScenario` | What happens |
+|---|---|
+| `refund-success` (default) | `succeeded` at once |
+| `refund-processing` | Stays `processing` until you call `POST /api/payload-billing/test/refund` with `{ "refundId": "test_re_...", "outcome": "succeeded" }` (or `"failed"`) |
+| `refund-failed` | The provider accepts the refund and reports it `failed` |
+| `refund-rejected` | The provider refuses the request. The refund is `failed` |
+
+The ids and descriptions are exported as `TEST_REFUND_SCENARIOS`.
+
+## Mollie
+
+```typescript
+import { mollieProvider } from '@xtr-dev/payload-billing/mollie'
+
+mollieProvider({
+  apiKey: process.env.MOLLIE_API_KEY!, // test_... or live_...
+  redirectUrl: 'https://example.com/checkout/return?token={returnToken}',
+})
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `apiKey` | `string` | required | `mollieProvider()` throws without it |
+| `webhookUrl` | `string` | `<server URL>/api/payload-billing/mollie/webhook` | See [Server URL](#server-url) |
+| `redirectUrl` | `string` | none | Used when the payment has no `redirectUrl`. `{returnToken}` is filled in |
+| other | | | Passed to `createMollieClient` from `@mollie/api-client` |
+
+- The plugin sends Mollie the webhook URL with every payment. There is nothing to set up in the
+  Mollie dashboard.
+- Outside production (`NODE_ENV` is not `production`), a missing webhook URL falls back to
+  `https://localhost:3000/api/payload-billing/mollie/webhook` and a missing redirect URL to
+  `https://localhost:3000/payment/success`. Mollie cannot call localhost and your app has no such
+  page, so set the server URL and a `redirectUrl`.
+- In production, creating a payment throws when the webhook URL or the redirect URL is missing,
+  is not `https://`, or contains `localhost` or `127.0.0.1`.
+- Amounts are sent as decimal strings in the currency's own precision: `5000` EUR is `"50.00"`,
+  `5000` JPY is `"5000"`, `5000` KWD is `"5.000"`.
+- The webhook is `POST /api/payload-billing/mollie/webhook` with the body `id=tr_...`. Mollie does
+  not sign it. The plugin trusts nothing in the request: for a provider payment id it knows, it
+  fetches that payment from Mollie and applies what Mollie answers. Any other request is answered
+  with 200 and ignored.
+- Mollie's refund statuses `queued`, `pending` and `processing` become `processing`, `refunded`
+  becomes `succeeded`, and `failed` and `canceled` keep their names.
+
+## Stripe
+
+```typescript
+import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
+
+stripeProvider({
+  secretKey: process.env.STRIPE_SECRET_KEY!, // sk_test_... or sk_live_...
+  webhookSecret: process.env.STRIPE_WEBHOOK_SECRET!, // whsec_...
+})
+```
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `secretKey` | `string` | required | `stripeProvider()` throws without it |
+| `webhookSecret` | `string` | none | Without it the plugin registers no webhook endpoint, logs a warning at startup, and no payment ever leaves `pending` |
+| `apiVersion` | `string` | `'2025-08-27.basil'` | The Stripe API version the SDK is created with, whichever SDK version is installed. The test suite runs with `stripe` 22 |
+| `returnUrl` | `string` | none | Stored as the payment's `redirectUrl` when it has none. `{returnToken}` is filled in |
+
+- The plugin creates a PaymentIntent with `automatic_payment_methods` enabled. It does not create
+  Checkout sessions.
+- `payment.providerId` is the PaymentIntent id. The whole PaymentIntent, with its `client_secret`,
+  is in `payment.providerData.raw`.
+- Stripe accepts a return URL only when the payment is confirmed, so the plugin does not send it
+  to Stripe. It stores the URL on `payment.redirectUrl`, with the token filled in, for you to pass
+  to `confirmPayment`.
+- The webhook is `POST /api/payload-billing/stripe/webhook`. It handles
+  `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` and
+  `charge.refunded`. A request without a valid `stripe-signature` gets a 400.
+- The plugin cannot issue Stripe refunds or fetch a Stripe payment's status. `charge.refunded`
+  sets the payment to `refunded` or `partially_refunded` and creates no refund document.
+- The `payloadPaymentId` key the plugin adds to the PaymentIntent's metadata is always empty,
+  because the PaymentIntent is created before the payment document has an id. Find the payment by
+  `providerId`.
+
+## Server URL
+
+When Mollie has no `webhookUrl` or the test provider has no `baseUrl`, the plugin builds the URL
+from the environment, checking in this order:
+
+1. `PAYLOAD_SERVER_URL`
+2. `PAYLOAD_PUBLIC_SERVER_URL`
+3. `SERVER_URL`
+4. `NEXT_PUBLIC_SERVER_URL`
+
+`NEXT_PUBLIC_SERVER_URL` is checked last, and the plugin logs a warning when it uses it. Next.js
+replaces every `process.env.NEXT_PUBLIC_*` with its value at `next build`, so an image built once
+and deployed under another URL would send Mollie webhooks and test-checkout redirects to the URL it
+was built with. Set one of the first three, which are read at runtime, or pass the URL in the
+config:
+
+```typescript
+mollieProvider({
+  apiKey: process.env.MOLLIE_API_KEY!,
+  webhookUrl: `${process.env.PAYLOAD_SERVER_URL}/api/payload-billing/mollie/webhook`,
+})
+```
+
+The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is served
+under `/api`.
+
+## Custom providers
+
+You can pass a provider of your own in `providers`. The plugin calls it like the built-in ones,
+with the two gaps listed below the table. A provider is an object of type `PaymentProvider`:
+
+| Member | Signature | |
+|---|---|---|
+| `key` | `string` | The value stored in `payment.provider` |
+| `initPayment` | `(payload, payment) => Partial<Payment>`, sync or async | Called while the payment is created. Start the payment at the provider and return the payment data with `providerId` set, plus `checkoutUrl` and `providerData` where they apply. Throw to refuse the payment |
+| `onConfig` | `(config, pluginConfig) => void` | Optional. Runs while the Payload config is built, for example to register a webhook endpoint |
+| `onInit` | `(payload) => void`, sync or async | Optional. Runs when Payload starts |
+| `refundPayment` | `(payload, request: ProviderRefundRequest) => Promise<ProviderRefund>` | Optional. Without it, refunds of this provider's payments can only be recorded. A second call with the same `request.idempotencyKey` must return the same refund |
+| `fetchRefunds` | `(payload, payment) => Promise<ProviderRefund[]>` | Optional. Lists the provider's refunds of a payment, for `syncPaymentRefunds` and `syncOpenRefunds` |
+| `syncPayment` | `(payload, pluginConfig, payment) => Promise<boolean>` | Optional. Used by `syncPaymentFromProvider`. Returns whether the payment document was updated |
+
+- The `provider` field accepts only `stripe`, `mollie` and `test`. Add your key to the field's
+  options through `collections.payments.extend`, or the create fails validation.
+- The function the built-in webhooks update a payment with is not exported. A webhook of your own
+  updates the payment with `payload.update`, which does not refuse a move back from a final status
+  and does not detect two updates arriving at once.

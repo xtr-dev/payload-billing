@@ -1,24 +1,29 @@
 #!/bin/sh
 
-# Packs the package, installs the tarball into an empty ESM project and imports every
+# Packs the package, unpacks the tarball into an empty ESM project and imports every
 # subpath in the published `exports` map, so an export that points at a file missing
 # from the tarball fails here instead of in a consumer's build.
 
 set -eu
 
+repository_directory="$(pwd)"
 consumer_directory="$(mktemp -d -t payload-billing-esm-XXXXXX)"
 trap 'rm -rf "$consumer_directory"' EXIT
 
 package_tarball="$(pnpm pack --pack-destination "$consumer_directory" | tail -n 1)"
 
 cd "$consumer_directory"
-node --input-type=module --eval \
-  "import { writeFileSync } from 'node:fs'; writeFileSync('package.json', JSON.stringify({ name: 'payload-billing-esm-consumer', private: true, type: 'module' }))"
-npm_config_cache="$consumer_directory/npm-cache" npm install \
-  --offline \
-  --ignore-scripts \
-  --legacy-peer-deps \
-  "$package_tarball"
+printf '%s' '{ "name": "payload-billing-esm-consumer", "private": true, "type": "module" }' > package.json
+
+# The tarball is unpacked where a package manager would put it, rather than installed: an
+# install would fetch the package's dependency from the registry, and this check is about the
+# tarball's own files. Every file of an npm tarball is under `package/`.
+mkdir -p node_modules/@xtr-dev/payload-billing
+tar -xzf "$package_tarball" -C node_modules/@xtr-dev/payload-billing --strip-components=1
+
+# The consumer borrows the repository's copy of the one package the entry points import at run
+# time. Its own imports (Payload among them) resolve from where that copy really lives.
+ln -s "$repository_directory/node_modules/@xtr-dev/payload-tx" node_modules/@xtr-dev/payload-tx
 
 node --input-type=module --eval '
   import { existsSync } from "node:fs"

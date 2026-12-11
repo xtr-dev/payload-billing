@@ -1,4 +1,7 @@
 import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
+
+import { getTransactionID } from '@xtr-dev/payload-tx'
+
 import type { BillingPluginConfig } from '../plugin/config'
 import type { Payment } from '../plugin/types/payments'
 import type { Refund } from '../plugin/types/refunds'
@@ -435,12 +438,6 @@ export async function syncOpenRefunds(payload: Payload, pluginConfig: BillingPlu
  */
 const MAX_STATUS_ROUNDS = 5
 
-/** True when `req` carries a database transaction that the request's reads and writes join. */
-const inTransaction = (req?: RequestOption): req is { transactionID: number | string } & RequestOption =>
-  // Only a string or number identifies a transaction. On an adapter without transactions
-  // Payload leaves a promise that resolved to null here, which is not one.
-  typeof req?.transactionID === 'string' || typeof req?.transactionID === 'number'
-
 /**
  * Makes the transaction of `req` the only one that can derive the status of this payment until
  * it ends, by writing the payment document before anything is summed.
@@ -469,7 +466,8 @@ async function lockPaymentForRefundStatus(
   payload: Payload,
   paymentsSlug: CollectionSlug,
   id: Payment['id'],
-  req: { transactionID: number | string } & RequestOption,
+  req: RequestOption,
+  transactionID: number | string,
 ): Promise<void> {
   try {
     await payload.db.updateOne({
@@ -481,11 +479,11 @@ async function lockPaymentForRefundStatus(
     })
   } catch (error) {
     try {
-      await payload.db.rollbackTransaction(req.transactionID)
+      await payload.db.rollbackTransaction(transactionID)
     } catch {
       // The database may have ended the transaction already; the write's error is what counts
     }
-    delete (req as RequestOption).transactionID
+    delete req.transactionID
     throw error
   }
 }
@@ -538,8 +536,11 @@ export async function updatePaymentRefundStatus(
     if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
       return
     }
-    if (inTransaction(req) && !locked) {
-      await lockPaymentForRefundStatus(payload, paymentsSlug, payment.id, req)
+    // Asked of the database adapter, because `req.transactionID` also holds values that are
+    // no open transaction (a placeholder on a database without transactions, an ended one's id).
+    const transactionID = locked ? undefined : await getTransactionID(payload, req)
+    if (req && transactionID !== undefined) {
+      await lockPaymentForRefundStatus(payload, paymentsSlug, payment.id, req, transactionID)
       locked = true
       // Read the payment again: while this request waited for the lock, the one that held it
       // may have changed the status.

@@ -1,5 +1,7 @@
 import type { CollectionSlug, PayloadRequest } from 'payload'
 
+import { getTransactionID } from '@xtr-dev/payload-tx'
+
 /**
  * Runs work a collection hook does next to the document being saved (updating a related
  * document, calling a host callback) and decides what a failure of that work means for the
@@ -14,24 +16,28 @@ import type { CollectionSlug, PayloadRequest } from 'payload'
  * again and the request fails as a whole.
  *
  * When the transaction is still open (the work failed without touching the database, such as a
- * host callback that could not send an email), or the adapter runs without transactions (SQLite
- * by default, MongoDB without a replica set), the saved document is intact. A side effect is not
+ * host callback that could not send an email), or the request never was in one (SQLite by
+ * default, MongoDB without a replica set), the saved document is intact. A side effect is not
  * worth failing the request for then, so the error goes to `onIgnoredError` to be logged.
+ *
+ * Whether the request is in a transaction is asked of the database adapter, before and after
+ * the work. `req.transactionID` alone does not tell: without a transaction Payload leaves
+ * placeholders there (a promise of null, an empty object once the request has populated a
+ * relationship), and after a failure outside the Local API it can still hold the id of a
+ * transaction the database has already ended.
  */
 export async function runHookSideEffect(
-  req: Pick<PayloadRequest, 'transactionID'>,
+  req: Pick<PayloadRequest, 'payload' | 'transactionID'>,
   effect: () => Promise<void> | void,
   onIgnoredError: (error: unknown) => void,
 ): Promise<void> {
-  // Only a string or number identifies a transaction. On an adapter without transactions
-  // Payload leaves a promise that resolved to null here, which is not one.
-  const transactionBefore = req.transactionID
-  const hadTransaction = typeof transactionBefore === 'string' || typeof transactionBefore === 'number'
+  const transactionBefore = await getTransactionID(req.payload, req)
   try {
     await effect()
   } catch (error) {
-    const transactionRolledBack = hadTransaction && req.transactionID !== transactionBefore
-    if (transactionRolledBack) {
+    const transactionEnded =
+      transactionBefore !== undefined && (await getTransactionID(req.payload, req)) !== transactionBefore
+    if (transactionEnded) {
       throw error
     }
     onIgnoredError(error)

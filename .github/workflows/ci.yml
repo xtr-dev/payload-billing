@@ -121,5 +121,5 @@ jobs:
         run: pnpm test:postgres
         env:
           # Only used to reach the server: the tests create their own databases on it and
-          # drop them afterwards (dev/helpers/postgresGlobalSetup.ts).
+          # drop them afterwards (dev/helpers/globalSetup.ts).
           DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres

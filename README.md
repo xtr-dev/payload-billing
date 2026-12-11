@@ -315,8 +315,9 @@ operation keeps the default.
 - When a payment becomes `succeeded`, its linked invoice is marked `paid`.
 - Provider webhooks never move a settled payment back: `succeeded` only moves on to the refund
   statuses, and `failed` / `canceled` only to `succeeded` (Stripe allows a retry after a failed
-  attempt). Status writes are version-checked; on MongoDB that check is a conditional write in the
-  database, so it also holds without a replica set (no transactions).
+  attempt). Status writes are version-checked, and the check is a conditional write in the
+  database: of two webhooks that read the same payment at the same moment, one is written and the
+  other is refused. That holds on Postgres, SQLite and MongoDB, with or without transactions.
 - Redirect URL priority: `payment.redirectUrl` > the provider's `redirectUrl` / `returnUrl` > the
   provider's default.
 
@@ -623,6 +624,22 @@ the transaction back as soon as an operation in it fails, so there is no saved d
 return. On a database without transactions (SQLite by default, MongoDB without a replica set) the
 failure is logged and the document you saved is kept, as before.
 
+Because that second case leaves related documents out of step, the plugin checks at startup
+whether the database has transactions and logs one warning with `payload.logger.warn` when it has
+none, for example on SQLite:
+
+```
+Writes spanning several documents are not atomic on this database (SQLite). Reported for: @xtr-dev/payload-billing. Set PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING=true to silence this warning.
+```
+
+On MongoDB the warning says that a replica set (a single node is enough) with `replicaSet` in the
+connection URL enables transactions. If you run without transactions on purpose, set the
+environment variable `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` to `true` or `1`. The check opens
+a transaction and rolls it back at once, so it writes nothing, and when the check itself fails the
+plugin starts anyway. The check and the warning come from
+[`@xtr-dev/payload-tx`](https://github.com/xtr-dev/payload-tx), which is installed with the plugin;
+other plugins that use it share the one warning.
+
 A related document that no longer exists is not such a failure. When a payment succeeds and its
 invoice has been deleted, when an invoice is marked paid (or created) and its payment is gone, or
 when a refund changes and its payment is gone, the plugin logs a warning, skips the update and
@@ -804,7 +821,7 @@ pnpm install
 pnpm dev            # demo app from dev/ on http://localhost:3000 (dev@payloadcms.com / test)
 pnpm test           # vitest (dev/*.spec.ts, SQLite)
 pnpm test:postgres  # the same tests on a Postgres server, see below
-pnpm test:mongo     # the same tests on an in-memory MongoDB replica set, see below
+pnpm test:mongo     # the same tests on a MongoDB replica set, see below
 pnpm typecheck
 pnpm lint
 pnpm test:pack      # build and check the packed exports
@@ -812,7 +829,7 @@ pnpm test:pack      # build and check the packed exports
 
 `pnpm test:postgres` needs a running Postgres server and `DATABASE_URI` set to a connection string
 for it. The user must be allowed to create databases: every Payload instance the tests start gets a
-database of its own, named `pb_test_…`, and the run drops them afterwards. Nothing is written to
+database of its own, named `ptx_…`, and the run drops them afterwards. Nothing is written to
 the database named in the URI.
 
 ```bash
@@ -824,12 +841,16 @@ docker stop billing-test-postgres
 The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
 its own request fails after a few seconds instead of hanging the run.
 
-`pnpm test:mongo` needs nothing running: it starts a single-node MongoDB replica set with
-[mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server) (which downloads the
-server binary on first use) and stops it after the run. A replica set, because only then does
-Payload's MongoDB adapter use transactions, which is where the plugin behaves differently from the
-SQLite run. A test that cannot apply to one of the databases is skipped there, with a comment in
-the spec file saying why.
+`pnpm test:mongo` needs nothing running: without `DATABASE_URI` it starts a single-node MongoDB
+replica set with [mongodb-memory-server](https://github.com/typegoose/mongodb-memory-server) (which
+downloads the server binary on first use) and stops it after the run. A replica set, because only
+then does Payload's MongoDB adapter use transactions, which is where the plugin behaves differently
+from the SQLite run. With `DATABASE_URI` set (also through `dev/.env`), the tests run on that server
+instead. The URL must then name the replica set (`?replicaSet=rs0`), and the run's databases
+(`ptx_…`) are left on the server, so use one you throw away. A test that cannot apply to one of the
+databases is skipped there, with a comment in the spec file saying why.
+
+The database setup of the tests comes from `@xtr-dev/payload-tx/testing`.
 
 See [dev/README.md](./dev/README.md) for the demo app. Pull request titles use conventional-commit
 form. Releases run from the manual Release workflow (xtr-dev/changelog), so don't bump the version

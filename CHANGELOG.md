@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0](https://github.com/xtr-dev/payload-billing/compare/v0.10.0...v0.11.0) - 2026-12-11
+
+### Breaking
+- retry failed webhooks, answer refusals with 400, and keep closed invoices closed ([#138](https://github.com/xtr-dev/payload-billing/issues/138)) ([391445a](https://github.com/xtr-dev/payload-billing/commit/391445af250f8a961f82cb32babf48408e1115ec))
+
+### Other
+- name the 0.11.0 section in the upgrade guide ([#139](https://github.com/xtr-dev/payload-billing/issues/139)) ([90dcf72](https://github.com/xtr-dev/payload-billing/commit/90dcf72f2cf41132b078ea749abd025ade42fdec))
+- answer the README's open questions from the line-by-line review ([#137](https://github.com/xtr-dev/payload-billing/issues/137)) ([7f1188b](https://github.com/xtr-dev/payload-billing/commit/7f1188b3839fd388022b9a72a2cbe171409b87fe))
+- shorten the README to a runnable path and move reference material to docs/ ([#136](https://github.com/xtr-dev/payload-billing/issues/136)) ([7fb62a5](https://github.com/xtr-dev/payload-billing/commit/7fb62a50873407a7b0ad81f905d0fcdaeabd6138))
+
 ## [0.10.0](https://github.com/xtr-dev/payload-billing/compare/v0.9.1...v0.10.0) - 2026-12-11
 
 ### Breaking

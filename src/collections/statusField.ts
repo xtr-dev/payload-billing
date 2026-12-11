@@ -1,5 +1,5 @@
 import type { SelectFieldSingleValidation } from 'payload'
-import { select } from 'payload/shared'
+import { validations } from 'payload'
 
 /**
  * Validator for a `status` select that always has a value but is not marked `required`.
@@ -13,4 +13,4 @@ import { select } from 'payload/shared'
  * switched on, so an empty value is refused as it was before.
  */
 export const validateStatus: SelectFieldSingleValidation = (value, options) =>
-  select(value, { ...options, required: true })
+  validations.select(value, { ...options, required: true })

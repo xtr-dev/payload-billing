@@ -19,7 +19,6 @@ import {
   validateNewPayment,
   watchForUnstoredPayment,
 } from './hooks'
-import { validateStatus } from './statusField'
 import { isValidCurrencyCode } from '../providers/currency'
 import { createContextLogger } from '../utils/logger'
 import { settleInvoice } from '../utils/invoiceSettlement'
@@ -131,9 +130,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         { label: 'Partially Refunded', value: 'partially_refunded' },
       ],
       defaultValue: 'pending',
-      // Not `required: true`, so that the host's generated types do not demand `status` on
-      // create; the validator still refuses a document without one (see validateStatus).
-      validate: validateStatus,
+      required: true,
     },
     {
       name: 'amount',

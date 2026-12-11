@@ -9,7 +9,6 @@ import type {
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
-import { validateStatus } from './statusField'
 import { extractSlug } from '../plugin/utils'
 import { generateInvoiceNumber, INVOICE_NUMBER_ATTEMPTS, isInvoiceNumberTaken } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
@@ -190,9 +189,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         { label: 'Void', value: 'void' },
         { label: 'Uncollectible', value: 'uncollectible' },
       ],
-      // Not `required: true`, so that the host's generated types do not demand `status` on
-      // create; the validator still refuses a document without one (see validateStatus).
-      validate: validateStatus,
+      required: true,
     },
     {
       name: 'currency',

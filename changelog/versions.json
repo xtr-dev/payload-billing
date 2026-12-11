@@ -3,6 +3,170 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.11.1",
+      "date": "2026-12-11",
+      "commit": "0baa1f7",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "make status optional in the generated types (#146)",
+            "commit": "60cae75",
+            "hash": "60cae75e09ef0e6e07d4df0da6f0f2bf3287c9c8",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "depend on @xtr-dev/payload-tx ^0.2.0 (#147)",
+            "commit": "0baa1f7",
+            "hash": "0baa1f71c43029e412cae5c550c3b278273eb893",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "build with the status validator imported from payload's main entry (#148)",
+            "commit": "9c5b7a3",
+            "hash": "9c5b7a39ad7db6f389ed8812737fb90fce8d69fe",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "make status optional in the generated types (#146)",
+            "commit": "60cae75",
+            "hash": "60cae75e09ef0e6e07d4df0da6f0f2bf3287c9c8",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "validate a payment before calling the provider, list custom provider keys, unique invoice numbers (#145)",
+            "commit": "760c020",
+            "hash": "760c020493dc32d1a36c4f46816562cf428648fb",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "link the docs badge to plugins.xtr.dev (#144)",
+            "commit": "a2fb3ff",
+            "hash": "a2fb3fff31e2bb9da1b7f26ce22c50411760f7ce",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "name the package author xtr.dev (#143)",
+            "commit": "823de2c",
+            "hash": "823de2ca33d109d294372a731a8f69b60b0a5df0",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "add the MIT LICENSE file, copyright xtr.dev (#142)",
+            "commit": "7713596",
+            "hash": "771359667d16e0871eb4425b406cf66f02292860",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "title the README \"Payload Billing\" (#141)",
+            "commit": "f5d9548",
+            "hash": "f5d9548012b7f451cc8c2a7cca7569989f66943c",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "README logo, badges and screenshots (#140)",
+            "commit": "3b82e98",
+            "hash": "3b82e98e63d412591c6fc78fa9abc4e75bb254d8",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.11.0",
       "date": "2026-12-11",
       "commit": "90dcf72",
@@ -552,48 +716,6 @@
             "description": "audit README and docs for accuracy and brevity (#116)",
             "commit": "8e1ed1a",
             "hash": "8e1ed1abd1e42a3cdc41237c8e89bc5a548e3759",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.5.0",
-      "date": "2026-11-26",
-      "commit": "7f57523",
-      "breaking": false,
-      "groups": {
-        "features": [
-          {
-            "type": "feat",
-            "scope": "refunds",
-            "description": "send admin-created refunds through Payload's jobs queue (#115)",
-            "commit": "7f57523",
-            "hash": "7f57523e4aa84a93aa0eeb2c1cf48e6ebde81c48",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ],
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": "test-provider",
-            "description": "return to the site on every final outcome and honour delay 0 (#114)",
-            "commit": "62e7f3c",
-            "hash": "62e7f3ca34fe1e09601cf6331641b32234f7e8b1",
             "author": "Bas",
             "breaking": false,
             "notes": [

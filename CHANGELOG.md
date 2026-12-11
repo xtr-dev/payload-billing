@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.11.1](https://github.com/xtr-dev/payload-billing/compare/v0.11.0...v0.11.1) - 2026-12-11
+
+### Breaking
+- make status optional in the generated types ([#146](https://github.com/xtr-dev/payload-billing/issues/146)) ([60cae75](https://github.com/xtr-dev/payload-billing/commit/60cae75e09ef0e6e07d4df0da6f0f2bf3287c9c8))
+
+### Fixes
+- depend on @xtr-dev/payload-tx ^0.2.0 ([#147](https://github.com/xtr-dev/payload-billing/issues/147)) ([0baa1f7](https://github.com/xtr-dev/payload-billing/commit/0baa1f71c43029e412cae5c550c3b278273eb893))
+- build with the status validator imported from payload's main entry ([#148](https://github.com/xtr-dev/payload-billing/issues/148)) ([9c5b7a3](https://github.com/xtr-dev/payload-billing/commit/9c5b7a39ad7db6f389ed8812737fb90fce8d69fe))
+- validate a payment before calling the provider, list custom provider keys, unique invoice numbers ([#145](https://github.com/xtr-dev/payload-billing/issues/145)) ([760c020](https://github.com/xtr-dev/payload-billing/commit/760c020493dc32d1a36c4f46816562cf428648fb))
+
+### Other
+- link the docs badge to plugins.xtr.dev ([#144](https://github.com/xtr-dev/payload-billing/issues/144)) ([a2fb3ff](https://github.com/xtr-dev/payload-billing/commit/a2fb3fff31e2bb9da1b7f26ce22c50411760f7ce))
+- name the package author xtr.dev ([#143](https://github.com/xtr-dev/payload-billing/issues/143)) ([823de2c](https://github.com/xtr-dev/payload-billing/commit/823de2ca33d109d294372a731a8f69b60b0a5df0))
+- add the MIT LICENSE file, copyright xtr.dev ([#142](https://github.com/xtr-dev/payload-billing/issues/142)) ([7713596](https://github.com/xtr-dev/payload-billing/commit/771359667d16e0871eb4425b406cf66f02292860))
+- title the README "Payload Billing" ([#141](https://github.com/xtr-dev/payload-billing/issues/141)) ([f5d9548](https://github.com/xtr-dev/payload-billing/commit/f5d9548012b7f451cc8c2a7cca7569989f66943c))
+- README logo, badges and screenshots ([#140](https://github.com/xtr-dev/payload-billing/issues/140)) ([3b82e98](https://github.com/xtr-dev/payload-billing/commit/3b82e98e63d412591c6fc78fa9abc4e75bb254d8))
+
 ## [0.11.0](https://github.com/xtr-dev/payload-billing/compare/v0.10.0...v0.11.0) - 2026-12-11
 
 ### Breaking

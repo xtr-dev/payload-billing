@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.0](https://github.com/xtr-dev/payload-billing/compare/v0.8.1...v0.9.0) - 2026-12-11
+
+### Features
+- **payments:** ignore the refund list 0.7.0 stored on MongoDB and add removeStoredPaymentRefunds ([#130](https://github.com/xtr-dev/payload-billing/issues/130)) ([2cc276e](https://github.com/xtr-dev/payload-billing/commit/2cc276e834769d907b634d6ec6d81ac11ef8b4d7))
+
 ## [0.8.1](https://github.com/xtr-dev/payload-billing/compare/v0.8.0...v0.8.1) - 2026-12-11
 
 ### Fixes

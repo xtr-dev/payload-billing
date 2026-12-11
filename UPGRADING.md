@@ -4,9 +4,21 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
-## To 0.11.1
+## To 0.11.2
 
 These apply when upgrading from 0.11.0 or older.
+
+### From 0.11.1 only: `status` is required again
+
+Version 0.11.1 was published by mistake with a change that made the `status` fields of payments,
+invoices and refunds optional in the generated types and dropped `NOT NULL` from their columns.
+0.11.2 takes that change out, so `status` is as it was in 0.11.0. Coming from 0.11.0 there is
+nothing to do. If you installed 0.11.1:
+
+- Run `payload generate:types` again; `status` is required in the generated types as before.
+- If you created and ran a migration for 0.11.1 on Postgres or SQLite, create and run another
+  one (`payload migrate:create`): it sets the three `status` columns back to `NOT NULL`. The
+  plugin never stored a document without a status, so no row has to change first.
 
 ### `@xtr-dev/payload-tx` 0.2
 

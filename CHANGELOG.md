@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.0](https://github.com/xtr-dev/payload-billing/compare/v0.13.0...v0.14.0) - 2026-12-12
+
+### Breaking
+- do not store the Stripe client secret in providerData ([#158](https://github.com/xtr-dev/payload-billing/issues/158)) ([d10e37c](https://github.com/xtr-dev/payload-billing/commit/d10e37c103eeed77ac345a015d64be68e8179ef8))
+- keep the payment's return token out of providerData ([#157](https://github.com/xtr-dev/payload-billing/issues/157)) ([f0fe15b](https://github.com/xtr-dev/payload-billing/commit/f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457))
+
+### Other
+- name the 0.14.0 section in UPGRADING ([#159](https://github.com/xtr-dev/payload-billing/issues/159)) ([9f8ae92](https://github.com/xtr-dev/payload-billing/commit/9f8ae925dfdfe97bdd459c6577b239709e3180b0))
+
 ## [0.13.0](https://github.com/xtr-dev/payload-billing/compare/v0.12.0...v0.13.0) - 2026-12-12
 
 ### Breaking

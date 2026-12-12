@@ -3,6 +3,142 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.8.0",
+      "date": "2026-12-10",
+      "commit": "cf45a42",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "feat",
+            "scope": "payments",
+            "description": "derive payment.refunds with a join field (#126)",
+            "commit": "8ad99ee",
+            "hash": "8ad99eea6a5fe1e48d327f0a96ed94d4e2828ab2",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "run hook side effects inside the request's transaction (#124)",
+            "commit": "21a6a71",
+            "hash": "21a6a71dd7ca02aa2dacb8f16228810664ba2e25",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": "payments",
+            "description": "derive payment.refunds with a join field (#126)",
+            "commit": "8ad99ee",
+            "hash": "8ad99eea6a5fe1e48d327f0a96ed94d4e2828ab2",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "refunds",
+            "description": "parallel refundPayment calls with one idempotency key return one refund on MongoDB (#128)",
+            "commit": "cf45a42",
+            "hash": "cf45a4268b2a7bc7df0c2145dbedf77839fe6f70",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "save a payment, invoice or refund whose related document no longer exists (#125)",
+            "commit": "db5d007",
+            "hash": "db5d00710e2bf1a0020a83d60cb4c4fc433d09cf",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "run hook side effects inside the request's transaction (#124)",
+            "commit": "21a6a71",
+            "hash": "21a6a71dd7ca02aa2dacb8f16228810664ba2e25",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "other": [
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "run the integration tests on a MongoDB replica set (#127)",
+            "commit": "14362be",
+            "hash": "14362beb4b1d932d6bba5b827f96cd71df3600fd",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "run the integration tests on Postgres (#123)",
+            "commit": "188a8d8",
+            "hash": "188a8d8169ace185556ec551a3c258c41f97c2cf",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.7.0",
       "date": "2026-11-28",
       "commit": "ae75c83",

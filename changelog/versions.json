@@ -3,6 +3,85 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.15.0",
+      "date": "2026-12-12",
+      "commit": "87f9e99",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "make the provider SDKs optional peer dependencies (#167)",
+            "commit": "b73ce83",
+            "hash": "b73ce83815769514860aebbb4f415bfacdf7dd17",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "remove the mapMollieStatusToPaymentStatus export (#166)",
+            "commit": "c0cc1be",
+            "hash": "c0cc1beef481d20583f05307c80bace41b0632d3",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "make the provider SDKs optional peer dependencies (#167)",
+            "commit": "b73ce83",
+            "hash": "b73ce83815769514860aebbb4f415bfacdf7dd17",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "remove the mapMollieStatusToPaymentStatus export (#166)",
+            "commit": "c0cc1be",
+            "hash": "c0cc1beef481d20583f05307c80bace41b0632d3",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "export RefundPaymentArgs (#164)",
+            "commit": "36fb786",
+            "hash": "36fb786e9064b3610ff68abea3b658c1e09719f4",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "stop publishing declaration maps that point at unpublished sources (#163)",
+            "commit": "6c0ba7c",
+            "hash": "6c0ba7c458de60c9ac55a359734c6e5aa1bb3eeb",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.15.0 section in the upgrade guide (#168)",
+            "commit": "87f9e99",
+            "hash": "87f9e997ab5eec14a1f7907a29799e7a2148aa33",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.14.1",
       "date": "2026-12-12",
       "commit": "58d061d",
@@ -485,25 +564,6 @@
             "description": "write only one of two simultaneous provider updates on Postgres and SQLite, and move transaction checks to @xtr-dev/payload-tx (#131)",
             "commit": "952aa46",
             "hash": "952aa46ba4bc44f42ebcb063352da2b3f5161204",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.9.0",
-      "date": "2026-12-11",
-      "commit": "2cc276e",
-      "breaking": false,
-      "groups": {
-        "features": [
-          {
-            "type": "feat",
-            "scope": "payments",
-            "description": "ignore the refund list 0.7.0 stored on MongoDB and add removeStoredPaymentRefunds (#130)",
-            "commit": "2cc276e",
-            "hash": "2cc276e834769d907b634d6ec6d81ac11ef8b4d7",
             "breaking": false,
             "notes": []
           }

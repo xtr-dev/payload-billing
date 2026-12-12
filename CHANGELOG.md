@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.15.0](https://github.com/xtr-dev/payload-billing/compare/v0.14.1...v0.15.0) - 2026-12-12
+
+### Breaking
+- make the provider SDKs optional peer dependencies ([#167](https://github.com/xtr-dev/payload-billing/issues/167)) ([b73ce83](https://github.com/xtr-dev/payload-billing/commit/b73ce83815769514860aebbb4f415bfacdf7dd17))
+- remove the mapMollieStatusToPaymentStatus export ([#166](https://github.com/xtr-dev/payload-billing/issues/166)) ([c0cc1be](https://github.com/xtr-dev/payload-billing/commit/c0cc1beef481d20583f05307c80bace41b0632d3))
+
+### Features
+- export RefundPaymentArgs ([#164](https://github.com/xtr-dev/payload-billing/issues/164)) ([36fb786](https://github.com/xtr-dev/payload-billing/commit/36fb786e9064b3610ff68abea3b658c1e09719f4))
+
+### Fixes
+- stop publishing declaration maps that point at unpublished sources ([#163](https://github.com/xtr-dev/payload-billing/issues/163)) ([6c0ba7c](https://github.com/xtr-dev/payload-billing/commit/6c0ba7c458de60c9ac55a359734c6e5aa1bb3eeb))
+
+### Other
+- name the 0.15.0 section in the upgrade guide ([#168](https://github.com/xtr-dev/payload-billing/issues/168)) ([87f9e99](https://github.com/xtr-dev/payload-billing/commit/87f9e997ab5eec14a1f7907a29799e7a2148aa33))
+
 ## [0.14.1](https://github.com/xtr-dev/payload-billing/compare/v0.14.0...v0.14.1) - 2026-12-12
 
 ### Other

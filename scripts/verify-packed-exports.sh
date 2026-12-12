@@ -77,6 +77,13 @@ node --input-type=module --eval '
   )
   await Promise.all(importSpecifiers.map((specifier) => import(specifier)))
 
+  // The Mollie entry point exports the provider and nothing else. The status mapping the
+  // provider uses is internal, so a host cannot come to depend on it.
+  const mollieExports = Object.keys(await import(`${packageJson.name}/mollie`)).sort()
+  if (JSON.stringify(mollieExports) !== JSON.stringify(["mollieProvider"])) {
+    throw new Error(`Expected ${packageJson.name}/mollie to export mollieProvider but it exports ${mollieExports.join(", ")}`)
+  }
+
   // The removed subpaths must be rejected by Node rather than resolve to a leftover file.
   for (const removedSubpath of ["client", "rsc"]) {
     const resolved = await import(`${packageJson.name}/${removedSubpath}`).then(() => true, () => false)

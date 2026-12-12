@@ -4,6 +4,35 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## Unreleased
+
+### Breaking: `mapMollieStatusToPaymentStatus` is no longer exported
+
+`@xtr-dev/payload-billing/mollie` now exports only `mollieProvider`. An import of
+`mapMollieStatusToPaymentStatus` fails to compile, and fails at startup in JavaScript. The plugin
+still maps Mollie's statuses the same way; only the export is gone.
+
+- To store what Mollie reports for a payment, call `syncPaymentFromProvider(payload, paymentId)`
+  from the main entry. It fetches the payment from Mollie and updates the payment and its invoice.
+- To show a Mollie status as the plugin reads it, copy the mapping into your own code:
+
+  ```typescript
+  import type { PaymentStatus } from '@xtr-dev/payload-billing'
+
+  const paymentStatusByMollieStatus: Record<string, PaymentStatus> = {
+    paid: 'succeeded',
+    failed: 'failed',
+    canceled: 'canceled',
+    expired: 'canceled',
+    pending: 'pending',
+    open: 'pending',
+    authorized: 'pending',
+  }
+
+  // A Mollie status that is not in the list is stored as `processing`.
+  const status = paymentStatusByMollieStatus[mollieStatus] ?? 'processing'
+  ```
+
 ## To 0.14.0
 
 ### Breaking: `providerData` no longer contains the Stripe client secret

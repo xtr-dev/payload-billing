@@ -26,13 +26,10 @@ const symbol = Symbol.for('@xtr-dev/payload-billing/mollie')
 export type MollieProviderConfig = Parameters<typeof createMollieClient>[0]
 
 /**
- * Type-safe mapping of Mollie payment status to internal status. Exported so hosts can
- * read a Mollie status the same way the plugin does; to apply it, prefer
- * `syncPaymentFromProvider`, which also runs the refund guard, invoice update and refund sync.
- * Any status not listed (a new or unknown Mollie status) maps to `processing`.
+ * The `Payment.status` for a Mollie payment status. A status that is not listed (one Mollie
+ * adds later) maps to `processing`.
  */
-export function mapMollieStatusToPaymentStatus(mollieStatus: string): Payment['status'] {
-  // Define known Mollie statuses for type safety
+function mapMollieStatusToPaymentStatus(mollieStatus: string): Payment['status'] {
   const mollieStatusMap: Record<string, Payment['status']> = {
     'paid': 'succeeded',
     'failed': 'failed',

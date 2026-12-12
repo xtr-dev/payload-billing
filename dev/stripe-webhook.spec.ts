@@ -132,3 +132,24 @@ it('payment_intent.succeeded records succeeded but leaves an invoice for a large
   expect(paymentDoc.status).toBe('succeeded')
   expect(updates.some((u) => u.collection === 'invoices')).toBe(false)
 })
+
+it('payment_intent.amount_capturable_updated keeps an authorised payment pending and the invoice unpaid', async () => {
+  // What Stripe sends when a PaymentIntent with manual capture is authorised: the amount is
+  // held, nothing is collected until the host captures it
+  const body = webhookEvent('payment_intent.amount_capturable_updated', {
+    id: 'pi_test_1',
+    status: 'requires_capture',
+    amount: 1999,
+    amount_capturable: 1999,
+    currency: 'eur',
+  })
+
+  const { res, paymentDoc, updates } = await makeFakePayload(body)
+
+  expect(res.status).toBe(200)
+  expect(paymentDoc.status).toBe('pending')
+  // The authorisation is readable from the payment, which is how a host finds what to capture
+  expect(paymentDoc.providerData.raw).toMatchObject({ id: 'pi_test_1', status: 'requires_capture' })
+  expect(updates.some((u) => u.collection === 'payments')).toBe(true)
+  expect(updates.some((u) => u.collection === 'invoices')).toBe(false)
+})

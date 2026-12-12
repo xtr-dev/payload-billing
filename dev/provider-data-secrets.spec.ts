@@ -8,6 +8,8 @@
 // - Mollie's payment object has the `redirectUrl` it was created with;
 // - a Stripe PaymentIntent that waits for a redirect has the confirmation's `return_url` in
 //   `next_action`, next to a redirect URL that carries a client secret of its own;
+// - every Stripe PaymentIntent has its `client_secret`, which is a credential by itself: with
+//   the account's publishable key it reads and confirms the PaymentIntent in a browser;
 // - the test provider used to copy the whole payment document;
 // - a provider of the host's own can store anything.
 //
@@ -35,7 +37,7 @@ import type { Payment, PaymentProvider, Refund } from '../src/index'
 
 import { billingPlugin, redactProviderData, refundPayment, syncPaymentFromProvider, testProvider } from '../src/index'
 import { mollieProvider } from '../src/providers/mollie'
-import { stripeProvider } from '../src/providers/stripe'
+import { getStripeClientSecret, stripeProvider } from '../src/providers/stripe'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
@@ -164,6 +166,33 @@ describe('redactProviderData', () => {
     expect(redactProviderData(input, {})).toBe(input)
     expect(redactProviderData(input, { returnToken: null })).toBe(input)
     expect(redactProviderData(null, { returnToken: token })).toBeNull()
+  })
+})
+
+describe('redactProviderData for a Stripe payment', () => {
+  const intent = {
+    id: 'pi_1',
+    client_secret: 'pi_1_secret_x',
+    latest_charge: { id: 'ch_1', payment_intent: { id: 'pi_1', client_secret: 'pi_1_secret_x' } },
+    next_action: { redirect_to_url: { url: 'https://hooks.stripe.com/redirect/x' }, type: 'redirect_to_url' },
+  }
+
+  test('removes every client_secret and keeps only the type of next_action, with or without a token', () => {
+    const cleaned = {
+      id: 'pi_1',
+      latest_charge: { id: 'ch_1', payment_intent: { id: 'pi_1' } },
+      next_action: { type: 'redirect_to_url' },
+    }
+    expect(redactProviderData({ provider: 'stripe', raw: intent }, { provider: 'stripe' })).toEqual({
+      provider: 'stripe',
+      raw: cleaned,
+    })
+    expect(redactProviderData(intent, { provider: 'stripe', returnToken: 'b'.repeat(32) })).toEqual(cleaned)
+    expect(redactProviderData({ next_action: null }, { provider: 'stripe' })).toEqual({ next_action: null })
+  })
+
+  test("leaves the same keys alone in another provider's data", () => {
+    expect(redactProviderData(intent, { provider: 'custom', returnToken: 'b'.repeat(32) })).toEqual(intent)
   })
 })
 
@@ -377,6 +406,18 @@ describe('Stripe', () => {
     ...over,
   })
 
+  /** The PaymentIntent as it is stored: without its client secret. */
+  const storedIntent = (id: string, over: Record<string, unknown> = {}) => {
+    const { client_secret: _clientSecret, ...rest } = paymentIntent(id, over)
+    return rest
+  }
+
+  /** The payment has a client secret at Stripe and none in its provider data. */
+  const expectNoClientSecret = (payment: Payment) => {
+    expect((payment.providerData as any).raw).not.toHaveProperty('client_secret')
+    expect(JSON.stringify(payment.providerData)).not.toContain('_secret_s3cr3t')
+  }
+
   /** A Stripe payment created through the collection. */
   const newStripePayment = async () => {
     const id = `pi_secrets_${process.pid}_${++sequence}`
@@ -396,40 +437,42 @@ describe('Stripe', () => {
     expect(response.status).toBe(200)
   }
 
-  test('does not send Stripe the return URL, and stores the PaymentIntent with its client secret', async () => {
+  test('does not send Stripe the return URL, and stores the PaymentIntent without its client secret', async () => {
     const payment = await newStripePayment()
 
     expect(JSON.stringify(stripe.paymentIntents.create.mock.calls[0])).not.toContain(payment.returnToken)
     expectTokenOnlyInNamedFields(payment)
-    // The checkout in the README reads the client secret from here, so it is kept
+    expectNoClientSecret(payment)
     expect(payment.providerData).toEqual({
       provider: 'stripe',
-      raw: paymentIntent(String(payment.providerId)),
+      raw: storedIntent(String(payment.providerId)),
       timestamp: expect.any(String),
     })
+    expectNoClientSecret(await stored(payment))
   })
 
-  test('stores the PaymentIntent of a webhook event with its client secret', async () => {
+  test('stores the PaymentIntent of a webhook event without its client secret', async () => {
     const payment = await newStripePayment()
-    const succeeded = paymentIntent(String(payment.providerId), {
+    const succeeded = {
       amount_received: 5000,
       latest_charge: 'ch_3PxSecrets',
       payment_method: 'pm_1PxSecrets',
       status: 'succeeded',
-    })
-    await deliver('payment_intent.succeeded', succeeded)
+    }
+    await deliver('payment_intent.succeeded', paymentIntent(String(payment.providerId), succeeded))
 
     const after = await stored(payment)
     expect(after.status).toBe('succeeded')
     expectTokenOnlyInNamedFields(after)
-    expect((after.providerData as any).raw).toEqual(succeeded)
+    expectNoClientSecret(after)
+    expect((after.providerData as any).raw).toEqual(storedIntent(String(payment.providerId), succeeded))
   })
 
-  test('a sync of a PaymentIntent that waits for a redirect keeps only the type of next_action', async () => {
+  test('a sync of a PaymentIntent that waits for a redirect drops the client secret and keeps only the type of next_action', async () => {
     const payment = await newStripePayment()
     // After stripe.confirmPayment({ confirmParams: { return_url: payment.redirectUrl } }) for a
     // payment method that redirects (iDEAL, a card with 3D Secure in redirect mode)
-    const waiting = paymentIntent(String(payment.providerId), {
+    const waiting = {
       next_action: {
         redirect_to_url: {
           return_url: payment.redirectUrl,
@@ -439,14 +482,17 @@ describe('Stripe', () => {
       },
       payment_method: 'pm_1PxSecrets',
       status: 'requires_action',
-    })
-    stripe.paymentIntents.retrieve.mockResolvedValue(waiting)
+    }
+    stripe.paymentIntents.retrieve.mockResolvedValue(paymentIntent(String(payment.providerId), waiting))
 
     const after = await syncPaymentFromProvider(payload, payment.id)
     expect(after.status).toBe('pending')
     expectTokenOnlyInNamedFields(after)
     expect(JSON.stringify(after.providerData)).not.toContain('src_client_secret_r3d1r3ct')
-    expect((after.providerData as any).raw).toEqual({ ...waiting, next_action: { type: 'redirect_to_url' } })
+    expectNoClientSecret(after)
+    expect((after.providerData as any).raw).toEqual(
+      storedIntent(String(payment.providerId), { ...waiting, next_action: { type: 'redirect_to_url' } }),
+    )
   })
 
   test('a sync of a PaymentIntent that waits for Stripe.js keeps only the type of next_action', async () => {
@@ -467,6 +513,66 @@ describe('Stripe', () => {
     const after = await syncPaymentFromProvider(payload, payment.id)
     expect((after.providerData as any).raw.next_action).toEqual({ type: 'use_stripe_sdk' })
     expect(JSON.stringify(after.providerData)).not.toContain('src_client_secret_sdk')
+  })
+
+  test('the checkout route of the README answers with the client secret and the return URL', async () => {
+    const id = `pi_secrets_${process.pid}_${++sequence}`
+    stripe.paymentIntents.create.mockResolvedValueOnce(paymentIntent(id))
+    stripe.paymentIntents.retrieve.mockResolvedValue(paymentIntent(id))
+
+    // The route as the README gives it, with the quick start's payment
+    const checkout = async () => {
+      const payment = await payload.create({
+        collection: 'payments',
+        data: { amount: 5000, currency: 'EUR', provider: 'stripe', redirectUrl: RETURN_URL } as any,
+      })
+      const clientSecret = await getStripeClientSecret(payload, payment.id)
+      return Response.json({ clientSecret, returnUrl: payment.redirectUrl })
+    }
+
+    const body = (await (await checkout()).json()) as { clientSecret: string; returnUrl: string }
+    expect(body.clientSecret).toBe(`${id}_secret_s3cr3t`)
+    expect(body.returnUrl).toMatch(/^https:\/\/shop\.example\/return\?token=[0-9a-f]{32}$/)
+    expect(stripe.paymentIntents.retrieve).toHaveBeenCalledExactlyOnceWith(id)
+  })
+
+  test('getStripeClientSecret reads the payment with the access of the user it is given', async () => {
+    const payment = await newStripePayment()
+    stripe.paymentIntents.retrieve.mockResolvedValue(paymentIntent(String(payment.providerId)))
+
+    // The default access of the payments collection: users of the admin collection only
+    const customer = { id: 1, collection: 'customers' } as any
+    await expect(
+      getStripeClientSecret(payload, payment.id, { overrideAccess: false, user: customer }),
+    ).rejects.toThrow('not allowed')
+    await expect(getStripeClientSecret(payload, payment.id, { overrideAccess: false })).rejects.toThrow('not allowed')
+    expect(stripe.paymentIntents.retrieve).not.toHaveBeenCalled()
+
+    const staff = { id: 1, collection: 'users' } as any
+    expect(await getStripeClientSecret(payload, payment.id, { overrideAccess: false, user: staff })).toBe(
+      `${payment.providerId}_secret_s3cr3t`,
+    )
+  })
+
+  test('getStripeClientSecret refuses a payment that has no PaymentIntent, and one that does not exist', async () => {
+    const other = await newPayment('custom')
+    await expect(getStripeClientSecret(payload, other.id)).rejects.toThrow(
+      `Payment ${other.id} is a custom payment, not a Stripe payment`,
+    )
+
+    const withoutIntent = await newStripePayment()
+    await payload.db.updateOne({ id: withoutIntent.id, collection: 'payments', data: { providerId: null } } as any)
+    await expect(getStripeClientSecret(payload, withoutIntent.id)).rejects.toThrow('has no Stripe PaymentIntent id')
+
+    await payload.delete({ id: other.id, collection: 'payments' })
+    await expect(getStripeClientSecret(payload, other.id)).rejects.toThrow('Not Found')
+    expect(stripe.paymentIntents.retrieve).not.toHaveBeenCalled()
+  })
+
+  test('getStripeClientSecret passes on the error of a PaymentIntent Stripe does not know', async () => {
+    const payment = await newStripePayment()
+    stripe.paymentIntents.retrieve.mockRejectedValue(new Error(`No such payment_intent: '${payment.providerId}'`))
+    await expect(getStripeClientSecret(payload, payment.id)).rejects.toThrow('No such payment_intent')
   })
 
   test('stores the charge of charge.refunded, which has neither the token nor a client secret', async () => {
@@ -529,6 +635,35 @@ describe("a provider of the host's own", () => {
 })
 
 describe('a payment stored by an earlier version', () => {
+  test('a Stripe payment keeps its client secret until the clean-up removes it', async () => {
+    stripe.paymentIntents.create.mockResolvedValueOnce({ id: `pi_old_${process.pid}`, status: 'requires_payment_method' })
+    const payment = await newPayment('stripe')
+    // Written past the collection's hooks, the way 0.13.0 left a Stripe payment after a sync
+    const old = {
+      provider: 'stripe',
+      raw: {
+        id: payment.providerId,
+        client_secret: `${payment.providerId}_secret_old`,
+        next_action: { redirect_to_url: { return_url: payment.redirectUrl, url: 'https://hooks.stripe.com/redirect/x' }, type: 'redirect_to_url' },
+        status: 'requires_action',
+      },
+    }
+    await payload.db.updateOne({ id: payment.id, collection: 'payments', data: { providerData: old } } as any)
+
+    // The clean-up UPGRADING.md gives, for one payment
+    const before = await stored(payment)
+    const cleaned = redactProviderData(before.providerData, before)
+    expect(JSON.stringify(cleaned)).not.toBe(JSON.stringify(before.providerData))
+    await payload.update({ id: payment.id, collection: 'payments', data: { providerData: cleaned } as any })
+
+    const after = await stored(payment)
+    expectTokenOnlyInNamedFields(after)
+    expect(after.providerData).toEqual({
+      provider: 'stripe',
+      raw: { id: payment.providerId, next_action: { type: 'redirect_to_url' }, status: 'requires_action' },
+    })
+  })
+
   test('keeps the token in its provider data until the data is saved again', async () => {
     const payment = await newPayment('custom')
     const token = payment.returnToken!

@@ -1,2 +1,2 @@
-export { stripeProvider } from '../providers/stripe'
-export type { StripeProviderConfig } from '../providers/stripe'
+export { getStripeClientSecret, stripeProvider } from '../providers/stripe'
+export type { GetStripeClientSecretOptions, StripeProviderConfig } from '../providers/stripe'

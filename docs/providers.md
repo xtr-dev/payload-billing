@@ -160,9 +160,10 @@ stripeProvider({
 
 - The plugin creates a PaymentIntent with `automatic_payment_methods` enabled. It does not create
   Checkout sessions.
-- `payment.providerId` is the PaymentIntent id. The PaymentIntent, with its `client_secret`, is in
-  `payment.providerData.raw`. Of its `next_action` only `type` is stored, because the rest is
-  URLs with credentials for the browser's next step.
+- `payment.providerId` is the PaymentIntent id. The PaymentIntent is in
+  `payment.providerData.raw`, without its `client_secret`: see
+  [The client secret](#the-client-secret). Of its `next_action` only `type` is stored, because
+  the rest is URLs with credentials for the browser's next step.
 - Stripe accepts a return URL only when the payment is confirmed, so the plugin does not send it
   to Stripe. It stores the URL on `payment.redirectUrl`, with the token filled in, for you to pass
   to `confirmPayment`.
@@ -180,6 +181,38 @@ stripeProvider({
   add the payment id: the PaymentIntent is created before the payment document has one. To get
   from a PaymentIntent to its payment, find the payment by `providerId`, or put a reference of
   your own, such as an order id, in the payment's `metadata`.
+
+### The client secret
+
+Stripe.js confirms a payment in the browser with the PaymentIntent's client secret. The plugin
+does not store it. `getStripeClientSecret` fetches it from Stripe when your checkout route needs
+it:
+
+```typescript
+import { getStripeClientSecret } from '@xtr-dev/payload-billing/stripe'
+
+const payment = await payload.create({
+  collection: 'payments',
+  data: { provider: 'stripe', amount: 5000, currency: 'EUR', redirectUrl: 'https://shop.example/return?token={returnToken}' },
+})
+const clientSecret = await getStripeClientSecret(payload, payment.id)
+return Response.json({ clientSecret, returnUrl: payment.redirectUrl })
+```
+
+- Each call is one request to Stripe (`paymentIntents.retrieve`). `payload.create` does not hand
+  the secret back, so a checkout makes that request once per payment.
+- Call it on the server only, and only for the customer the payment belongs to. With the secret
+  and your publishable key, a browser can confirm the PaymentIntent and read its amount and
+  status. A route that takes a payment id from the request must first check that the payment is
+  the caller's.
+- By default the payment is read without access control, like the plugin's other functions. Pass
+  `{ overrideAccess: false, req }` (or `user` in place of `req`) to read it with that user's
+  access to the payments collection. A user who may not read the payment then gets Payload's
+  `Forbidden` or `NotFound` error and Stripe is not asked.
+- It throws for a payment of another provider and for a Stripe payment without a `providerId`.
+  An error from Stripe, such as an unknown PaymentIntent, is passed on.
+- Stripe returns the secret for a PaymentIntent in any status. For one that is `succeeded` or
+  `canceled` it can still read the PaymentIntent, and no longer confirm it.
 
 ## Server URL
 
@@ -238,7 +271,8 @@ with the two notes listed below the table. A provider is an object of type `Paym
 - Whatever you store as `providerData`, in `initPayment` or with a later `payload.update`, is
   saved with the payment's return token replaced by the text `{returnToken}`. That covers a
   response that repeats the return URL you sent. Other secrets in a response are yours to remove:
-  anyone who can read the payment can read `providerData`.
+  anyone who can read the payment can read `providerData`. The `client_secret` and `next_action`
+  rules of the Stripe provider apply only to payments whose `provider` is `stripe`.
 - The function the built-in webhooks update a payment with is not exported. A webhook of your own
   updates the payment with `payload.update`, which does not refuse a move back from a final status
   and does not detect two updates arriving at once.

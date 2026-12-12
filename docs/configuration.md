@@ -146,8 +146,8 @@ const staffOrOwner = (customerPath: string): Access => ({ req }) => {
   return { [customerPath]: { equals: req.user.id } }
 }
 
-// providerData is the provider's raw response. For Stripe it holds the PaymentIntent's client
-// secret. returnToken identifies the payment on your return page.
+// providerData is the provider's raw response, which can hold the customer's name and bank
+// account. returnToken identifies the payment on your return page.
 const hideProviderFields = (collection: CollectionConfig): CollectionConfig => ({
   ...collection,
   fields: collection.fields.map((field) =>

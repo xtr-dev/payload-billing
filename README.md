@@ -298,8 +298,7 @@ The Local API skips access control, so your own server code, the plugin's webhoo
 
 [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control)
 has the config for customers in an auth collection of their own, and shows how to hide a payment's
-`providerData` and `returnToken` fields from them. For Stripe, `providerData` holds the
-PaymentIntent's client secret.
+`providerData` and `returnToken` fields from them.
 
 ## Other security defaults
 
@@ -414,11 +413,18 @@ missing, is not `https://` or points at localhost.
    return the PaymentIntent's client secret, which the browser needs to confirm the payment:
 
    ```typescript
-   // `payment` is the document from payload.create. providerData.raw is the PaymentIntent.
+   import { getStripeClientSecret } from '@xtr-dev/payload-billing/stripe'
+
+   // `payment` is the document from payload.create.
    // payment.redirectUrl already has {returnToken} replaced by the payment's token.
-   const intent = (payment.providerData as { raw: { client_secret: string } }).raw
-   return Response.json({ clientSecret: intent.client_secret, returnUrl: payment.redirectUrl })
+   const clientSecret = await getStripeClientSecret(payload, payment.id)
+   return Response.json({ clientSecret, returnUrl: payment.redirectUrl })
    ```
+
+   The secret is not stored on the payment. `getStripeClientSecret` fetches it from Stripe, which
+   is one API request per call. Whoever has the secret can confirm that payment, so send it only
+   to the customer the payment belongs to, see
+   [Stripe](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#the-client-secret).
 
 5. In the browser, follow Stripe's
    [Payment Element guide](https://docs.stripe.com/payments/accept-a-payment?ui=elements). The

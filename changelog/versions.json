@@ -3,6 +3,52 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.14.1",
+      "date": "2026-12-12",
+      "commit": "58d061d",
+      "breaking": false,
+      "groups": {
+        "other": [
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "name the author xtr.dev without an email address (#165)",
+            "commit": "58d061d",
+            "hash": "58d061d593f9ccd689d9851d3581d40a948b070f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "remove the template's example Playwright test (#162)",
+            "commit": "10ac8cf",
+            "hash": "10ac8cf445d92dab597e383c69a5dc71f6fb3bcb",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": null,
+            "description": "add knip, remove unused files and dependencies, stop publishing tsbuildinfo (#161)",
+            "commit": "8ced971",
+            "hash": "8ced971cf50887848c7c26ddce8a4d2510afb3c5",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "fix README claims and forward references found in a copy review (#160)",
+            "commit": "8d2bdf2",
+            "hash": "8d2bdf2e35e8cbf1fa00f0f82e7e54182a45c260",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.14.0",
       "date": "2026-12-12",
       "commit": "9f8ae92",
@@ -15,14 +61,8 @@
             "description": "do not store the Stripe client secret in providerData (#158)",
             "commit": "d10e37c",
             "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -30,14 +70,8 @@
             "description": "keep the payment's return token out of providerData (#157)",
             "commit": "f0fe15b",
             "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -47,14 +81,8 @@
             "description": "do not store the Stripe client secret in providerData (#158)",
             "commit": "d10e37c",
             "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -62,14 +90,8 @@
             "description": "keep the payment's return token out of providerData (#157)",
             "commit": "f0fe15b",
             "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -79,14 +101,8 @@
             "description": "name the 0.14.0 section in UPGRADING (#159)",
             "commit": "9f8ae92",
             "hash": "9f8ae925dfdfe97bdd459c6577b239709e3180b0",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -104,14 +120,8 @@
             "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
             "commit": "81121ec",
             "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "features": [
@@ -121,14 +131,8 @@
             "description": "syncPayment, so syncPaymentFromProvider and the expiry sweep cover Stripe (#154)",
             "commit": "ec814f1",
             "hash": "ec814f1904fc28d0de5512943425dbff01ad8819",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -138,14 +142,8 @@
             "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
             "commit": "81121ec",
             "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -155,14 +153,8 @@
             "description": "name the 0.13.0 section in UPGRADING (#156)",
             "commit": "5cb0803",
             "hash": "5cb0803dd9c4d0cb54cc3b816f2ed8b18b17defc",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -180,14 +172,8 @@
             "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
             "commit": "eeffdea",
             "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "features": [
@@ -197,14 +183,8 @@
             "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
             "commit": "eeffdea",
             "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -214,14 +194,8 @@
             "description": "name the 0.12.0 section in UPGRADING (#153)",
             "commit": "d3eb60c",
             "hash": "d3eb60c531829d33417d69bae99f183ce118cb41",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -229,14 +203,8 @@
             "description": "make the README's warnings findable (#152)",
             "commit": "165a030",
             "hash": "165a030b4f10c627fd26545f4c9faf456870bc23",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -254,7 +222,6 @@
             "description": "keep status required in the generated types (#149)",
             "commit": "c3bd112",
             "hash": "c3bd11244620ccf48d465ae55ed89f8e52e35eb0",
-            "author": "Bas",
             "breaking": false,
             "notes": []
           }
@@ -266,14 +233,8 @@
             "description": "name the 0.11.2 section and say what 0.11.1 contained (#150)",
             "commit": "b88c56c",
             "hash": "b88c56cb7eaa4e98410805fb5109e115f9b4750e",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -291,14 +252,8 @@
             "description": "make status optional in the generated types (#146)",
             "commit": "60cae75",
             "hash": "60cae75e09ef0e6e07d4df0da6f0f2bf3287c9c8",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -308,14 +263,8 @@
             "description": "depend on @xtr-dev/payload-tx ^0.2.0 (#147)",
             "commit": "0baa1f7",
             "hash": "0baa1f71c43029e412cae5c550c3b278273eb893",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -323,14 +272,8 @@
             "description": "build with the status validator imported from payload's main entry (#148)",
             "commit": "9c5b7a3",
             "hash": "9c5b7a39ad7db6f389ed8812737fb90fce8d69fe",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -338,14 +281,8 @@
             "description": "make status optional in the generated types (#146)",
             "commit": "60cae75",
             "hash": "60cae75e09ef0e6e07d4df0da6f0f2bf3287c9c8",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -353,14 +290,8 @@
             "description": "validate a payment before calling the provider, list custom provider keys, unique invoice numbers (#145)",
             "commit": "760c020",
             "hash": "760c020493dc32d1a36c4f46816562cf428648fb",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -370,14 +301,8 @@
             "description": "link the docs badge to plugins.xtr.dev (#144)",
             "commit": "a2fb3ff",
             "hash": "a2fb3fff31e2bb9da1b7f26ce22c50411760f7ce",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "chore",
@@ -385,14 +310,8 @@
             "description": "name the package author xtr.dev (#143)",
             "commit": "823de2c",
             "hash": "823de2ca33d109d294372a731a8f69b60b0a5df0",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "chore",
@@ -400,14 +319,8 @@
             "description": "add the MIT LICENSE file, copyright xtr.dev (#142)",
             "commit": "7713596",
             "hash": "771359667d16e0871eb4425b406cf66f02292860",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -415,14 +328,8 @@
             "description": "title the README \"Payload Billing\" (#141)",
             "commit": "f5d9548",
             "hash": "f5d9548012b7f451cc8c2a7cca7569989f66943c",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -430,14 +337,8 @@
             "description": "README logo, badges and screenshots (#140)",
             "commit": "3b82e98",
             "hash": "3b82e98e63d412591c6fc78fa9abc4e75bb254d8",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -455,14 +356,8 @@
             "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
             "commit": "391445a",
             "hash": "391445af250f8a961f82cb32babf48408e1115ec",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -472,14 +367,8 @@
             "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
             "commit": "391445a",
             "hash": "391445af250f8a961f82cb32babf48408e1115ec",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -489,14 +378,8 @@
             "description": "name the 0.11.0 section in the upgrade guide (#139)",
             "commit": "90dcf72",
             "hash": "90dcf72f2cf41132b078ea749abd025ade42fdec",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -504,14 +387,8 @@
             "description": "answer the README's open questions from the line-by-line review (#137)",
             "commit": "7f1188b",
             "hash": "7f1188b3839fd388022b9a72a2cbe171409b87fe",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -519,14 +396,8 @@
             "description": "shorten the README to a runnable path and move reference material to docs/ (#136)",
             "commit": "7fb62a5",
             "hash": "7fb62a50873407a7b0ad81f905d0fcdaeabd6138",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -544,14 +415,8 @@
             "description": "refuse to run in production and act on test payments only (#135)",
             "commit": "b8b6a89",
             "hash": "b8b6a8997578444d6afbcf08a4a50f0bf3c8179c",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -559,14 +424,8 @@
             "description": "mark an invoice paid only when its payment covers it, and stop settling payments from invoices (#134)",
             "commit": "9c856c2",
             "hash": "9c856c29781b97163e31ddaf1e6887b935ad0b5f",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-Authored-By",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "features": [
@@ -576,14 +435,8 @@
             "description": "refuse to run in production and act on test payments only (#135)",
             "commit": "b8b6a89",
             "hash": "b8b6a8997578444d6afbcf08a4a50f0bf3c8179c",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -593,14 +446,8 @@
             "description": "mark an invoice paid only when its payment covers it, and stop settling payments from invoices (#134)",
             "commit": "9c856c2",
             "hash": "9c856c29781b97163e31ddaf1e6887b935ad0b5f",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-Authored-By",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -610,14 +457,8 @@
             "description": "rewrite the README around a runnable quick start, provider matrix and security defaults (#133)",
             "commit": "36a1c1d",
             "hash": "36a1c1d247caf88523252a560a86d61df25a04e4",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -635,14 +476,8 @@
             "description": "refuse refunds a provider cannot issue instead of leaving them pending (#132)",
             "commit": "dad95ba",
             "hash": "dad95bacaeef0a5cf12859bcfa3a71f982d0ed7d",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -650,14 +485,8 @@
             "description": "write only one of two simultaneous provider updates on Postgres and SQLite, and move transaction checks to @xtr-dev/payload-tx (#131)",
             "commit": "952aa46",
             "hash": "952aa46ba4bc44f42ebcb063352da2b3f5161204",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -675,39 +504,8 @@
             "description": "ignore the refund list 0.7.0 stored on MongoDB and add removeStoredPaymentRefunds (#130)",
             "commit": "2cc276e",
             "hash": "2cc276e834769d907b634d6ec6d81ac11ef8b4d7",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.8.1",
-      "date": "2026-12-11",
-      "commit": "254947b",
-      "breaking": false,
-      "groups": {
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": "refunds",
-            "description": "count every refund when several of one payment succeed at the same moment (#129)",
-            "commit": "254947b",
-            "hash": "254947b65f71d2e8ae2cf2a0ea6ef90e613d242e",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }

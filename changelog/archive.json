@@ -3,6 +3,25 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.8.1",
+      "date": "2026-12-11",
+      "commit": "254947b",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "refunds",
+            "description": "count every refund when several of one payment succeed at the same moment (#129)",
+            "commit": "254947b",
+            "hash": "254947b65f71d2e8ae2cf2a0ea6ef90e613d242e",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.8.0",
       "date": "2026-12-10",
       "commit": "cf45a42",
@@ -15,14 +34,8 @@
             "description": "derive payment.refunds with a join field (#126)",
             "commit": "8ad99ee",
             "hash": "8ad99eea6a5fe1e48d327f0a96ed94d4e2828ab2",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -30,14 +43,8 @@
             "description": "run hook side effects inside the request's transaction (#124)",
             "commit": "21a6a71",
             "hash": "21a6a71dd7ca02aa2dacb8f16228810664ba2e25",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "features": [
@@ -47,14 +54,8 @@
             "description": "derive payment.refunds with a join field (#126)",
             "commit": "8ad99ee",
             "hash": "8ad99eea6a5fe1e48d327f0a96ed94d4e2828ab2",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -64,14 +65,8 @@
             "description": "parallel refundPayment calls with one idempotency key return one refund on MongoDB (#128)",
             "commit": "cf45a42",
             "hash": "cf45a4268b2a7bc7df0c2145dbedf77839fe6f70",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -79,14 +74,8 @@
             "description": "save a payment, invoice or refund whose related document no longer exists (#125)",
             "commit": "db5d007",
             "hash": "db5d00710e2bf1a0020a83d60cb4c4fc433d09cf",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -94,14 +83,8 @@
             "description": "run hook side effects inside the request's transaction (#124)",
             "commit": "21a6a71",
             "hash": "21a6a71dd7ca02aa2dacb8f16228810664ba2e25",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -111,14 +94,8 @@
             "description": "run the integration tests on a MongoDB replica set (#127)",
             "commit": "14362be",
             "hash": "14362beb4b1d932d6bba5b827f96cd71df3600fd",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "ci",
@@ -126,14 +103,8 @@
             "description": "run the integration tests on Postgres (#123)",
             "commit": "188a8d8",
             "hash": "188a8d8169ace185556ec551a3c258c41f97c2cf",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -151,14 +122,8 @@
             "description": "add discountAmount so an invoice can show a discount (#122)",
             "commit": "ae75c83",
             "hash": "ae75c8355b05f50da3833546c081e4903bd41572",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "feat",
@@ -166,14 +131,8 @@
             "description": "accept guest invoices when a customerInfoExtractor is configured (#121)",
             "commit": "ab03567",
             "hash": "ab035672f4d65093917d8eb2b9560edabc0c7453",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -191,14 +150,8 @@
             "description": "remove the placeholder /client and /rsc exports (#119)",
             "commit": "84a4d5d",
             "hash": "84a4d5d50853512b0525ecebb701d8ab0855c1ff",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "features": [
@@ -208,14 +161,8 @@
             "description": "remove the placeholder /client and /rsc exports (#119)",
             "commit": "84a4d5d",
             "hash": "84a4d5d50853512b0525ecebb701d8ab0855c1ff",
-            "author": "Bas",
             "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -225,14 +172,8 @@
             "description": "replace the pre-release warning with a v0.x note (#120)",
             "commit": "9f0ede9",
             "hash": "9f0ede9b467e81510234cf38acba1d9edefb84c5",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -250,14 +191,8 @@
             "description": "stop sending return_url when creating the PaymentIntent (#117)",
             "commit": "475d404",
             "hash": "475d404bfd39e8ca7d5afc0c989c152713ab4f1d",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -267,14 +202,8 @@
             "description": "deprecate the ignored webhookUrl option (#118)",
             "commit": "d9f4e2c",
             "hash": "d9f4e2c58c4d807351a18cd703fe0790adb55b75",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -282,14 +211,8 @@
             "description": "audit README and docs for accuracy and brevity (#116)",
             "commit": "8e1ed1a",
             "hash": "8e1ed1abd1e42a3cdc41237c8e89bc5a548e3759",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -307,14 +230,8 @@
             "description": "send admin-created refunds through Payload's jobs queue (#115)",
             "commit": "7f57523",
             "hash": "7f57523e4aa84a93aa0eeb2c1cf48e6ebde81c48",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -324,14 +241,8 @@
             "description": "return to the site on every final outcome and honour delay 0 (#114)",
             "commit": "62e7f3c",
             "hash": "62e7f3ca34fe1e09601cf6331641b32234f7e8b1",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }
@@ -349,14 +260,8 @@
             "description": "{returnToken} placeholder in payment redirect URLs (#104)",
             "commit": "4982a9a",
             "hash": "4982a9a91903024bd3f341d319e4e2b4f091291f",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "feat",
@@ -364,14 +269,8 @@
             "description": "export syncPaymentFromProvider (and the Mollie status mapping) (#103)",
             "commit": "866f3d8",
             "hash": "866f3d832a3ee199ef9c571cb89b320af5bd8db1",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "fixes": [
@@ -381,14 +280,8 @@
             "description": "align all @payloadcms packages with payload 3.90.0 (#111)",
             "commit": "d29d7fa",
             "hash": "d29d7faa3fb1ac2f53325d928cbfdd8f32da8e72",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -396,22 +289,8 @@
             "description": "allow stripe 19-22 as a peer and loosen the apiVersion type (#35)",
             "commit": "308d629",
             "hash": "308d629501faae2f6cedf7929eaa210caf29bf94",
-            "author": "XTR Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Bas <30904649+bvdaakster@users.noreply.github.com>"
-              },
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              },
-              {
-                "title": "Co-authored-by",
-                "text": "Bas van den Aakster <bvdaakster@gmail.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -419,14 +298,8 @@
             "description": "read a runtime server URL before NEXT_PUBLIC_SERVER_URL (#102)",
             "commit": "f5a61ef",
             "hash": "f5a61efa8ee4171a77eebc66394c04240322f999",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -434,14 +307,8 @@
             "description": "never move a settled payment back, check the version in the database (#101)",
             "commit": "c0ca356",
             "hash": "c0ca356cc3a4dbf68d7c3196eb7ea8ce01b35a92",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -449,14 +316,8 @@
             "description": "page refund sweeps through every row, add a manual (hold) flag (#110)",
             "commit": "ae154f0",
             "hash": "ae154f06a24221100bd809637fc9fb2933749c6c",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "fix",
@@ -464,14 +325,8 @@
             "description": "use Id for refund ids and stop requiring invoice number (#100)",
             "commit": "680623f",
             "hash": "680623fcccd873f4fee2ae932b8257b4c0f28141",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           }
         ],
         "other": [
@@ -481,14 +336,8 @@
             "description": "release through the shared workflow with xtr-dev/changelog (#113)",
             "commit": "54762fd",
             "hash": "54762fde2ababa62b57e6acb5f495ae2ed92083d",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "docs",
@@ -496,14 +345,8 @@
             "description": "refunds section no longer claims open default access (#112)",
             "commit": "dd29671",
             "hash": "dd2967152e8c73a0e5f94c65cbdf77c8184ccd92",
-            "author": "Bas",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Opus 5.5 <noreply@anthropic.com>"
-              }
-            ]
+            "notes": []
           },
           {
             "type": "chore",
@@ -511,18 +354,8 @@
             "description": "bump the npm_and_yarn group across 1 directory with 15 updates (#109)",
             "commit": "cec1820",
             "hash": "cec18209beb69bfb3f8ba80129c87d5ace068896",
-            "author": "dependabot[bot]",
             "breaking": false,
-            "notes": [
-              {
-                "title": "Signed-off-by",
-                "text": "dependabot[bot] <support@github.com>"
-              },
-              {
-                "title": "Co-authored-by",
-                "text": "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"
-              }
-            ]
+            "notes": []
           }
         ]
       }

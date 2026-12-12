@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.1](https://github.com/xtr-dev/payload-billing/compare/v0.14.0...v0.14.1) - 2026-12-12
+
+### Other
+- name the author xtr.dev without an email address ([#165](https://github.com/xtr-dev/payload-billing/issues/165)) ([58d061d](https://github.com/xtr-dev/payload-billing/commit/58d061d593f9ccd689d9851d3581d40a948b070f))
+- remove the template's example Playwright test ([#162](https://github.com/xtr-dev/payload-billing/issues/162)) ([10ac8cf](https://github.com/xtr-dev/payload-billing/commit/10ac8cf445d92dab597e383c69a5dc71f6fb3bcb))
+- add knip, remove unused files and dependencies, stop publishing tsbuildinfo ([#161](https://github.com/xtr-dev/payload-billing/issues/161)) ([8ced971](https://github.com/xtr-dev/payload-billing/commit/8ced971cf50887848c7c26ddce8a4d2510afb3c5))
+- fix README claims and forward references found in a copy review ([#160](https://github.com/xtr-dev/payload-billing/issues/160)) ([8d2bdf2](https://github.com/xtr-dev/payload-billing/commit/8d2bdf2e35e8cbf1fa00f0f82e7e54182a45c260))
+
 ## [0.14.0](https://github.com/xtr-dev/payload-billing/compare/v0.13.0...v0.14.0) - 2026-12-12
 
 ### Breaking

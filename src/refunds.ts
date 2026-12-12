@@ -8,7 +8,8 @@ import * as core from './providers/refunds'
 import { SKIP_REFUND_JOB_CONTEXT } from './plugin/jobs'
 import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from './utils/transientError'
 
-type RefundPaymentArgs = {
+/** The second argument of `refundPayment`: which payment to refund, and how much of it. */
+export type RefundPaymentArgs = {
   /** The payment to refund (our document id, not the provider's). */
   paymentId: Payment['id']
   /** Cents. Omit to refund whatever is still refundable on the payment. */

@@ -1,3 +1,4 @@
+import type { refundPayment, RefundPaymentArgs } from '../src/index'
 import type { Id, Payment, Refund } from '../src/plugin/types/index'
 import type { StripeProviderConfig } from '../src/providers/stripe'
 
@@ -22,5 +23,12 @@ describe('exported document types', () => {
 describe('StripeProviderConfig', () => {
   test('still accepts the deprecated, ignored webhookUrl so existing configs keep compiling', () => {
     expectTypeOf<{ secretKey: string; webhookUrl: string }>().toExtend<StripeProviderConfig>()
+  })
+})
+
+describe('RefundPaymentArgs', () => {
+  test('is exported from the main entry and is the second argument of refundPayment', () => {
+    expectTypeOf<Parameters<typeof refundPayment>[1]>().toEqualTypeOf<RefundPaymentArgs>()
+    expectTypeOf<{ paymentId: Id }>().toExtend<RefundPaymentArgs>()
   })
 })

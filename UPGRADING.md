@@ -4,7 +4,7 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
-## Unreleased
+## To 0.13.0
 
 ### Breaking: an authorised Stripe payment that waits for capture is `pending`, not `failed`
 

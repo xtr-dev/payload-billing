@@ -48,7 +48,6 @@
     "test:mongo": "cross-env DATABASE_ADAPTER=mongodb vitest run",
     "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
     "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
-    "test:e2e": "playwright test",
     "test:int": "vitest",
     "typecheck": "tsc --noEmit"
   },
@@ -83,7 +82,6 @@
     "@payloadcms/eslint-config": "3.9.0",
     "@payloadcms/next": "3.90.0",
     "@payloadcms/richtext-lexical": "3.90.0",
-    "@playwright/test": "^1.52.0",
     "@swc/cli": "0.6.0",
     "@tailwindcss/postcss": "^4.1.17",
     "@types/node": "^22.5.4",

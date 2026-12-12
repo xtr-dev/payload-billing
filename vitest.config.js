@@ -2,7 +2,7 @@ import path from 'path'
 import { loadEnv } from 'payload/node'
 import { fileURLToPath } from 'url'
 import tsconfigPaths from 'vite-tsconfig-paths'
-import { configDefaults, defineConfig } from 'vitest/config'
+import { defineConfig } from 'vitest/config'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
@@ -24,9 +24,6 @@ export default defineConfig(() => {
     ],
     test: {
       environment: 'node',
-      // e2e.spec.ts is a Playwright suite (run by playwright.config.js); importing
-      // @playwright/test inside vitest throws at collection time
-      exclude: [...configDefaults.exclude, 'dev/e2e.spec.ts'],
       globalSetup: ['./dev/helpers/globalSetup.ts'],
       hookTimeout: 30_000,
       // Every spec file that boots Payload creates a database with all collections and indexes.

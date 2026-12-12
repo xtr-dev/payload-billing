@@ -64,6 +64,14 @@ node --input-type=module --eval '
     throw new Error(`The tarball contains TypeScript build state: ${buildInfoFiles.join(", ")}`)
   }
 
+  // A declaration map points an editor from a .d.ts file to the TypeScript source it was built
+  // from. The package publishes dist/ without src/, so those maps would point at files that are
+  // not there. Source maps (.js.map) embed their source and stay.
+  const declarationMaps = packedFiles.filter((file) => file.endsWith(".d.ts.map"))
+  if (declarationMaps.length > 0) {
+    throw new Error(`The tarball contains declaration maps: ${declarationMaps.join(", ")}`)
+  }
+
   const importSpecifiers = publishedSubpaths.map((subpath) =>
     subpath === "." ? packageJson.name : `${packageJson.name}/${subpath.slice(2)}`,
   )

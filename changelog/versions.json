@@ -3,6 +3,80 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.12.0",
+      "date": "2026-12-12",
+      "commit": "d3eb60c",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
+            "commit": "eeffdea",
+            "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
+            "commit": "eeffdea",
+            "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.12.0 section in UPGRADING (#153)",
+            "commit": "d3eb60c",
+            "hash": "d3eb60c531829d33417d69bae99f183ce118cb41",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "make the README's warnings findable (#152)",
+            "commit": "165a030",
+            "hash": "165a030b4f10c627fd26545f4c9faf456870bc23",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.11.2",
       "date": "2026-12-11",
       "commit": "b88c56c",
@@ -637,65 +711,6 @@
             "description": "accept guest invoices when a customerInfoExtractor is configured (#121)",
             "commit": "ab03567",
             "hash": "ab035672f4d65093917d8eb2b9560edabc0c7453",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.6.0",
-      "date": "2026-11-27",
-      "commit": "9f0ede9",
-      "breaking": true,
-      "groups": {
-        "breaking": [
-          {
-            "type": "feat",
-            "scope": null,
-            "description": "remove the placeholder /client and /rsc exports (#119)",
-            "commit": "84a4d5d",
-            "hash": "84a4d5d50853512b0525ecebb701d8ab0855c1ff",
-            "author": "Bas",
-            "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ],
-        "features": [
-          {
-            "type": "feat",
-            "scope": null,
-            "description": "remove the placeholder /client and /rsc exports (#119)",
-            "commit": "84a4d5d",
-            "hash": "84a4d5d50853512b0525ecebb701d8ab0855c1ff",
-            "author": "Bas",
-            "breaking": true,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "replace the pre-release warning with a v0.x note (#120)",
-            "commit": "9f0ede9",
-            "hash": "9f0ede9b467e81510234cf38acba1d9edefb84c5",
             "author": "Bas",
             "breaking": false,
             "notes": [

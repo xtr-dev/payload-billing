@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.0](https://github.com/xtr-dev/payload-billing/compare/v0.11.2...v0.12.0) - 2026-12-12
+
+### Breaking
+- refuse a payment for a settled invoice, report double payments, expire pending payments ([#151](https://github.com/xtr-dev/payload-billing/issues/151)) ([eeffdea](https://github.com/xtr-dev/payload-billing/commit/eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d))
+
+### Other
+- name the 0.12.0 section in UPGRADING ([#153](https://github.com/xtr-dev/payload-billing/issues/153)) ([d3eb60c](https://github.com/xtr-dev/payload-billing/commit/d3eb60c531829d33417d69bae99f183ce118cb41))
+- make the README's warnings findable ([#152](https://github.com/xtr-dev/payload-billing/issues/152)) ([165a030](https://github.com/xtr-dev/payload-billing/commit/165a030b4f10c627fd26545f4c9faf456870bc23))
+
 ## [0.11.2](https://github.com/xtr-dev/payload-billing/compare/v0.11.1...v0.11.2) - 2026-12-11
 
 ### Fixes

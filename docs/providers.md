@@ -170,8 +170,11 @@ stripeProvider({
   `charge.refunded`. A request without a valid `stripe-signature` gets a 400. A verified event
   that cannot be stored gets a 500, and Stripe delivers it again, see
   [Recover a missed webhook](./payments.md#recover-a-missed-webhook).
-- The plugin cannot issue Stripe refunds or fetch a Stripe payment's status. `charge.refunded`
-  sets the payment to `refunded` or `partially_refunded` and creates no refund document.
+- `syncPaymentFromProvider` and the [expiry sweep](./payments.md#expire-pending-payments)
+  retrieve the PaymentIntent and store its status, see the
+  [status table](./payments.md#statuses). They need `secretKey` only, not `webhookSecret`.
+- The plugin cannot issue Stripe refunds. `charge.refunded` sets the payment to `refunded` or
+  `partially_refunded` and creates no refund document. No other call reads a Stripe refund.
 - The PaymentIntent's metadata is the payment's `metadata` and nothing else. The plugin does not
   add the payment id: the PaymentIntent is created before the payment document has one. To get
   from a PaymentIntent to its payment, find the payment by `providerId`, or put a reference of

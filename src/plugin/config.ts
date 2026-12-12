@@ -131,8 +131,8 @@ export interface BillingPluginConfig {
    * jobs task that runs `expirePendingPayments` on a schedule: for each payment `pending` longer
    * than `afterHours` (default 24) it asks the provider for the payment's status, stores what
    * the provider reports, and marks the payment `canceled` only when the provider still reports
-   * it unpaid. Payments of a provider that cannot be asked (no `syncPayment`: Stripe, the test
-   * provider) are left alone. Your app still has to run the queue (`jobs.autoRun` or a cron
+   * it unpaid. Payments of a provider that cannot be asked (no `syncPayment`: the test provider)
+   * are left alone. Your app still has to run the queue (`jobs.autoRun` or a cron
    * calling `/api/payload-jobs/run`). Adds Payload's jobs collection to the schema.
    */
   pendingPaymentExpiry?: boolean | PendingPaymentExpiryConfig

@@ -29,7 +29,7 @@ The three providers do not support the same things:
 |---|---|---|---|
 | Take a payment | Checkout page served by the plugin | Mollie's hosted checkout page | A PaymentIntent (Stripe's object for one payment) that your own page confirms with Stripe.js, Stripe's browser library |
 | Status updates | From the checkout page | Webhook | Webhook, only with the provider's `webhookSecret` option set |
-| Ask the provider for a payment's current status (`syncPaymentFromProvider`) | No, the call throws | Yes. Fetches the payment from Mollie and applies it as the webhook would | No, the call throws |
+| Ask the provider for a payment's current status (`syncPaymentFromProvider`) | No, the call throws | Yes. Fetches the payment from Mollie and applies it as the webhook would | Yes. Retrieves the PaymentIntent and stores its status as the webhook would. Refunds are not read |
 | Issue refunds | Simulated | Yes | No |
 | Refund documents for refunds made at the provider | Not applicable | Yes | No, only the payment's status changes |
 
@@ -308,7 +308,7 @@ PaymentIntent's client secret.
 | The test provider's endpoints take no authentication | Whoever has a test payment's `checkoutUrl` can mark that payment paid. So the provider refuses to run when `NODE_ENV` is `production`: Payload's initialization fails with an error that names the `allowInProduction` option | Switch it off in production: `testProvider({ enabled: process.env.NODE_ENV !== 'production' })`. Pass [`allowInProduction: true`](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#in-production) only on a staging or demo server |
 | A payment's `amount` and `currency` are not checked against its invoice | A payment for less than the invoice is collected like any other. The only difference is that the invoice is not marked paid | Create payments on your server, from `invoice.amount` and `invoice.currency`. Never take the amount from the request |
 | The [return token](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#the-return-token) does not expire and can be used more than once | It is in the return URL, so it ends up in browser history and logs. That URL finds the payment for as long as the document exists | On the return route, show only what the customer may see |
-| Stripe's webhook endpoint exists only when the provider's `webhookSecret` option is set | With it, every request's signature is verified. Without it no Stripe payment ever leaves `pending` | Set `webhookSecret` |
+| Stripe's webhook endpoint exists only when the provider's `webhookSecret` option is set | With it, every request's signature is verified. Without it Stripe's status updates do not arrive, and a payment stays `pending` until you call `syncPaymentFromProvider` for it | Set `webhookSecret` |
 | Mollie does not sign its webhook | The plugin takes only Mollie's id of a payment from the request and fetches that payment from Mollie | Nothing |
 
 ## Before you deploy
@@ -395,7 +395,7 @@ missing, is not `https://` or points at localhost.
    `stripe listen --forward-to localhost:3000/api/payload-billing/stripe/webhook` forwards events
    and prints a secret.
 3. Add the provider, with `webhookSecret`. Without it the plugin registers no webhook endpoint
-   and no payment ever leaves `pending`.
+   and no status update from Stripe arrives.
 
    ```typescript
    import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
@@ -594,8 +594,8 @@ concurrent refunds are kept below the payment's amount.
   payments hook that threw is not run again for that payment, see
   [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
 - **Payments that stay `pending` are not expired** unless you turn on the `pendingPaymentExpiry`
-  option, which asks the provider before it cancels one. It cannot ask Stripe or the test
-  provider, so their payments stay `pending`. See
+  option, which asks the provider before it cancels one. It cannot ask the test provider, so
+  test payments stay `pending`. See
   [Expire pending payments](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#expire-pending-payments).
 - **Two payments for one open invoice can both be paid.** A new payment for an invoice that is
   `paid`, `void` or `uncollectible` is refused with 400, but nothing stops a double submit of
@@ -622,7 +622,7 @@ concurrent refunds are kept below the payment's amount.
 
 - **A payment stays `pending`.** Look at the webhook deliveries in the provider's dashboard. For
   Stripe, check that `webhookSecret` is set. For Mollie, check that the webhook URL is your public
-  HTTPS address, then call `syncPaymentFromProvider`.
+  HTTPS address. Then call `syncPaymentFromProvider`, which asks the provider for the status.
 - **Mollie refuses the payment because of its URL.** The webhook URL or redirect URL is not a
   public HTTPS address. Set `PAYLOAD_SERVER_URL`, during development to your tunnel's URL.
 - **The invoice is not marked paid.** The payment needs its `invoice` set, has to reach

@@ -1,8 +1,11 @@
 import type { Payment } from '../plugin/types/payments'
 import type { PaymentProvider, ProviderData } from '../plugin/types/index'
-import type { Payload } from 'payload'
+import type { Payload, PayloadRequest } from 'payload'
 import type { BillingPluginConfig } from '../plugin/config'
+import { defaults } from '../plugin/config'
+import { useBillingPlugin } from '../plugin/index'
 import { createSingleton } from '../plugin/singleton'
+import { extractSlug, toPayloadId } from '../plugin/utils'
 import type Stripe from 'stripe'
 import type { PaymentStatusOutcome } from './utils'
 import {
@@ -17,9 +20,13 @@ import {
 import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
+import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken } from '../utils/returnToken'
 
 const symbol = Symbol.for('@xtr-dev/payload-billing/stripe')
+
+/** Where `onInit` keeps the Stripe client of a Payload instance. */
+const stripeClient = createSingleton<Stripe>(symbol)
 
 export interface StripeProviderConfig {
   secretKey: string
@@ -99,24 +106,86 @@ function isAwaitingCapture(payment: Payment): boolean {
   return providerData?.raw?.status === 'requires_capture'
 }
 
+/** A PaymentIntent as it is stored in `providerData.raw`: without its client secret. */
+type StoredPaymentIntent = Omit<Stripe.PaymentIntent, 'client_secret'>
+
 /**
  * The PaymentIntent as the plugin stores it in `providerData.raw`, at creation, from a webhook
- * event and from a sync: everything Stripe sent except the details of `next_action`, of which
- * only `type` is kept.
- *
- * `next_action` tells a browser how to continue a payment that needs a redirect or a 3D Secure
- * challenge. Its URLs carry credentials for that one step (a source's client secret in the
- * redirect URL, the data Stripe.js needs in `use_stripe_sdk`), and Stripe.js reads them from
- * Stripe with the client secret, not from the stored payment. `type` stays, so the stored
- * payment still says what the customer is waiting at.
- *
- * `client_secret` is kept: the checkout the README documents reads it from here.
+ * event and from a sync: everything Stripe sent except `client_secret` and the details of
+ * `next_action`, see {@link redactProviderData}. The payments collection applies the same
+ * function to every write, so this only makes the provider's own data match what is stored.
  */
-function storedPaymentIntent(paymentIntent: Stripe.PaymentIntent): Stripe.PaymentIntent {
-  if (!paymentIntent.next_action) {
-    return paymentIntent
+function storedPaymentIntent(paymentIntent: Stripe.PaymentIntent): StoredPaymentIntent {
+  return redactProviderData(paymentIntent, { provider: 'stripe' })
+}
+
+/** How {@link getStripeClientSecret} reads the payment. */
+export interface GetStripeClientSecretOptions {
+  /**
+   * `true` (the default) reads the payment whoever asks, like the Local API. Pass `false`
+   * together with `req` or `user` to read it with that user's access to the payments
+   * collection, so that a user who may not read the payment gets Payload's error instead of
+   * the secret.
+   */
+  overrideAccess?: boolean
+  /** The request the call belongs to: its user (for `overrideAccess: false`) and transaction. */
+  req?: Partial<PayloadRequest>
+  /** The user to check access for when there is no `req`. */
+  user?: PayloadRequest['user']
+}
+
+/**
+ * Returns the client secret of a Stripe payment's PaymentIntent, which Stripe.js needs in the
+ * browser to confirm the payment. The secret is not stored on the payment, so every call
+ * retrieves the PaymentIntent from Stripe: one API request.
+ *
+ * Server-side only. Whoever holds the secret can confirm that PaymentIntent and read its
+ * amount and status, so call this after your own check that the caller is the customer the
+ * payment belongs to, and never with a payment id taken from a request without that check. By
+ * default the payment is read without access control, like the plugin's other functions; with
+ * `overrideAccess: false` it is read as the user of `req`.
+ *
+ * Stripe returns the secret for a PaymentIntent in any status, also one that is paid or
+ * canceled and can no longer be confirmed.
+ *
+ * Throws when the payment does not exist (or may not be read), is not a Stripe payment or has
+ * no PaymentIntent id, when the Stripe provider is not configured on this Payload instance, and
+ * when Stripe cannot be reached or does not know the PaymentIntent.
+ */
+export async function getStripeClientSecret(
+  payload: Payload,
+  paymentId: Payment['id'],
+  options: GetStripeClientSecretOptions = {},
+): Promise<string> {
+  const pluginConfig = useBillingPlugin(payload)?.config
+  if (!pluginConfig) {
+    throw new Error('Billing plugin not initialized. Make sure billingPlugin is configured and Payload has finished initializing.')
   }
-  return { ...paymentIntent, next_action: { type: paymentIntent.next_action.type } }
+  const stripe = stripeClient.get(payload)
+  if (!stripe) {
+    throw new Error('The Stripe provider is not configured on this Payload instance')
+  }
+
+  const payment = (await payload.findByID({
+    id: toPayloadId(paymentId),
+    collection: extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection),
+    depth: 0,
+    overrideAccess: options.overrideAccess ?? true,
+    ...(options.req ? { req: options.req } : {}),
+    ...(options.user ? { user: options.user } : {}),
+  })) as Payment
+  if (payment.provider !== 'stripe') {
+    throw new Error(`Payment ${payment.id} is a ${payment.provider} payment, not a Stripe payment; it has no client secret`)
+  }
+  if (!payment.providerId) {
+    throw new Error(`Payment ${payment.id} has no Stripe PaymentIntent id, so there is no client secret to fetch`)
+  }
+
+  const paymentIntent = await stripe.paymentIntents.retrieve(String(payment.providerId))
+  if (!paymentIntent.client_secret) {
+    throw new Error(`Stripe returned no client secret for PaymentIntent ${paymentIntent.id}`)
+  }
+  return paymentIntent.client_secret
 }
 
 /**
@@ -132,7 +201,7 @@ async function storePaymentIntentStatus(
   status: Payment['status'],
   logContext: string,
 ): Promise<PaymentStatusOutcome> {
-  const providerData: ProviderData<Stripe.PaymentIntent> = {
+  const providerData: ProviderData<StoredPaymentIntent> = {
     raw: storedPaymentIntent(paymentIntent),
     timestamp: new Date().toISOString(),
     provider: 'stripe'
@@ -154,7 +223,7 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
     throw new Error('Stripe secret key is required')
   }
 
-  const singleton = createSingleton<Stripe>(symbol)
+  const singleton = stripeClient
 
   return {
     key: 'stripe',
@@ -411,7 +480,7 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
       }
 
       payment.providerId = paymentIntent.id
-      const providerData: ProviderData<Stripe.PaymentIntent> = {
+      const providerData: ProviderData<StoredPaymentIntent> = {
         raw: storedPaymentIntent(paymentIntent),
         timestamp: new Date().toISOString(),
         provider: 'stripe'

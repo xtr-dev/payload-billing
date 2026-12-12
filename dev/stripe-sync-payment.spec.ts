@@ -146,8 +146,7 @@ describe('stripe syncPayment', () => {
     expect(after.status).toBe(status)
     expect(after.providerData).toMatchObject({
       provider: 'stripe',
-      // The client secret stays available to a frontend that reads it from the payment
-      raw: { id: payment.providerId, client_secret: `${payment.providerId}_secret_abc`, status: stripeStatus },
+      raw: { id: payment.providerId, status: stripeStatus },
       timestamp: expect.any(String),
     })
   })

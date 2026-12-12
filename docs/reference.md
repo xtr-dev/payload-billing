@@ -23,7 +23,7 @@ units for currencies without decimals such as JPY.
 | `returnToken` | Random token set on create, see [The return token](./payments.md#the-return-token). Read-only |
 | `invoice` | The invoice this payment pays. A create is refused when that invoice is `paid`, `void` or `uncollectible`, see [Two payments for one invoice](./payments.md#two-payments-for-one-invoice) |
 | `metadata` | JSON, yours |
-| `providerData` | The provider's last response, with the payment's return token replaced by the text `{returnToken}` wherever the response repeats it. For Stripe it contains the PaymentIntent's `client_secret`, and of `next_action` only its `type`. Read-only in the admin panel |
+| `providerData` | The provider's last response, with the payment's return token replaced by the text `{returnToken}` wherever the response repeats it. For Stripe it is the PaymentIntent without its `client_secret`, and with only the `type` of its `next_action`. Read-only in the admin panel |
 | `refunds` | The payment's refunds, read from the refunds collection. See [Read a payment's refunds](./payments.md#read-a-payments-refunds) |
 | `version` | A counter the plugin raises on every update and uses to detect two provider updates arriving at once. Not related to Payload's document versions. Leave it out of your own updates |
 
@@ -114,6 +114,7 @@ From `@xtr-dev/payload-billing`:
 | `syncOpenRefunds` | `payload` | `Promise<SyncOpenRefundsResult>`: `{ synced: Refund[], failed: { paymentId, error }[] }`. A payment whose sync throws is logged, listed in `failed` and polled again by the next run | |
 | `syncPaymentFromProvider` | `payload`, `paymentId`: the payment id | `Promise<Payment>`: the payment as stored afterwards, see [Recover a missed webhook](./payments.md#recover-a-missed-webhook) | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (the test provider); the provider cannot be reached; storing the update fails |
 | `expirePendingPayments` | `payload`, `{ afterHours? }`. Defaults to the `pendingPaymentExpiry` option's `afterHours`, and to 24 without that option | `Promise<ExpirePendingPaymentsResult>`: `{ canceled: Payment[], updated: Payment[], skipped: { paymentId, reason }[], failed: { paymentId, error }[] }`, see [Expire pending payments](./payments.md#expire-pending-payments). A payment whose check throws is logged, listed in `failed` and tried again by the next run | `afterHours` is not a positive number |
+| `redactProviderData` | `providerData`, `payment: { provider?, returnToken? }` | A copy of `providerData` with the payment's return token replaced by `{returnToken}` and, for a `stripe` payment, without any `client_secret` and with every `next_action` reduced to its `type`. The payments collection applies it to every write. For provider data you keep elsewhere, and to clean rows from before it existed, see the [upgrade notes](../UPGRADING.md) | |
 | `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](../UPGRADING.md) | |
 | `getPluginLogger` | `payload` | The plugin's logger: a child of `payload.logger` at the level in `PAYLOAD_BILLING_LOG_LEVEL`. For a custom provider that should log like the built-in ones | |
 | `createContextLogger` | `payload`, `context: string` | `{ debug, info, warn, error }` that prefix messages with `[context]` | |
@@ -130,7 +131,12 @@ cannot issue refunds, and `onRefundFailed` is called for it.
 Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `PAYMENT_EXPIRY_TASK_SLUG`,
 `TEST_REFUND_SCENARIOS`.
 
-From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)`.
+From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)` and
+`getStripeClientSecret(payload, paymentId, { overrideAccess?, req?, user? })`, which returns a
+`Promise<string>`: the client secret of the payment's PaymentIntent, fetched from Stripe. It throws
+when the payment does not exist or may not be read, is not a Stripe payment, has no `providerId`,
+or Stripe does not answer with the PaymentIntent. See
+[The client secret](./providers.md#the-client-secret).
 
 From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)` and
 `mapMollieStatusToPaymentStatus(status: string)`, which returns the `Payment.status` for a Mollie

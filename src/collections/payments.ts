@@ -408,11 +408,13 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
 
     // Whatever is about to be stored as provider data (the provider's answer at creation, a
     // webhook's or a sync's status write, a host's own update) must not carry the payment's
-    // return token: `providerData` is JSON, which field access and field rules cannot look
-    // into. Done here so that every provider and every write agrees.
+    // return token or a Stripe client secret: `providerData` is JSON, which field access and
+    // field rules cannot look into. Done here so that every provider and every write agrees.
     if (data.providerData) {
+      const payment = operation === 'create' ? data : originalDoc
       data.providerData = redactProviderData(data.providerData, {
-        returnToken: operation === 'create' ? data.returnToken : originalDoc?.returnToken,
+        provider: payment?.provider,
+        returnToken: payment?.returnToken,
       })
     }
 

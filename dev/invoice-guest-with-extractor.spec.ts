@@ -15,8 +15,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 
 import type { CustomerInfoExtractor } from '../src/plugin/config'
 
-import billingPlugin from '../src/plugin'
-import { testProvider } from '../src/providers'
+import { billingPlugin } from '../src/plugin'
+import { testProvider } from '../src/providers/test'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 

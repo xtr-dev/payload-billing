@@ -16,8 +16,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Payment, Refund } from '../src/index'
 
 import { removeStoredPaymentRefunds } from '../src/index'
-import billingPlugin from '../src/plugin'
-import { testProvider } from '../src/providers'
+import { billingPlugin } from '../src/plugin'
+import { testProvider } from '../src/providers/test'
 import { databaseAdapter, usesMongoDB } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 

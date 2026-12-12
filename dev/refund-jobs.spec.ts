@@ -20,7 +20,7 @@ import {
   billingPlugin,
   refundPayment,
 } from '../src/index'
-import { testProvider } from '../src/providers'
+import { testProvider } from '../src/providers/test'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 

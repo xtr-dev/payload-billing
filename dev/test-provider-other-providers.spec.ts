@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Invoice, Payment, Refund } from '../src/index'
 
 import { billingPlugin } from '../src/index'
-import { testProvider } from '../src/providers'
+import { testProvider } from '../src/providers/test'
 import { stripeProvider } from '../src/providers/stripe'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'

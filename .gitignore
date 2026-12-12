@@ -99,3 +99,9 @@ temp/
 # Local development
 .local
 /dev/payload.sqlite
+# SQLite's write-ahead log and shared-memory files next to the demo database
+/dev/payload.sqlite-*
+
+# Playwright output (`pnpm test:e2e`)
+playwright-report/
+test-results/

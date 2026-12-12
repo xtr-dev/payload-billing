@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import type { Payment } from '../src/index'
-import billingPlugin from '../src/plugin'
-import { testProvider } from '../src/providers'
+import { billingPlugin } from '../src/plugin'
+import { testProvider } from '../src/providers/test'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 

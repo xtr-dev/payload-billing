@@ -63,7 +63,7 @@ const rank = (status: RefundStatus) => (status === 'pending' ? 0 : status === 'p
  * Refund statuses only move forward: pending -> processing -> a terminal state. A late or
  * duplicated webhook/poll that reports an earlier state must not undo a later one.
  */
-export function canTransitionRefund(from: RefundStatus, to: RefundStatus): boolean {
+function canTransitionRefund(from: RefundStatus, to: RefundStatus): boolean {
   if (from === to) {return false}
   if (!OPEN_STATUSES.includes(from)) {return false}
   return rank(to) >= rank(from)
@@ -96,7 +96,7 @@ type RequestOption = Partial<PayloadRequest>
  * Sum refunds of a payment by status group (in cents). Pass `req` from inside a hook, so the
  * refund that the request is saving is counted too.
  */
-export async function sumRefunds(
+async function sumRefunds(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   id: Payment['id'],
@@ -191,7 +191,7 @@ function isRejection(error: unknown): boolean {
  * some other way: by a version that did not refuse them, written straight to the database,
  * released by clearing `manual`, or after the provider was taken out of the config.
  */
-export async function submitRefundToProvider(
+async function submitRefundToProvider(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
   payment: Payment,

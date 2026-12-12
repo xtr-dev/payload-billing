@@ -17,8 +17,8 @@ import { buildConfig, getPayload } from 'payload'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { createInvoicesCollection } from '../src/collections/invoices'
-import billingPlugin from '../src/plugin'
-import { testProvider } from '../src/providers'
+import { billingPlugin } from '../src/plugin'
+import { testProvider } from '../src/providers/test'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 

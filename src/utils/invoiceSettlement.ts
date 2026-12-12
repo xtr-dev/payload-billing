@@ -62,6 +62,8 @@ const isAmount = (amount: unknown): amount is number => typeof amount === 'numbe
  *   when a document is created but store an updated code as given, so `eur` and `EUR` can meet.
  * - An amount or currency that is missing on either side counts as a mismatch: an invoice
  *   cannot be shown to be covered by a comparison with a value that is not there.
+ *
+ * @internal Exported for dev/invoice-settlement.spec.ts; not part of the package's API.
  */
 export function invoiceSettlementMismatch(payment: SettlingPayment, invoice: SettledInvoice): null | string {
   const paymentCurrency = normalizeCurrency(payment.currency)

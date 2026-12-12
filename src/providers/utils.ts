@@ -98,6 +98,8 @@ const PAYMENT_TRANSITIONS: Record<PaymentStatus, PaymentStatus[]> = {
  * Whether a provider-reported status may replace the payment's current status.
  * Unknown current statuses are treated as open, so data written by older versions
  * of the plugin is not locked.
+ *
+ * @internal Exported for dev/payment-status-guard.spec.ts; not part of the package's API.
  */
 export function canTransitionPayment(from: PaymentStatus | null | undefined, to: PaymentStatus): boolean {
   if (!from || !PAYMENT_TRANSITIONS[from]) {return true}
@@ -110,10 +112,10 @@ export function canTransitionPayment(from: PaymentStatus | null | undefined, to:
  * status once more against the document Payload read for that update. See
  * {@link assertProviderStatusStillApplies}.
  */
-export const PROVIDER_STATUS_WRITE_CONTEXT = 'billingProviderStatusWrite'
+const PROVIDER_STATUS_WRITE_CONTEXT = 'billingProviderStatusWrite'
 
 /** Thrown inside a provider status write whose payment changed status since it was claimed. */
-export class StalePaymentStatusError extends Error {}
+class StalePaymentStatusError extends Error {}
 
 /**
  * The last check of a provider status write, run by the payments collection's `beforeChange`

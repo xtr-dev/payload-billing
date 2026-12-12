@@ -16,6 +16,8 @@ export type BillingCollectionAccess = Partial<
  *
  * This only governs REST, GraphQL and the admin panel. The plugin's own Local API calls
  * (webhooks, providers, refundPayment, the sweeps) never pass a user, so they bypass access.
+ *
+ * @internal Exported for dev/collection-access.spec.ts; not part of the package's API.
  */
 export const isAdminCollectionUser: Access = ({ req }) =>
   !!req.user && req.user.collection === req.payload.config.admin.user

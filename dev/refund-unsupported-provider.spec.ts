@@ -25,7 +25,7 @@ import {
   refundPayment,
 } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
-import { testProvider } from '../src/providers'
+import { testProvider } from '../src/providers/test'
 import { stripeProvider } from '../src/providers/stripe'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'

@@ -35,7 +35,7 @@ export const resolvePaymentProvider = (payload: Payload, payment: Partial<Paymen
   return provider
 }
 
-export const initProviderPayment = async (payload: Payload, payment: Partial<Payment>): Promise<Partial<Payment>> => {
+const initProviderPayment = async (payload: Payload, payment: Partial<Payment>): Promise<Partial<Payment>> => {
   // Handle both async and non-async initPayment functions
   return await Promise.resolve(resolvePaymentProvider(payload, payment).initPayment(payload, payment))
 }

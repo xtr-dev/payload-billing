@@ -293,7 +293,7 @@ export interface TestProviderConfigResponse {
 }
 
 // Properly typed session interface
-export interface TestPaymentSession {
+interface TestPaymentSession {
   id: string
   payment: Partial<Payment>
   scenario?: PaymentScenario

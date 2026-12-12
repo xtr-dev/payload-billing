@@ -8,8 +8,8 @@ import { fileURLToPath } from 'url'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 import { seed } from './seed'
-import billingPlugin from '../src/plugin'
-import { testProvider } from '../src/providers'
+import { billingPlugin } from '../src/plugin'
+import { testProvider } from '../src/providers/test'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)

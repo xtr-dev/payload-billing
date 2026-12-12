@@ -23,7 +23,7 @@ import type { Payment } from '../src/index'
 
 import { billingPlugin, refundPayment } from '../src/index'
 import { createInvoicesCollection } from '../src/collections/invoices'
-import { testProvider } from '../src/providers'
+import { testProvider } from '../src/providers/test'
 import { stripeProvider } from '../src/providers/stripe'
 import { validateProductionUrl } from '../src/providers/utils'
 import { databaseAdapter } from './helpers/databaseAdapter'

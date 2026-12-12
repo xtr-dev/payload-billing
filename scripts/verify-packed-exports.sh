@@ -30,7 +30,7 @@ ln -s "$repository_directory/node_modules/payload" node_modules/payload
 
 node --input-type=module --eval '
   import { existsSync } from "node:fs"
-  import { readFile } from "node:fs/promises"
+  import { readdir, readFile } from "node:fs/promises"
   import { join } from "node:path"
 
   const packageDirectory = "node_modules/@xtr-dev/payload-billing"
@@ -54,6 +54,14 @@ node --input-type=module --eval '
         throw new Error(`Export "${subpath}" (${condition}) points at ${target}, which is not in the tarball`)
       }
     }
+  }
+
+  // The incremental build state of tsc is a megabyte that no host reads. "pnpm typecheck"
+  // used to write it into dist/, and the release packs dist/ as the checks left it.
+  const packedFiles = await readdir(packageDirectory, { recursive: true })
+  const buildInfoFiles = packedFiles.filter((file) => file.endsWith(".tsbuildinfo"))
+  if (buildInfoFiles.length > 0) {
+    throw new Error(`The tarball contains TypeScript build state: ${buildInfoFiles.join(", ")}`)
   }
 
   const importSpecifiers = publishedSubpaths.map((subpath) =>

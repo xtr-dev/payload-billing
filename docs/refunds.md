@@ -30,7 +30,7 @@ the payment's amount, `refunded` when it reaches it. An invoice that the payment
 | Staff create refunds in the admin panel or over REST | Turn on [refund jobs](#refund-jobs). Without them, run `processPendingRefunds(payload)` from a cron | The create is refused, unless the refund is recorded (see below) |
 | A refund is still `pending` after the provider could not be reached | `processPendingRefunds(payload)` from a cron, or the refund jobs sweep. For one refund: `processRefund(payload, refund.id)` | Does not occur |
 | A refund is `processing` and no webhook reaches your site | Mollie: `syncOpenRefunds(payload)` from a cron, or the refund jobs sweep. Test provider: `POST /api/payload-billing/test/refund` | Does not occur |
-| A refund was made in the provider's dashboard | Mollie: nothing, the next webhook creates the refund document. Without webhooks: `syncPaymentFromProvider(payload, paymentId)` | The `charge.refunded` webhook sets the payment's status. For a refund document, record it yourself |
+| A refund was made in the provider's dashboard | Mollie: nothing, the next webhook creates the refund document. Without webhooks: `syncPaymentFromProvider(payload, paymentId)` | The `charge.refunded` webhook sets the payment's status; `syncPaymentFromProvider` does not read refunds. For a refund document, record it yourself |
 | The money went back another way (bank transfer, cash) | Record it: `payload.create` with `manual: true` and `status: 'succeeded'` | The same |
 
 What each function takes:

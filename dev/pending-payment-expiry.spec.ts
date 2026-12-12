@@ -134,7 +134,7 @@ describe('expirePendingPayments', () => {
       return outcome === 'updated'
     },
   }
-  // A provider that cannot be asked, like Stripe and the test provider
+  // A provider that cannot be asked, like the test provider
   const silentProvider: PaymentProvider = { key: 'silent', initPayment: (_payload, payment) => payment }
 
   /** How often each payment changed to `canceled`, as a host hook on payments sees it. */
@@ -177,6 +177,8 @@ describe('expirePendingPayments', () => {
       typescript: { autoGenerate: false },
     })
     payload = await getPayload({ config })
+    stripeClient().paymentIntents.retrieve = vi.fn()
+    stripeClient().paymentIntents.cancel = vi.fn()
   })
 
   afterAll(async () => {
@@ -249,6 +251,23 @@ describe('expirePendingPayments', () => {
     (await payload.findByID({ id: invoice.id, collection: 'invoices', depth: 0 })) as unknown as Invoice
 
   const ids = (payments: Payment[]) => payments.map((payment) => payment.id)
+
+  /**
+   * The Stripe client the provider made in onInit. It is the real SDK, which the webhook tests
+   * need for checking signatures, with the PaymentIntent calls replaced in `beforeAll` so that
+   * nothing is sent to Stripe.
+   */
+  const stripeClient = () =>
+    (payload as any)[Symbol.for('@xtr-dev/payload-billing/stripe')] as {
+      paymentIntents: { cancel: ReturnType<typeof vi.fn>; retrieve: ReturnType<typeof vi.fn> }
+    }
+
+  /** What Stripe answers when a PaymentIntent is retrieved, per PaymentIntent id. */
+  const stripeReports = (intents: Record<string, Record<string, unknown>>) => {
+    stripeClient().paymentIntents.retrieve.mockImplementation((id: string) =>
+      Promise.resolve({ id, last_payment_error: null, ...intents[id] }),
+    )
+  }
 
   test('cancels a payment that is older than the threshold and still open at the provider', async () => {
     const old = await agedPayment(30)
@@ -328,7 +347,6 @@ describe('expirePendingPayments', () => {
 
   test('skips and counts payments of a provider that cannot be asked, and payments without a provider id', async () => {
     const silent = await agedPayment(30, { provider: 'silent' })
-    const stripe = await agedPayment(30, { provider: 'stripe' })
     const noProviderId = await agedPayment(30)
     await payload.db.updateOne({ id: noProviderId.id, collection: 'payments', data: { providerId: null } })
 
@@ -338,10 +356,9 @@ describe('expirePendingPayments', () => {
     expect(result.failed).toEqual([])
     expect(result.skipped).toEqual([
       { paymentId: silent.id, reason: 'Provider "silent" cannot be asked for a payment\'s status' },
-      { paymentId: stripe.id, reason: 'Provider "stripe" cannot be asked for a payment\'s status' },
       { paymentId: noProviderId.id, reason: 'The payment has no provider payment id' },
     ])
-    for (const payment of [silent, stripe, noProviderId]) {
+    for (const payment of [silent, noProviderId]) {
       expect((await stored(payment)).status).toBe('pending')
     }
   })
@@ -500,6 +517,66 @@ describe('expirePendingPayments', () => {
     })
   })
 
+  describe('with Stripe', () => {
+    test('cancels a payment Stripe still reports as open, and stores one Stripe reports as paid, declined or canceled', async () => {
+      const invoice = await newInvoice()
+      const open = await agedPayment(30, { provider: 'stripe' })
+      const paid = await agedPayment(30, { invoice, provider: 'stripe' })
+      const declined = await agedPayment(30, { provider: 'stripe' })
+      const canceledAtStripe = await agedPayment(30, { provider: 'stripe' })
+      stripeReports({
+        [String(canceledAtStripe.providerId)]: { status: 'canceled' },
+        [String(declined.providerId)]: { last_payment_error: { code: 'card_declined' }, status: 'requires_payment_method' },
+        [String(open.providerId)]: { status: 'requires_payment_method' },
+        [String(paid.providerId)]: { status: 'succeeded' },
+      })
+
+      const result = await expirePendingPayments(payload, { afterHours: 24 })
+
+      expect(ids(result.canceled)).toEqual([open.id])
+      expect(ids(result.updated)).toEqual([paid.id, declined.id, canceledAtStripe.id])
+      expect(result.skipped).toEqual([])
+      expect(result.failed).toEqual([])
+      const expired = await stored(open)
+      expect(expired.status).toBe('canceled')
+      expect(expired.providerData).toMatchObject({
+        expiredAt: expect.any(String),
+        provider: 'stripe',
+        raw: { id: open.providerId, status: 'requires_payment_method' },
+      })
+      expect(cancelTransitions.get(String(open.id))).toBe(1)
+      expect((await stored(paid)).status).toBe('succeeded')
+      expect((await storedInvoice(invoice)).status).toBe('paid')
+      expect((await stored(declined)).status).toBe('failed')
+      const atStripe = await stored(canceledAtStripe)
+      expect(atStripe.status).toBe('canceled')
+      expect(atStripe.providerData).not.toHaveProperty('expiredAt')
+      // The PaymentIntent itself stays open at Stripe: the sweep only reads
+      expect(stripeClient().paymentIntents.cancel).not.toHaveBeenCalled()
+    })
+
+    test('leaves a payment Stripe is processing alone', async () => {
+      const payment = await agedPayment(30, { provider: 'stripe' })
+      stripeReports({ [String(payment.providerId)]: { status: 'processing' } })
+
+      const result = await expirePendingPayments(payload, { afterHours: 24 })
+
+      expect(result.canceled).toEqual([])
+      expect(ids(result.updated)).toEqual([payment.id])
+      expect((await stored(payment)).status).toBe('processing')
+    })
+
+    test('lists a payment Stripe cannot be asked about as failed and leaves it pending', async () => {
+      const payment = await agedPayment(30, { provider: 'stripe' })
+      stripeClient().paymentIntents.retrieve.mockRejectedValue(new Error('Stripe is unreachable'))
+
+      const result = await expirePendingPayments(payload, { afterHours: 24 })
+
+      expect(result.failed).toEqual([{ error: 'Stripe is unreachable', paymentId: payment.id }])
+      expect((await stored(payment)).status).toBe('pending')
+    })
+  })
+
   describe('a payment that is paid after it was canceled', () => {
     /** Delivers Stripe's `payment_intent.succeeded` for the payment, signed as Stripe signs it. */
     const deliverSucceeded = (payment: Payment) => {
@@ -518,20 +595,11 @@ describe('expirePendingPayments', () => {
     }
 
     test('becomes succeeded through the webhook and pays its invoice', async () => {
-      // The sweep does not cancel at the provider, so the customer could still pay there. A
-      // Stripe payment stands in for that here: the sweep's own cancel write is applied to it.
+      // The sweep does not cancel the PaymentIntent, so the customer can still pay it
       const invoice = await newInvoice()
       const payment = await agedPayment(30, { invoice, provider: 'stripe' })
-      expect(
-        await applyPaymentStatus(
-          payload,
-          payment.id,
-          'canceled',
-          { expiredAt: new Date().toISOString() } as never,
-          { providers: [] },
-          { onlyFrom: ['pending'] },
-        ),
-      ).toBe('updated')
+      stripeReports({ [String(payment.providerId)]: { status: 'requires_payment_method' } })
+      expect(ids((await expirePendingPayments(payload, { afterHours: 24 })).canceled)).toEqual([payment.id])
       expect((await stored(payment)).status).toBe('canceled')
       expect((await storedInvoice(invoice)).status).toBe('open')
 

@@ -72,10 +72,11 @@ const inFlight = new WeakMap<Payload, Set<string>>()
  *   motion (or reported a status the plugin does not know), which can take days for a bank
  *   transfer and is not the customer walking away.
  * - A provider without `syncPayment` cannot be asked, so its payments are skipped: whether they
- *   were paid is not known here. That holds for Stripe and for the test provider.
+ *   were paid is not known here. That holds for the test provider.
  * - The payment is not canceled at the provider: the provider interface has no call for it. A
  *   customer who still has the checkout open can therefore pay a payment this function has
- *   canceled. That payment is not lost: `canceled` may still become `succeeded`, so the
+ *   canceled, for a Stripe PaymentIntent without a time limit, because Stripe does not expire
+ *   one. That payment is not lost: `canceled` may still become `succeeded`, so the
  *   provider's webhook stores it and settles the invoice as for any payment.
  * - The cancel is a conditional write on the version that was read, and only from `pending`.
  *   Of two runs at the same time, or a run and a webhook, one writes; the other finds the

@@ -75,18 +75,25 @@ that fails after step 3 on such a database is not logged.
 `Payment.status` is one of `pending`, `processing`, `succeeded`, `failed`, `canceled`, `refunded`
 and `partially_refunded`. Each provider's own statuses map onto these:
 
-| Test scenario outcome | Mollie payment status | Stripe webhook event | `Payment.status` |
-|---|---|---|---|
-| `paid` | `paid` | `payment_intent.succeeded` | `succeeded` |
-| `failed` | `failed` | `payment_intent.payment_failed` | `failed` |
-| `cancelled`, `expired` | `canceled`, `expired` | `payment_intent.canceled` | `canceled` |
-| `pending` | `open`, `pending`, `authorized` | | `pending` |
-| | a status not listed above | | `processing` |
-| | | `charge.refunded`, full amount | `refunded` |
-| | | `charge.refunded`, part of the amount | `partially_refunded` |
+| Test scenario outcome | Mollie payment status | Stripe webhook event | Stripe PaymentIntent status, read by `syncPaymentFromProvider` | `Payment.status` |
+|---|---|---|---|---|
+| `paid` | `paid` | `payment_intent.succeeded` | `succeeded` | `succeeded` |
+| `failed` | `failed` | `payment_intent.payment_failed` | `requires_payment_method` with a `last_payment_error`; a status not listed here | `failed` |
+| `cancelled`, `expired` | `canceled`, `expired` | `payment_intent.canceled` | `canceled` | `canceled` |
+| `pending` | `open`, `pending`, `authorized` | | `requires_payment_method` without an error, `requires_confirmation`, `requires_action` | `pending` |
+| | a status not listed above | | `processing` | `processing` |
+| | | `charge.refunded`, full amount | | `refunded` |
+| | | `charge.refunded`, part of the amount | | `partially_refunded` |
 
-`processing` is where a Mollie status ends up that the plugin does not know. None of the statuses
-Mollie documents today map to it, and no Stripe event does. Other Stripe events are logged and
+The webhook and `syncPaymentFromProvider` share one mapping for Stripe. Stripe has no failed
+status: after a declined attempt the PaymentIntent is back in `requires_payment_method` and keeps
+the error in `last_payment_error` until the customer tries again. The webhook knows the attempt
+failed from the event's type, and `syncPaymentFromProvider` from that error.
+
+`processing` is where a Mollie status ends up that the plugin does not know, and none of the
+statuses Mollie documents today map to it. For Stripe it is the PaymentIntent status of a payment
+method that settles later, such as a SEPA direct debit. No Stripe webhook event the plugin handles
+arrives with it, so only `syncPaymentFromProvider` stores it. Other Stripe events are logged and
 ignored. On every provider, a refund document that becomes `succeeded` also moves its payment to
 `partially_refunded` or `refunded`.
 
@@ -107,7 +114,8 @@ scenarios. It does not apply to your own `payload.update` calls.
 
 Payments that stay `pending` are not expired unless you turn that on, see
 [Expire pending payments](#expire-pending-payments). Mollie reports a payment the customer
-abandoned as `expired`, which becomes `canceled`.
+abandoned as `expired`, which becomes `canceled`. Stripe does not: an abandoned PaymentIntent
+stays open.
 
 ## The return token
 
@@ -255,7 +263,8 @@ open.
 A webhook can still be missed: the site was down for longer than the provider retries, or the
 webhook URL was wrong.
 
-**Mollie.** Fetch the payment through the same code the webhook uses: status, invoice, refunds.
+**Mollie and Stripe.** Ask the provider for the payment and store what it reports, through the
+code the webhook uses.
 
 ```typescript
 import { syncPaymentFromProvider } from '@xtr-dev/payload-billing'
@@ -266,16 +275,21 @@ const synced = await syncPaymentFromProvider(payload, payment.id) // the payment
 It is safe to run next to the webhook, from a cron or from the return page. It returns the payment
 as stored afterwards. When the update was refused, because the payment already had a final status
 or a webhook wrote it at the same moment, the stored payment is returned unchanged and a warning is
-logged, so check `status` and do not read a resolved promise as "updated". When Mollie cannot be
-reached or storing the update fails, for example because a hook of yours throws, the call rejects
-with that error.
+logged, so check `status` and do not read a resolved promise as "updated". When the provider
+cannot be reached or storing the update fails, for example because a hook of yours throws, the call
+rejects with that error.
+
+What it covers differs per provider:
+
+| | Mollie | Stripe |
+|---|---|---|
+| Payment status | Yes | Yes, from the PaymentIntent |
+| Invoice marked paid | Yes | Yes |
+| Refunds | Yes, the refund documents are created or updated | No. A refund is on the PaymentIntent's charge, which the call does not read. A payment that is `refunded` or `partially_refunded` keeps that status. For a missed `charge.refunded`, have Stripe deliver the event again, from its dashboard or CLI |
 
 **All `pending` payments at once.** `expirePendingPayments` does this for every payment that has
 been `pending` for longer than a threshold, and cancels the ones that are still unpaid. See
 [Expire pending payments](#expire-pending-payments).
-
-**Stripe.** The plugin cannot fetch a Stripe payment. Have Stripe deliver the event again, from its
-dashboard or CLI.
 
 **Test provider.** Open the payment's `checkoutUrl` again and pick a scenario.
 
@@ -412,8 +426,8 @@ What one run returns:
 
 What the sweep leaves alone:
 
-- **Payments of a provider that cannot be asked.** Only Mollie has `syncPayment`. Stripe payments
-  and test provider payments are listed in `skipped` on every run and stay `pending`. A
+- **Payments of a provider that cannot be asked.** Mollie and Stripe have `syncPayment`. Test
+  provider payments are listed in `skipped` on every run and stay `pending`. A
   [custom provider](./providers.md#custom-providers) takes part when it has `syncPayment`.
 - **`processing` payments**, however old.
 - **Payments without a `providerId`.**
@@ -426,11 +440,20 @@ Three things to know before turning it on:
   pay a payment the sweep has canceled. That payment is not lost: the webhook moves it from
   `canceled` to `succeeded` and its invoice is marked paid. If you created a new payment for the
   invoice in the meantime and both get paid, that is a double payment, see
-  [Two payments for one invoice](#two-payments-for-one-invoice).
-- **Mollie reports a bank transfer that the customer has started as `pending`**, which is
-  `pending` here too, and a transfer can take days. With such payment methods, set `afterHours`
-  above the time you give customers to pay. Mollie expires its own payments, and the sweep stores
-  that as `canceled` whatever `afterHours` is.
+  [Two payments for one invoice](#two-payments-for-one-invoice). Mollie closes its own payment
+  after a while. Stripe does not, so a PaymentIntent the sweep canceled here stays payable until
+  you cancel it yourself with the Stripe SDK (`stripe.paymentIntents.cancel(payment.providerId)`).
+- **The default of 24 hours is too short for payment methods that take days.** A payment that
+  waits for the customer's bank transfer is `pending` at the provider and here: Mollie reports a
+  bank transfer as `open` and then `pending`, and Stripe reports one as `requires_action`. After
+  24 hours the sweep cancels it, and the customer sees a canceled payment until the money arrives
+  and the webhook sets it to `succeeded`. If you accept such methods, set `afterHours` above the
+  time the customer has to pay, for example `afterHours: 24 * 14` for a term of up to two weeks.
+  For Mollie that term is the bank transfer's due date. Mollie expires its own payments, and the
+  sweep stores that as `canceled` whatever `afterHours` is, so a high value does not keep
+  abandoned Mollie payments open for longer than Mollie does. Abandoned Stripe payments do stay
+  `pending` for the whole of `afterHours`. Methods Stripe reports as `processing`, such as SEPA
+  direct debit, are not affected.
 - **Your payments hooks see the change to `canceled`** like any other update. Two runs at the same
   time do not cancel a payment twice. On a database without transactions that holds for runs in
   one server process.

@@ -1,8 +1,10 @@
 import type { Payment } from '../plugin/types/payments'
 import type { PaymentProvider, ProviderData } from '../plugin/types/index'
 import type { Payload } from 'payload'
+import type { BillingPluginConfig } from '../plugin/config'
 import { createSingleton } from '../plugin/singleton'
 import type Stripe from 'stripe'
+import type { PaymentStatusOutcome } from './utils'
 import {
   webhookResponses,
   findPaymentByProviderId,
@@ -39,6 +41,75 @@ export interface StripeProviderConfig {
 // Pinned independently of the installed SDK's "latest" version so upgrading stripe doesn't
 // silently change what API version this plugin talks to.
 const DEFAULT_API_VERSION = '2025-08-27.basil'
+
+/**
+ * Maps a PaymentIntent onto a payment status, for the webhook and for `syncPayment` alike.
+ *
+ * Stripe has no "failed" PaymentIntent status. After a declined attempt the intent goes back to
+ * `requires_payment_method`, which is also the status of an intent nobody has tried to pay yet.
+ * `attemptFailed` tells the two apart: the webhook passes whether the event is
+ * `payment_intent.payment_failed`, and a caller that only holds the intent passes
+ * {@link lastAttemptFailed}.
+ *
+ * A status that is not listed, such as `requires_capture`, maps to `failed`.
+ */
+function mapPaymentIntentStatus(paymentIntent: Stripe.PaymentIntent, attemptFailed: boolean): Payment['status'] {
+  if (attemptFailed) {
+    return 'failed'
+  }
+  switch (paymentIntent.status) {
+    case 'succeeded':
+      return 'succeeded'
+    case 'canceled':
+      return 'canceled'
+    case 'requires_payment_method':
+    case 'requires_confirmation':
+    case 'requires_action':
+      return 'pending'
+    case 'processing':
+      return 'processing'
+    default:
+      return 'failed'
+  }
+}
+
+/**
+ * Whether a retrieved PaymentIntent is in the state Stripe sends `payment_intent.payment_failed`
+ * for: back in `requires_payment_method` with the error of the declined attempt still on it.
+ * Stripe clears `last_payment_error` when the customer starts another attempt.
+ */
+function lastAttemptFailed(paymentIntent: Stripe.PaymentIntent): boolean {
+  return paymentIntent.status === 'requires_payment_method' && paymentIntent.last_payment_error != null
+}
+
+/**
+ * Stores a status read from a PaymentIntent on the payment, with the intent as provider data,
+ * and settles the invoice when the payment became `succeeded`. Returns what became of the status
+ * write and throws when a write fails. `refused` and `conflict` leave the invoice alone.
+ */
+async function storePaymentIntentStatus(
+  payload: Payload,
+  pluginConfig: BillingPluginConfig,
+  payment: Payment,
+  paymentIntent: Stripe.PaymentIntent,
+  status: Payment['status'],
+  logContext: string,
+): Promise<PaymentStatusOutcome> {
+  const providerData: ProviderData<Stripe.PaymentIntent> = {
+    raw: paymentIntent,
+    timestamp: new Date().toISOString(),
+    provider: 'stripe'
+  }
+  const outcome = await applyPaymentStatus(payload, payment.id, status, providerData, pluginConfig)
+
+  if (status === 'succeeded' && outcome === 'updated') {
+    await updateInvoiceOnPaymentSuccess(payload, payment, pluginConfig)
+  } else if (outcome === 'refused') {
+    const logger = createContextLogger(payload, logContext)
+    logger.warn(`Payment ${payment.id} was not updated to ${status}, skipping invoice update`)
+  }
+  return outcome
+}
 
 export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
   // Validate required configuration at initialization
@@ -119,53 +190,22 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
                     return webhookResponses.success() // Still return 200 to acknowledge receipt
                   }
 
-                  // Map Stripe status to our status. Stripe has no 'failed' PaymentIntent
-                  // status: payment_intent.payment_failed arrives with the intent back in
-                  // requires_payment_method, so the event type — not paymentIntent.status —
-                  // is what reports the failure.
-                  let status: Payment['status'] = 'pending'
-
-                  if (event.type === 'payment_intent.payment_failed') {
-                    status = 'failed'
-                  } else if (paymentIntent.status === 'succeeded') {
-                    status = 'succeeded'
-                  } else if (paymentIntent.status === 'canceled') {
-                    status = 'canceled'
-                  } else if (paymentIntent.status === 'requires_payment_method' ||
-                             paymentIntent.status === 'requires_confirmation' ||
-                             paymentIntent.status === 'requires_action') {
-                    status = 'pending'
-                  } else if (paymentIntent.status === 'processing') {
-                    status = 'processing'
-                  } else {
-                    status = 'failed'
-                  }
-
-                  // Update the payment status and provider data
-                  const providerData: ProviderData<Stripe.PaymentIntent> = {
-                    raw: paymentIntent,
-                    timestamp: new Date().toISOString(),
-                    provider: 'stripe'
-                  }
-                  // Throws when the write fails, which ends in the 500 below so that Stripe
+                  const status = mapPaymentIntentStatus(
+                    paymentIntent,
+                    event.type === 'payment_intent.payment_failed',
+                  )
+                  // Throws when a write fails, which ends in the 500 below so that Stripe
                   // delivers the event again.
-                  const outcome = await applyPaymentStatus(
+                  const outcome = await storePaymentIntentStatus(
                     payload,
-                    payment.id,
+                    pluginConfig,
+                    payment,
+                    paymentIntent,
                     status,
-                    providerData,
-                    pluginConfig
+                    'Stripe Webhook',
                   )
                   if (outcome === 'conflict') {
                     throw paymentWriteConflict(payment.id)
-                  }
-
-                  // If payment is successful and update succeeded, update the invoice
-                  if (status === 'succeeded' && outcome === 'updated') {
-                    await updateInvoiceOnPaymentSuccess(payload, payment, pluginConfig)
-                  } else if (outcome === 'refused') {
-                    const logger = createContextLogger(payload, 'Stripe Webhook')
-                    logger.warn(`Payment ${payment.id} was not updated to ${status}, skipping invoice update`)
                   }
                   break
                 }
@@ -247,6 +287,28 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
         const logger = createContextLogger(payload, 'Stripe Provider')
         logger.warn('Webhook endpoint not registered - webhookSecret not configured')
       }
+    },
+    syncPayment: async (payload, pluginConfig, payment) => {
+      if (!payment.providerId) {
+        throw new Error(`Payment ${payment.id} has no Stripe PaymentIntent id to sync from`)
+      }
+      const paymentIntent = await singleton.get(payload).paymentIntents.retrieve(String(payment.providerId))
+      const status = mapPaymentIntentStatus(paymentIntent, lastAttemptFailed(paymentIntent))
+
+      // A refunded PaymentIntent still reads `succeeded`: the refund is on its charge, which
+      // only the `charge.refunded` webhook reports. That must not undo a refund status.
+      const keepRefundStatus =
+        status === 'succeeded' && (payment.status === 'refunded' || payment.status === 'partially_refunded')
+
+      const outcome = await storePaymentIntentStatus(
+        payload,
+        pluginConfig,
+        payment,
+        paymentIntent,
+        keepRefundStatus ? payment.status : status,
+        'Stripe',
+      )
+      return outcome === 'updated'
     },
     initPayment: async (payload, payment) => {
       // Validate required fields

@@ -293,8 +293,8 @@ on refunds. Anonymous requests get a 403 on everything.
 - **`status` is an ordinary writable field.** `update` access is the only thing between a user and
   a payment marked `succeeded`, which marks its invoice paid.
 
-The Local API skips access control, so your own server code, the plugin's webhooks and
-`refundPayment` work whatever `access` says.
+The Local API skips access control, so your own server code, the plugin's webhooks and its
+`refundPayment` function (see [Refund a payment](#refund-a-payment)) work whatever `access` says.
 
 [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control)
 has the config for customers in an auth collection of their own, and shows how to hide a payment's
@@ -424,11 +424,12 @@ missing, is not `https://` or points at localhost.
    The secret is not stored on the payment. `getStripeClientSecret` fetches it from Stripe, which
    is one API request per call. Whoever has the secret can confirm that payment, so send it only
    to the customer the payment belongs to, see
-   [Stripe](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#the-client-secret).
+   [The client secret](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#the-client-secret).
 
 5. In the browser, follow Stripe's
    [Payment Element guide](https://docs.stripe.com/payments/accept-a-payment?ui=elements). The
-   route above replaces its "create a PaymentIntent" step. Its last step becomes:
+   checkout route from step 4 replaces the guide's "create a PaymentIntent" step. The guide's last
+   step becomes:
 
    ```typescript
    // `stripe` and `elements` come from Stripe.js, as set up in Stripe's guide.
@@ -449,7 +450,7 @@ after that.
 ## React to a paid payment
 
 The plugin has no "payment succeeded" option. Add a Payload `afterChange` hook to the payments
-collection through `extend`, and have it queue a
+collection through the plugin's `collections.payments.extend` option, and have it queue a
 [Payload job](https://payloadcms.com/docs/jobs-queue/overview) that does the work:
 
 ```typescript
@@ -515,8 +516,8 @@ const invoice = await payload.create({
   the payment is still `succeeded`, the invoice keeps its status and a warning is logged.
 - **Set `currency` on every invoice.** An invoice created without one is in `USD`.
 - **Do not start a second payment for an invoice while one is `pending`.** Both can be paid, and
-  the plugin refunds nothing by itself: the invoice keeps the first payment and your
-  `onDuplicatePayment` hook is called for the second. See
+  the plugin refunds nothing by itself: the invoice keeps the first payment, and the second is
+  passed to `onDuplicatePayment`, a hook you can set in the plugin's `hooks` option. See
   [Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
 - **One payment pays an invoice.** Payments below the invoice amount are not added up. After a
   failed or canceled payment, create a new payment for the same invoice.
@@ -529,8 +530,8 @@ const invoice = await payload.create({
 - The plugin sets only `paid`. `draft` (the default) and `open` are labels for your own use.
   `void` and `uncollectible` are yours to set too, and keep a payment from marking the invoice
   paid.
-- `customerInfo` and `billingAddress` are required because no customers collection is configured.
-  With the `customerRelationSlug` option an invoice can point at a customer document instead, see
+- `customerInfo` and `billingAddress` are required as long as the plugin's `customerRelationSlug`
+  option is not set. With that option an invoice can point at a customer document instead, see
   [Customers](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#customers).
 
 ## Refund a payment
@@ -560,12 +561,13 @@ is returned as `failed`. A refund for which the provider could not be reached is
 **Call `refundPayment` after the request that decided on the refund has committed, not from a hook
 inside it.** A payout cannot be rolled back.
 
-Which function to call. The three functions are exported from `@xtr-dev/payload-billing`:
+Which function to call depends on the situation and the provider. `refundPayment`,
+`processPendingRefunds` and `syncOpenRefunds` are all exported from `@xtr-dev/payload-billing`:
 
 | Situation | Mollie, test provider | Stripe |
 |---|---|---|
 | Pay money back from your code | `refundPayment` | Refund in the Stripe dashboard |
-| Staff create a refund in the admin panel or over REST | Turn on the `refundJobs` option, or the refund is stored and never sent | The create is refused, unless the refund has Stripe's refund id in `providerId` (last row) or has `manual` set, which keeps it as a record that is never sent |
+| Staff create a refund in the admin panel or over REST | Turn on the `refundJobs` option, or the refund is stored and never sent | The create is refused, unless the refund has `manual` set, which keeps it as a record that is never sent, or has Stripe's refund id in `providerId`, which records a refund made in the Stripe dashboard |
 | A refund stayed `pending` because the provider was unreachable | `processPendingRefunds(payload)` from a cron, or `refundJobs` | Does not occur |
 | A refund is `processing` and Mollie's webhook cannot reach you | `syncOpenRefunds(payload)` from a cron, or `refundJobs` | Does not occur |
 | The refund was made in the provider's dashboard | Mollie: nothing, the webhook creates the refund document | The webhook updates only the payment's status. To have a refund document as well, create one with Stripe's refund id (`re_...`) in `providerId` |
@@ -592,12 +594,13 @@ concurrent refunds are kept below the payment's amount.
 
 ## Limits and known caveats
 
-- The plugin sends the provider an amount, a currency, a description and the URLs. You cannot
-  choose a Mollie payment method or locale, or a Stripe customer, per payment.
+- The plugin sends the provider a payment's amount, currency and description. Mollie also gets
+  the redirect and webhook URLs, and Stripe gets the payment's `metadata`. You cannot choose a
+  Mollie payment method or locale, or a Stripe customer, per payment.
 - A webhook whose processing fails on your side (a database error, a hook of yours that throws,
   Mollie not answering) is answered with 500 and logged, and the provider delivers it again
-  later. Its dashboard shows those deliveries as failed. On a database without transactions a
-  payments hook that threw is not run again for that payment, see
+  later. The provider's dashboard shows those deliveries as failed. On a database without
+  transactions a payments hook that threw is not run again for that payment, see
   [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
 - **Payments that stay `pending` are not expired** unless you turn on the `pendingPaymentExpiry`
   option, which asks the provider before it cancels one. It cannot ask the test provider, so

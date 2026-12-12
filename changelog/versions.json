@@ -3,6 +3,82 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.13.0",
+      "date": "2026-12-12",
+      "commit": "5cb0803",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
+            "commit": "81121ec",
+            "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": "stripe",
+            "description": "syncPayment, so syncPaymentFromProvider and the expiry sweep cover Stripe (#154)",
+            "commit": "ec814f1",
+            "hash": "ec814f1904fc28d0de5512943425dbff01ad8819",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
+            "commit": "81121ec",
+            "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
+            "author": "Bas",
+            "breaking": true,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.13.0 section in UPGRADING (#156)",
+            "commit": "5cb0803",
+            "hash": "5cb0803dd9c4d0cb54cc3b816f2ed8b18b17defc",
+            "author": "Bas",
+            "breaking": false,
+            "notes": [
+              {
+                "title": "Co-authored-by",
+                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "version": "0.12.0",
       "date": "2026-12-12",
       "commit": "d3eb60c",
@@ -671,46 +747,6 @@
             "description": "run the integration tests on Postgres (#123)",
             "commit": "188a8d8",
             "hash": "188a8d8169ace185556ec551a3c258c41f97c2cf",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.7.0",
-      "date": "2026-11-28",
-      "commit": "ae75c83",
-      "breaking": false,
-      "groups": {
-        "features": [
-          {
-            "type": "feat",
-            "scope": "invoices",
-            "description": "add discountAmount so an invoice can show a discount (#122)",
-            "commit": "ae75c83",
-            "hash": "ae75c8355b05f50da3833546c081e4903bd41572",
-            "author": "Bas",
-            "breaking": false,
-            "notes": [
-              {
-                "title": "Co-authored-by",
-                "text": "Claude Fable 5.2 <noreply@anthropic.com>"
-              }
-            ]
-          },
-          {
-            "type": "feat",
-            "scope": "invoices",
-            "description": "accept guest invoices when a customerInfoExtractor is configured (#121)",
-            "commit": "ab03567",
-            "hash": "ab035672f4d65093917d8eb2b9560edabc0c7453",
             "author": "Bas",
             "breaking": false,
             "notes": [

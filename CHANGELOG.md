@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.0](https://github.com/xtr-dev/payload-billing/compare/v0.12.0...v0.13.0) - 2026-12-12
+
+### Breaking
+- store an authorised Stripe payment that waits for capture as pending ([#155](https://github.com/xtr-dev/payload-billing/issues/155)) ([81121ec](https://github.com/xtr-dev/payload-billing/commit/81121ec945f045ccfd6c0142b282c5bd20b7f39b))
+
+### Features
+- **stripe:** syncPayment, so syncPaymentFromProvider and the expiry sweep cover Stripe ([#154](https://github.com/xtr-dev/payload-billing/issues/154)) ([ec814f1](https://github.com/xtr-dev/payload-billing/commit/ec814f1904fc28d0de5512943425dbff01ad8819))
+
+### Other
+- name the 0.13.0 section in UPGRADING ([#156](https://github.com/xtr-dev/payload-billing/issues/156)) ([5cb0803](https://github.com/xtr-dev/payload-billing/commit/5cb0803dd9c4d0cb54cc3b816f2ed8b18b17defc))
+
 ## [0.12.0](https://github.com/xtr-dev/payload-billing/compare/v0.11.2...v0.12.0) - 2026-12-12
 
 ### Breaking

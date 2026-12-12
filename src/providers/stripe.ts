@@ -18,6 +18,7 @@ import {
   logWebhookEvent
 } from './utils'
 import { isValidAmount, isValidCurrencyCode } from './currency'
+import { loadProviderSdk } from './sdk'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 import { redactProviderData } from '../utils/redactProviderData'
@@ -384,7 +385,7 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
       }
     },
     onInit: async (payload: Payload) => {
-      const { default: Stripe } = await import('stripe')
+      const { default: Stripe } = await loadProviderSdk('Stripe', 'stripe', () => import('stripe'))
       const stripe = new Stripe(stripeConfig.secretKey, {
         // Cast needed because the SDK's apiVersion type only accepts its own "latest" literal;
         // Stripe's own docs say to pin an explicit version this way (stripe.com/docs/api/versioning).

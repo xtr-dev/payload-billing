@@ -84,6 +84,27 @@ node --input-type=module --eval '
     throw new Error(`Expected ${packageJson.name}/mollie to export mollieProvider but it exports ${mollieExports.join(", ")}`)
   }
 
+  // The provider SDKs are optional peer dependencies, and this consumer has neither. The
+  // imports above show that every entry point loads without them. A host that configures a
+  // provider without its SDK has to be told which package to install, when Payload starts.
+  for (const peer of ["stripe", "@mollie/api-client"]) {
+    if (!packageJson.peerDependenciesMeta?.[peer]?.optional) {
+      throw new Error(`${peer} must be an optional peer dependency`)
+    }
+  }
+  const { stripeProvider } = await import(`${packageJson.name}/stripe`)
+  const { mollieProvider } = await import(`${packageJson.name}/mollie`)
+  const providersWithoutSdk = [
+    [stripeProvider({ secretKey: "sk_test_not_used" }), "stripe"],
+    [mollieProvider({ apiKey: "test_not_used" }), "@mollie/api-client"],
+  ]
+  for (const [provider, sdkPackage] of providersWithoutSdk) {
+    const message = await provider.onInit({}).then(() => "no error", (error) => error.message)
+    if (!message.includes(`needs the "${sdkPackage}" package, which is not installed`)) {
+      throw new Error(`The ${provider.key} provider without its SDK should name ${sdkPackage}, but answered: ${message}`)
+    }
+  }
+
   // The removed subpaths must be rejected by Node rather than resolve to a leftover file.
   for (const removedSubpath of ["client", "rsc"]) {
     const resolved = await import(`${packageJson.name}/${removedSubpath}`).then(() => true, () => false)

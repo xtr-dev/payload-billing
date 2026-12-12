@@ -145,11 +145,12 @@ the way the plugin reads it. To apply one, call `syncPaymentFromProvider`.
 
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
-`CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundHook`,
-`RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`, `PendingPaymentExpiryConfig`,
-`ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`, `InitPayment`, `ProviderRefund`,
-`ProviderRefundRequest`, `StripeProviderConfig`, `MollieProviderConfig`, `TestProviderConfig`,
-`TestProviderConfigResponse`, `PaymentScenario`, `PaymentOutcome`, `PaymentMethod`,
-`RefundScenarioId`. `AdvancedTestProviderConfig` is another name for `TestProviderConfig`.
+`CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundPaymentArgs`,
+`RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
+`PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
+`InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,
+`MollieProviderConfig`, `TestProviderConfig`, `TestProviderConfigResponse`, `PaymentScenario`,
+`PaymentOutcome`, `PaymentMethod`, `RefundScenarioId`. `AdvancedTestProviderConfig` is another name
+for `TestProviderConfig`. `RefundPaymentArgs` is the second argument of `refundPayment`.
 
 There are no `/client` or `/rsc` entry points.

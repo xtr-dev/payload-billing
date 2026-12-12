@@ -23,7 +23,7 @@ units for currencies without decimals such as JPY.
 | `returnToken` | Random token set on create, see [The return token](./payments.md#the-return-token). Read-only |
 | `invoice` | The invoice this payment pays. A create is refused when that invoice is `paid`, `void` or `uncollectible`, see [Two payments for one invoice](./payments.md#two-payments-for-one-invoice) |
 | `metadata` | JSON, yours |
-| `providerData` | The provider's last response. For Stripe it contains the PaymentIntent's `client_secret`. Read-only in the admin panel |
+| `providerData` | The provider's last response, with the payment's return token replaced by the text `{returnToken}` wherever the response repeats it. For Stripe it contains the PaymentIntent's `client_secret`, and of `next_action` only its `type`. Read-only in the admin panel |
 | `refunds` | The payment's refunds, read from the refunds collection. See [Read a payment's refunds](./payments.md#read-a-payments-refunds) |
 | `version` | A counter the plugin raises on every update and uses to detect two provider updates arriving at once. Not related to Payload's document versions. Leave it out of your own updates |
 

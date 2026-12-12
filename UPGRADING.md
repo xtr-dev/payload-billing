@@ -4,6 +4,76 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## Unreleased
+
+### Breaking: `providerData` no longer contains the payment's return token
+
+`providerData` is a JSON field, and field access and field rules cannot look inside JSON. A host
+that hid `returnToken` still handed the token out with `providerData` wherever a provider's answer
+repeated it. The payments collection now replaces the token with the text `{returnToken}` in
+everything that is stored as `providerData`: on create and on every update, for every provider,
+a provider of your own included. There is no schema change. `payment.returnToken` and
+`payment.redirectUrl` are unchanged and still hold the token.
+
+What that changes per provider:
+
+| Provider | Before | Now |
+|---|---|---|
+| Mollie | `providerData.redirectUrl` was the URL sent to Mollie, token filled in. Written at creation, by the webhook and by a sync | The same URL with `{returnToken}` in place of the token. Everything else of Mollie's payment object is stored as before |
+| Stripe | A sync of a PaymentIntent in `requires_action` stored all of `next_action`: the confirmation's `return_url` (with the token) and Stripe's redirect URL, which carries a client secret of its own | Only `next_action.type` is stored. The rest of the PaymentIntent, `client_secret` included, is stored as before |
+| Test provider | After a scenario ran, `providerData.raw` was a copy of the whole payment document (`returnToken`, `redirectUrl`, `metadata`, `invoice` and the rest) with the outcome laid over it | `raw` has `id`, `amount`, `currency`, `description`, `status`, `scenario`, `method`, `processedAt` and `testMode` |
+| Your own provider | Stored as returned | The token is replaced wherever it occurs in a string, at any depth |
+
+This breaks code of yours that read one of those values back:
+
+- Read the return URL from `payment.redirectUrl`, not from `providerData.redirectUrl` (Mollie) or
+  `providerData.raw.redirectUrl` (test provider).
+- Read the payment's own fields from the payment, not from the test provider's
+  `providerData.raw`.
+- Read a PaymentIntent's `next_action` from Stripe (`stripe.paymentIntents.retrieve`), or let
+  Stripe.js handle it with the client secret.
+
+The Stripe checkout from the README, which reads `providerData.raw.client_secret`, works as
+before. `providerData` still holds that client secret, so keep hiding the field from customers as
+described under
+[Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control).
+
+Payments stored by an earlier version keep what they have until their provider data is written
+again by a webhook or a sync. To clean them all, run this once with the new version installed. It finds the payments whose provider data contains their token and saves
+the data without it:
+
+```typescript
+import { redactProviderData } from '@xtr-dev/payload-billing'
+
+for (let page = 1; ; page++) {
+  const { docs, hasNextPage } = await payload.find({ collection: 'payments', depth: 0, limit: 100, page })
+  for (const payment of docs) {
+    const cleaned = redactProviderData(payment.providerData, payment)
+    if (JSON.stringify(cleaned) !== JSON.stringify(payment.providerData)) {
+      await payload.update({ collection: 'payments', id: payment.id, data: { providerData: cleaned } })
+    }
+  }
+  if (!hasNextPage) break
+}
+```
+
+Each update runs the collection's hooks, yours included, and raises the payment's `version`. The
+status does not change, so no invoice is touched. The script removes the token only:
+
+- A test-provider payment keeps the rest of the copied document in `raw`, with
+  `raw.returnToken` reading `{returnToken}`.
+- A Stripe payment that 0.13.0 synced while it was in `requires_action` keeps Stripe's redirect
+  URL in `raw.next_action`. `syncPaymentFromProvider(payload, payment.id)` replaces it with the
+  PaymentIntent as it is now.
+
+Copies of `providerData` outside the payments collection are yours to find: workflow runs of an
+automation plugin, logs, exports. The token in them still finds the payment on your return page, since
+a [return token](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#the-return-token)
+does not expire.
+
+`redactProviderData(providerData, payment)` is exported for provider data you keep somewhere
+else. It returns a copy with the payment's token replaced.
+
 ## To 0.13.0
 
 ### Breaking: an authorised Stripe payment that waits for capture is `pending`, not `failed`

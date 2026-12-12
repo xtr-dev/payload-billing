@@ -160,8 +160,9 @@ stripeProvider({
 
 - The plugin creates a PaymentIntent with `automatic_payment_methods` enabled. It does not create
   Checkout sessions.
-- `payment.providerId` is the PaymentIntent id. The whole PaymentIntent, with its `client_secret`,
-  is in `payment.providerData.raw`.
+- `payment.providerId` is the PaymentIntent id. The PaymentIntent, with its `client_secret`, is in
+  `payment.providerData.raw`. Of its `next_action` only `type` is stored, because the rest is
+  URLs with credentials for the browser's next step.
 - Stripe accepts a return URL only when the payment is confirmed, so the plugin does not send it
   to Stripe. It stores the URL on `payment.redirectUrl`, with the token filled in, for you to pass
   to `confirmPayment`.
@@ -234,6 +235,10 @@ with the two notes listed below the table. A provider is an object of type `Paym
 - The plugin adds your `key` to the options of the `provider` field. On Postgres the options are
   an enum type, so adding a provider changes the schema: create a migration as for any other
   schema change.
+- Whatever you store as `providerData`, in `initPayment` or with a later `payload.update`, is
+  saved with the payment's return token replaced by the text `{returnToken}`. That covers a
+  response that repeats the return URL you sent. Other secrets in a response are yours to remove:
+  anyone who can read the payment can read `providerData`.
 - The function the built-in webhooks update a payment with is not exported. A webhook of your own
   updates the payment with `payload.update`, which does not refuse a move back from a final status
   and does not detect two updates arriving at once.

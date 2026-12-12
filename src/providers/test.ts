@@ -857,8 +857,12 @@ async function processTestPayment(
 
     // Update payment with final status and provider data
     const updatedProviderData: ProviderData = {
+      // The payment's amount, currency and description, as at creation, and nothing else of the
+      // payment: the session holds the whole document, return token and redirect URL included.
       raw: {
-        ...session.payment,
+        amount: session.payment.amount,
+        currency: session.payment.currency,
+        description: session.payment.description,
         id: session.id,
         status: session.scenario.outcome,
         scenario: session.scenario.name,

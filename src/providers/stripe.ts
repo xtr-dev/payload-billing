@@ -100,6 +100,26 @@ function isAwaitingCapture(payment: Payment): boolean {
 }
 
 /**
+ * The PaymentIntent as the plugin stores it in `providerData.raw`, at creation, from a webhook
+ * event and from a sync: everything Stripe sent except the details of `next_action`, of which
+ * only `type` is kept.
+ *
+ * `next_action` tells a browser how to continue a payment that needs a redirect or a 3D Secure
+ * challenge. Its URLs carry credentials for that one step (a source's client secret in the
+ * redirect URL, the data Stripe.js needs in `use_stripe_sdk`), and Stripe.js reads them from
+ * Stripe with the client secret, not from the stored payment. `type` stays, so the stored
+ * payment still says what the customer is waiting at.
+ *
+ * `client_secret` is kept: the checkout the README documents reads it from here.
+ */
+function storedPaymentIntent(paymentIntent: Stripe.PaymentIntent): Stripe.PaymentIntent {
+  if (!paymentIntent.next_action) {
+    return paymentIntent
+  }
+  return { ...paymentIntent, next_action: { type: paymentIntent.next_action.type } }
+}
+
+/**
  * Stores a status read from a PaymentIntent on the payment, with the intent as provider data,
  * and settles the invoice when the payment became `succeeded`. Returns what became of the status
  * write and throws when a write fails. `refused` and `conflict` leave the invoice alone.
@@ -113,7 +133,7 @@ async function storePaymentIntentStatus(
   logContext: string,
 ): Promise<PaymentStatusOutcome> {
   const providerData: ProviderData<Stripe.PaymentIntent> = {
-    raw: paymentIntent,
+    raw: storedPaymentIntent(paymentIntent),
     timestamp: new Date().toISOString(),
     provider: 'stripe'
   }
@@ -392,7 +412,7 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
 
       payment.providerId = paymentIntent.id
       const providerData: ProviderData<Stripe.PaymentIntent> = {
-        raw: { ...paymentIntent, client_secret: paymentIntent.client_secret },
+        raw: storedPaymentIntent(paymentIntent),
         timestamp: new Date().toISOString(),
         provider: 'stripe'
       }

@@ -16,6 +16,7 @@ import {
   validateProductionUrl
 } from './utils'
 import { formatAmountForProvider, isValidAmount, isValidCurrencyCode, parseAmountFromProvider } from './currency'
+import { loadProviderSdk } from './sdk'
 import { syncPaymentRefunds } from './refunds'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
@@ -196,7 +197,7 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
       ]
     },
     onInit: async (payload: Payload) => {
-      const createMollieClient = (await import('@mollie/api-client')).default
+      const createMollieClient = (await loadProviderSdk('Mollie', '@mollie/api-client', () => import('@mollie/api-client'))).default
       const mollieClient = createMollieClient(mollieConfig)
       singleton.set(payload, mollieClient)
     },

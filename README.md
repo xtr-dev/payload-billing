@@ -104,6 +104,10 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 | `stripe` | `>=18.5.0 <23`, only if you use Stripe |
 | `@mollie/api-client` | `^3.7.0` or `^4`, only if you use Mollie |
 
+`stripe` and `@mollie/api-client` are optional peer dependencies: installing the plugin does not
+install them. Add the SDK of each provider you use to your own `package.json`. The test provider
+needs neither.
+
 The plugin does not import Next.js or React. It registers Payload endpoints and collections, so it
 runs wherever Payload does.
 
@@ -643,6 +647,10 @@ concurrent refunds are kept below the payment's amount.
   none. For a `void` or `uncollectible` invoice you do want paid, set its status to `open` first.
 - **`Provider <key> not found.`** The provider is not in `providers`, or it is the test provider
   with `enabled: false`.
+- **`The Stripe provider needs the "stripe" package, which is not installed`**, or the same for
+  Mollie and `@mollie/api-client`. Payload fails to start with this error when a provider is in
+  `providers` and its SDK is not in your project. Run `pnpm add stripe` or
+  `pnpm add @mollie/api-client`.
 - **Payload fails to start with an error about `testProvider`.** The test provider is enabled
   while `NODE_ENV` is `production`.
 - **`Billing plugin not initialized`.** `getPayload` was called with a config other than the one

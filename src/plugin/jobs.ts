@@ -29,7 +29,7 @@ export interface RefundJobsConfig {
   sweepSchedule?: false | string
 }
 
-export const resolveRefundJobs = (
+const resolveRefundJobs = (
   pluginConfig: BillingPluginConfig,
 ): null | Required<RefundJobsConfig> => {
   const option = pluginConfig.refundJobs

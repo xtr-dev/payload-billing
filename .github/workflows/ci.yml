@@ -38,6 +38,10 @@ jobs:
             run: pnpm typecheck
           - name: Lint
             run: pnpm lint
+          # Unused files, dependencies and exports (knip.jsonc), for the whole repository and
+          # once more for the published package alone (`--production`).
+          - name: Knip
+            run: pnpm knip
           - name: Test
             run: pnpm test
           # The same tests on an in-memory MongoDB replica set. A replica set is what makes

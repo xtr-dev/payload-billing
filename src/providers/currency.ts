@@ -81,7 +81,7 @@ export function formatAmountForProvider(amount: number, currency: string): strin
  * @param currency - ISO 4217 currency code
  * @returns Number of decimal places
  */
-export function getCurrencyDecimals(currency: string): number {
+function getCurrencyDecimals(currency: string): number {
   const upperCurrency = currency.toUpperCase()
 
   if (NON_CENTESIMAL_CURRENCIES.has(upperCurrency)) {

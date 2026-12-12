@@ -1,7 +1,7 @@
 import type { Config, Payload } from 'payload'
 import { describe, expect, test, vi } from 'vitest'
 
-import billingPlugin, { useBillingPlugin } from '../src/plugin'
+import { billingPlugin, useBillingPlugin } from '../src/plugin'
 import type { PaymentProvider } from '../src/providers/types'
 import { testProvider } from '../src/providers/test'
 

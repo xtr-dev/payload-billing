@@ -4,7 +4,7 @@ import type { CollectionConfig, Config, Payload } from 'payload'
 import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
 import { createSingleton } from './singleton'
 import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
-import type { PaymentProvider } from '../providers/index'
+import type { PaymentProvider } from '../providers/types'
 import { createContextLogger } from '../utils/logger'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
@@ -102,4 +102,3 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
 
   return config
 }
-export default billingPlugin

@@ -8,7 +8,8 @@
 //   `requires_payment_method`;
 // - the answer is `true` whenever the status was stored, also when it did not change, because
 //   the expiry sweep cancels only after a `true`;
-// - a paid PaymentIntent settles the invoice, and does not undo a refund status.
+// - a paid PaymentIntent settles the invoice, and does not undo a refund status;
+// - an authorised PaymentIntent that waits for capture is `pending` and leaves the invoice open.
 import type { Payload } from 'payload'
 
 import { rm } from 'node:fs/promises'
@@ -130,9 +131,10 @@ describe('stripe syncPayment', () => {
     ['processing', 'processing'],
     ['succeeded', 'succeeded'],
     ['canceled', 'canceled'],
-    // Not a status the plugin's own PaymentIntents reach (they capture automatically); the
-    // webhook stores it as failed, and so does the sync
-    ['requires_capture', 'failed'],
+    // Authorised and waiting for the host to capture: no money has moved, so not succeeded,
+    // and nothing went wrong, so not failed. The plugin's own PaymentIntents capture
+    // automatically; a host reaches this status by switching one to manual capture.
+    ['requires_capture', 'pending'],
   ] as const)('stores a PaymentIntent that is %s as %s and answers true', async (stripeStatus, status) => {
     const payment = await newPayment()
     stripeReports(payment, { status: stripeStatus })
@@ -184,6 +186,30 @@ describe('stripe syncPayment', () => {
     expect(await sync(payment)).toBe(true)
 
     const paid = (await payload.findByID({ id: invoice.id, collection: 'invoices', depth: 0 })) as unknown as Invoice
+    expect(paid.status).toBe('paid')
+    expect(paid.payment).toEqual(payment.id)
+  })
+
+  test('an authorised PaymentIntent leaves the invoice open until Stripe reports the capture', async () => {
+    const invoice = await newInvoice()
+    const payment = await newPayment(invoice)
+    const storedInvoice = async () =>
+      (await payload.findByID({ id: invoice.id, collection: 'invoices', depth: 0 })) as unknown as Invoice
+
+    stripeReports(payment, { amount_capturable: 5000, status: 'requires_capture' })
+    expect(await sync(payment)).toBe(true)
+
+    expect((await stored(payment)).status).toBe('pending')
+    const open = await storedInvoice()
+    expect(open.status).toBe('open')
+    expect(open.payment ?? null).toBeNull()
+
+    // The host captured the PaymentIntent
+    stripeReports(payment, { amount_capturable: 0, amount_received: 5000, status: 'succeeded' })
+    expect(await sync(await stored(payment))).toBe(true)
+
+    expect((await stored(payment)).status).toBe('succeeded')
+    const paid = await storedInvoice()
     expect(paid.status).toBe('paid')
     expect(paid.payment).toEqual(payment.id)
   })

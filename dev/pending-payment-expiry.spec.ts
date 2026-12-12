@@ -566,6 +566,67 @@ describe('expirePendingPayments', () => {
       expect((await stored(payment)).status).toBe('processing')
     })
 
+    test('leaves an authorised payment that waits for capture pending, and stores the capture or the lapsed authorisation later', async () => {
+      const invoice = await newInvoice()
+      const captured = await agedPayment(30, { invoice, provider: 'stripe' })
+      const lapsed = await agedPayment(30, { provider: 'stripe' })
+      stripeReports({
+        [String(captured.providerId)]: { amount_capturable: 5000, status: 'requires_capture' },
+        [String(lapsed.providerId)]: { amount_capturable: 5000, status: 'requires_capture' },
+      })
+
+      const held = await expirePendingPayments(payload, { afterHours: 24 })
+
+      expect(held.canceled).toEqual([])
+      expect(held.updated).toEqual([])
+      expect(held.failed).toEqual([])
+      expect(held.skipped).toEqual([
+        { paymentId: captured.id, reason: 'The payment is authorised and waits for capture' },
+        { paymentId: lapsed.id, reason: 'The payment is authorised and waits for capture' },
+      ])
+      const authorised = await stored(captured)
+      expect(authorised.status).toBe('pending')
+      expect(authorised.providerData).toMatchObject({ provider: 'stripe', raw: { status: 'requires_capture' } })
+      expect(authorised.providerData).not.toHaveProperty('expiredAt')
+      expect(cancelTransitions.size).toBe(0)
+      // Authorised is not paid
+      expect((await storedInvoice(invoice)).status).toBe('open')
+
+      // The host captures one; Stripe cancels the other when its authorisation runs out
+      stripeReports({
+        [String(captured.providerId)]: { amount_capturable: 0, status: 'succeeded' },
+        [String(lapsed.providerId)]: { cancellation_reason: 'automatic', status: 'canceled' },
+      })
+
+      const later = await expirePendingPayments(payload, { afterHours: 24 })
+
+      expect(later.canceled).toEqual([])
+      expect(later.skipped).toEqual([])
+      expect(ids(later.updated)).toEqual([captured.id, lapsed.id])
+      expect((await stored(captured)).status).toBe('succeeded')
+      expect((await storedInvoice(invoice)).status).toBe('paid')
+      const canceledAtStripe = await stored(lapsed)
+      expect(canceledAtStripe.status).toBe('canceled')
+      expect(canceledAtStripe.providerData).not.toHaveProperty('expiredAt')
+    })
+
+    test('a custom provider keeps its authorised payments out of the sweep through isAwaitingCapture', async () => {
+      const authorised = await agedPayment(30)
+      const open = await agedPayment(30)
+      remoteProvider.isAwaitingCapture = (payment) => payment.id === authorised.id
+      try {
+        const result = await expirePendingPayments(payload, { afterHours: 24 })
+
+        expect(ids(result.canceled)).toEqual([open.id])
+        expect(result.skipped).toEqual([
+          { paymentId: authorised.id, reason: 'The payment is authorised and waits for capture' },
+        ])
+        expect((await stored(authorised)).status).toBe('pending')
+      } finally {
+        delete remoteProvider.isAwaitingCapture
+      }
+    })
+
     test('lists a payment Stripe cannot be asked about as failed and leaves it pending', async () => {
       const payment = await agedPayment(30, { provider: 'stripe' })
       stripeClient().paymentIntents.retrieve.mockRejectedValue(new Error('Stripe is unreachable'))
@@ -578,10 +639,10 @@ describe('expirePendingPayments', () => {
   })
 
   describe('a payment that is paid after it was canceled', () => {
-    /** Delivers Stripe's `payment_intent.succeeded` for the payment, signed as Stripe signs it. */
-    const deliverSucceeded = (payment: Payment) => {
-      const object = { id: payment.providerId, amount: payment.amount, currency: 'eur', status: 'succeeded' }
-      const body = JSON.stringify({ id: `evt_${payment.providerId}`, type: 'payment_intent.succeeded', data: { object } })
+    /** Delivers a Stripe PaymentIntent event for the payment, signed as Stripe signs it. */
+    const deliver = (payment: Payment, type: string, status: string) => {
+      const object = { id: payment.providerId, amount: payment.amount, currency: 'eur', status }
+      const body = JSON.stringify({ id: `evt_${payment.providerId}`, type, data: { object } })
       const timestamp = Math.floor(Date.now() / 1000)
       const mac = crypto.createHmac('sha256', WEBHOOK_SECRET).update(`${timestamp}.${body}`).digest('hex')
       return handleEndpoints({
@@ -593,6 +654,7 @@ describe('expirePendingPayments', () => {
         }),
       })
     }
+    const deliverSucceeded = (payment: Payment) => deliver(payment, 'payment_intent.succeeded', 'succeeded')
 
     test('becomes succeeded through the webhook and pays its invoice', async () => {
       // The sweep does not cancel the PaymentIntent, so the customer can still pay it
@@ -601,6 +663,25 @@ describe('expirePendingPayments', () => {
       stripeReports({ [String(payment.providerId)]: { status: 'requires_payment_method' } })
       expect(ids((await expirePendingPayments(payload, { afterHours: 24 })).canceled)).toEqual([payment.id])
       expect((await stored(payment)).status).toBe('canceled')
+      expect((await storedInvoice(invoice)).status).toBe('open')
+
+      expect((await deliverSucceeded(payment)).status).toBe(200)
+
+      expect((await stored(payment)).status).toBe('succeeded')
+      const paid = await storedInvoice(invoice)
+      expect(paid.status).toBe('paid')
+      expect(paid.payment).toEqual(payment.id)
+    })
+
+    test('an authorised payment stays pending through the webhook and pays its invoice once captured', async () => {
+      const invoice = await newInvoice()
+      const payment = await agedPayment(1, { invoice, provider: 'stripe' })
+
+      expect((await deliver(payment, 'payment_intent.amount_capturable_updated', 'requires_capture')).status).toBe(200)
+
+      const authorised = await stored(payment)
+      expect(authorised.status).toBe('pending')
+      expect(authorised.providerData).toMatchObject({ raw: { status: 'requires_capture' } })
       expect((await storedInvoice(invoice)).status).toBe('open')
 
       expect((await deliverSucceeded(payment)).status).toBe(200)

@@ -23,8 +23,9 @@ export type ExpirePendingPaymentsResult = {
   failed: Array<{ error: string; paymentId: Payment['id'] }>
   /**
    * The payments that were left as they are without an error, with the reason: the provider
-   * cannot be asked for a payment's status, the payment has no provider payment id, or another
-   * writer changed it while the run was looking at it.
+   * cannot be asked for a payment's status, the payment has no provider payment id, the payment
+   * is authorised and waits for capture, or another writer changed it while the run was looking
+   * at it.
    */
   skipped: Array<{ paymentId: Payment['id']; reason: string }>
   /**
@@ -71,6 +72,11 @@ const inFlight = new WeakMap<Payload, Set<string>>()
  * - Only `pending` payments are looked at. `processing` means the provider has the money in
  *   motion (or reported a status the plugin does not know), which can take days for a bank
  *   transfer and is not the customer walking away.
+ * - A payment that is authorised and waits for capture is left `pending`, however old: the
+ *   customer did pay, and the host is holding the authorisation. The provider says which
+ *   payments those are through its `isAwaitingCapture`; Stripe's answers true for a
+ *   PaymentIntent in `requires_capture`. When the authorisation lapses the provider reports the
+ *   payment as canceled, and the sync stores that.
  * - A provider without `syncPayment` cannot be asked, so its payments are skipped: whether they
  *   were paid is not known here. That holds for the test provider.
  * - The payment is not canceled at the provider: the provider interface has no call for it. A
@@ -155,6 +161,13 @@ export async function expirePendingPayments(
         // its answer was not written (another writer got in between). Canceling now could
         // cancel a payment the provider reported as paid.
         skip("The provider's status could not be stored; the next run asks again")
+        continue
+      }
+
+      if (provider.isAwaitingCapture?.(synced)) {
+        // Not abandoned: the customer authorised the amount and the host has yet to capture it.
+        // Canceling here would show a canceled payment for money that can still be collected.
+        skip('The payment is authorised and waits for capture')
         continue
       }
 

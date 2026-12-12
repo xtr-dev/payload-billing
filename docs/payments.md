@@ -80,7 +80,7 @@ and `partially_refunded`. Each provider's own statuses map onto these:
 | `paid` | `paid` | `payment_intent.succeeded` | `succeeded` | `succeeded` |
 | `failed` | `failed` | `payment_intent.payment_failed` | `requires_payment_method` with a `last_payment_error`; a status not listed here | `failed` |
 | `cancelled`, `expired` | `canceled`, `expired` | `payment_intent.canceled` | `canceled` | `canceled` |
-| `pending` | `open`, `pending`, `authorized` | | `requires_payment_method` without an error, `requires_confirmation`, `requires_action` | `pending` |
+| `pending` | `open`, `pending`, `authorized` | `payment_intent.amount_capturable_updated` | `requires_payment_method` without an error, `requires_confirmation`, `requires_action`, `requires_capture` | `pending` |
 | | a status not listed above | | `processing` | `processing` |
 | | | `charge.refunded`, full amount | | `refunded` |
 | | | `charge.refunded`, part of the amount | | `partially_refunded` |
@@ -89,6 +89,18 @@ The webhook and `syncPaymentFromProvider` share one mapping for Stripe. Stripe h
 status: after a declined attempt the PaymentIntent is back in `requires_payment_method` and keeps
 the error in `last_payment_error` until the customer tries again. The webhook knows the attempt
 failed from the event's type, and `syncPaymentFromProvider` from that error.
+
+`requires_capture` is the status of a PaymentIntent that is authorised and waits for you to
+capture it: the amount is held on the customer's payment method and no money has moved. The
+plugin's own PaymentIntents capture automatically, so a payment reaches this status only when you
+switch its PaymentIntent to manual capture with the Stripe SDK. Such a payment is `pending` and
+its invoice stays unpaid. To find these payments, look for `pending` payments whose
+`providerData.raw.status` is `requires_capture`. When you capture the PaymentIntent, Stripe sends
+`payment_intent.succeeded`, the payment becomes `succeeded` and its invoice is marked paid. When
+you cancel it, or Stripe cancels it because the authorisation ran out (after about seven days for
+a card), `payment_intent.canceled` makes the payment `canceled`. A payment that was already
+`failed` or `canceled` when it was authorised keeps that status until the capture, see the table
+below.
 
 `processing` is where a Mollie status ends up that the plugin does not know, and none of the
 statuses Mollie documents today map to it. For Stripe it is the PaymentIntent status of a payment
@@ -430,6 +442,11 @@ What the sweep leaves alone:
   provider payments are listed in `skipped` on every run and stay `pending`. A
   [custom provider](./providers.md#custom-providers) takes part when it has `syncPayment`.
 - **`processing` payments**, however old.
+- **Stripe payments that are authorised and wait for capture** (`requires_capture`), however old.
+  They are listed in `skipped` on every run and stay `pending` until you capture or cancel the
+  PaymentIntent, or Stripe cancels it when the authorisation runs out. A custom provider gets the
+  same treatment for the payments its `isAwaitingCapture` answers `true` for. Mollie's
+  `authorized` payments are not recognised: the sweep cancels one that is older than `afterHours`.
 - **Payments without a `providerId`.**
 - **A payment another writer changed during the run**, for example a webhook. It is listed in
   `skipped` or, when the provider's status had been stored by then, in `updated`.

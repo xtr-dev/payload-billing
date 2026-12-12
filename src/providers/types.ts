@@ -74,6 +74,16 @@ export type PaymentProvider = {
    * keep its payments from ever being expired.
    */
   syncPayment?: (payload: Payload, pluginConfig: BillingPluginConfig, payment: Payment) => Promise<boolean>
+  /**
+   * Whether the payment is authorised at the provider and waits for the host to capture it: the
+   * amount is held on the customer's payment method and no money has moved yet. Such a payment
+   * is `pending` like one the customer has not paid, and `expirePendingPayments` asks this to
+   * tell the two apart: it does not cancel a payment this answers true for. Called with the
+   * payment as stored after `syncPayment`, so it can read what the sync left in `providerData`
+   * and needs no provider call. Without it, every payment that is still `pending` after the
+   * sync counts as unpaid.
+   */
+  isAwaitingCapture?: (payment: Payment) => boolean
 }
 
 /**

@@ -51,7 +51,14 @@ const DEFAULT_API_VERSION = '2025-08-27.basil'
  * `payment_intent.payment_failed`, and a caller that only holds the intent passes
  * {@link lastAttemptFailed}.
  *
- * A status that is not listed, such as `requires_capture`, maps to `failed`.
+ * `requires_capture` is `pending`: the amount is authorised and held on the customer's payment
+ * method, but no money has moved, and the host decides whether it ever does (by capturing the
+ * PaymentIntent or canceling it). The invoice is therefore left alone until Stripe reports
+ * `succeeded` after the capture. {@link isAwaitingCapture} tells such a payment from one the
+ * customer has not paid.
+ *
+ * A status that is not listed maps to `failed`. Stripe documents no PaymentIntent status besides
+ * the seven below, so that is where a status Stripe adds later would end up.
  */
 function mapPaymentIntentStatus(paymentIntent: Stripe.PaymentIntent, attemptFailed: boolean): Payment['status'] {
   if (attemptFailed) {
@@ -65,6 +72,7 @@ function mapPaymentIntentStatus(paymentIntent: Stripe.PaymentIntent, attemptFail
     case 'requires_payment_method':
     case 'requires_confirmation':
     case 'requires_action':
+    case 'requires_capture':
       return 'pending'
     case 'processing':
       return 'processing'
@@ -80,6 +88,15 @@ function mapPaymentIntentStatus(paymentIntent: Stripe.PaymentIntent, attemptFail
  */
 function lastAttemptFailed(paymentIntent: Stripe.PaymentIntent): boolean {
   return paymentIntent.status === 'requires_payment_method' && paymentIntent.last_payment_error != null
+}
+
+/**
+ * Whether the payment's PaymentIntent, as last stored in `providerData`, is authorised and waits
+ * for the host to capture it (`requires_capture`).
+ */
+function isAwaitingCapture(payment: Payment): boolean {
+  const providerData = payment.providerData as null | Partial<ProviderData<Partial<Stripe.PaymentIntent>>> | undefined
+  return providerData?.raw?.status === 'requires_capture'
 }
 
 /**
@@ -177,6 +194,10 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
 
               // Handle different event types
               switch (event.type) {
+                // Sent when a PaymentIntent with manual capture is authorised and enters
+                // `requires_capture`. The payment stays `pending`; the event is stored so that
+                // the payment's provider data shows the authorisation without a sync.
+                case 'payment_intent.amount_capturable_updated':
                 case 'payment_intent.succeeded':
                 case 'payment_intent.payment_failed':
                 case 'payment_intent.canceled': {
@@ -310,6 +331,7 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
       )
       return outcome === 'updated'
     },
+    isAwaitingCapture,
     initPayment: async (payload, payment) => {
       // Validate required fields
       if (payment.amount == null) {

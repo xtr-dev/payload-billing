@@ -6,6 +6,35 @@ Until 1.0, a minor version can contain breaking changes.
 
 ## Unreleased
 
+### Breaking: an authorised Stripe payment that waits for capture is `pending`, not `failed`
+
+A Stripe PaymentIntent in `requires_capture` is authorised: the amount is held on the customer's
+payment method until you capture it. `syncPaymentFromProvider` and the expiry sweep used to store
+such a payment as `failed`. They store it as `pending` now. There is no schema change.
+
+This affects you only if you switch the plugin's PaymentIntents to manual capture, since the
+plugin creates them with automatic capture.
+
+- Code of yours that read `failed` as "authorised, capture it now" no longer finds these payments.
+  Look for `pending` payments whose `providerData.raw.status` is `requires_capture`.
+- A payments hook that reacts to `failed`, for example by mailing the customer that the payment
+  did not go through, no longer runs for an authorisation.
+- The webhook handles `payment_intent.amount_capturable_updated`, which Stripe sends when a
+  PaymentIntent is authorised. It used to be logged and ignored. The payment stays `pending` and
+  its `providerData` gets the authorised PaymentIntent. Add the event to your endpoint in the
+  Stripe Dashboard if you want that without calling `syncPaymentFromProvider`.
+- The invoice is marked paid when Stripe reports the capture (`payment_intent.succeeded`, or a
+  sync that reads `succeeded`), as before, and not at the authorisation.
+- `expirePendingPayments` does not cancel a payment that waits for capture, however old. It lists
+  the payment under `skipped` and leaves it `pending` until you capture or cancel the
+  PaymentIntent, or Stripe cancels it when the authorisation runs out.
+- A payment that was already `failed` (a declined attempt) or `canceled` when the customer
+  authorised it keeps that status until the capture makes it `succeeded`.
+
+A custom provider can keep its own authorised payments out of the sweep with the new optional
+`isAwaitingCapture(payment)`, see
+[Custom providers](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#custom-providers).
+
 ### Stripe payments can be synced and expired
 
 The Stripe provider has `syncPayment` now. Nothing changes unless you call

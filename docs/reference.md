@@ -152,7 +152,9 @@ when the payment does not exist or may not be read, is not a Stripe payment, has
 or Stripe does not answer with the PaymentIntent. See
 [The client secret](./providers.md#the-client-secret).
 
-From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)`.
+From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)` and the type
+`MollieProviderConfig`. The type is not in the main entry, because it is built on a type of
+`@mollie/api-client` and the main entry's types need no optional package.
 
 From `@xtr-dev/payload-billing/pdf`, see [Invoice PDFs](./invoice-pdf.md):
 
@@ -179,7 +181,7 @@ Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `In
 `RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,
-`MollieProviderConfig`, `TestProviderConfig`, `TestProviderConfigResponse`, `PaymentScenario`,
+`TestProviderConfig`, `TestProviderConfigResponse`, `PaymentScenario`,
 `PaymentOutcome`, `PaymentMethod`, `RefundScenarioId`. `AdvancedTestProviderConfig` is another name
 for `TestProviderConfig`. `RefundPaymentArgs` is the second argument of `refundPayment`.
 

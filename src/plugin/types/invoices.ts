@@ -4,9 +4,13 @@ import type { Id } from './id'
 export interface Invoice<TCustomer = unknown> {
   id: Id;
   /**
-   * Invoice number (auto-generated as INV-<unix-ms-timestamp>-<three digits>, e.g. INV-1755289904123-042, unless set explicitly)
+   * Invoice number. Drawn from the invoice number series (`INV-2026-0001` by default) unless set explicitly
    */
   number: string;
+  /**
+   * The invoice's date of issue. Set when the invoice gets its number, unless passed explicitly
+   */
+  issuedAt?: string | null;
   /**
    * Link to customer record (optional when the customer name and email are filled in)
    */

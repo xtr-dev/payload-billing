@@ -33,6 +33,7 @@ describe('billingPlugin disabled configuration', () => {
       'payments',
       'invoices',
       'refunds',
+      'billing-sequences',
     ])
 
     for (const collection of result.collections?.slice(1) || []) {

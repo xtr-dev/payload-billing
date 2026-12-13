@@ -31,7 +31,8 @@ units for currencies without decimals such as JPY.
 
 | Field | Notes |
 |---|---|
-| `number` | Unique. Generated as `INV-<unix time in ms>-<three random digits>` (`INV-1755289904123-042`) when left blank, and checked against the stored invoices |
+| `number` | Unique. When left blank, the next number of the series: `INV-2026-0001`, `INV-2026-0002`. See [Invoice numbers](./invoices.md#invoice-numbers) |
+| `issuedAt` | Date of issue. Set when the number is assigned, unless you pass one. Its year decides the series of the number |
 | `customer` | Relationship to your customers collection. Only with `customerRelationSlug` |
 | `customerInfo` | `{ name, email, phone?, company?, taxId? }`. What is required depends on the [customer options](./configuration.md#customers) |
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |
@@ -82,6 +83,12 @@ that never paid; the payment that does succeed takes its place.
 
 Marking an invoice `paid` yourself, on create or by an update, leaves its linked payment alone. Use
 it for an invoice paid outside the provider, such as by bank transfer.
+
+### Sequences
+
+`billing-sequences` holds one counter per invoice number series: `key` (`invoice:2026`) and
+`value`, the last number handed out. It is hidden in the admin panel and closed to REST and
+GraphQL. See [What each database guarantees](./invoices.md#what-each-database-guarantees).
 
 ### Refunds
 
@@ -142,7 +149,8 @@ From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)`.
 
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
-`CustomerInfoExtractor`, `BillingCollectionAccess`, `RefundJobsConfig`, `RefundPaymentArgs`,
+`CustomerInfoExtractor`, `BillingCollectionAccess`, `InvoiceNumberConfig`,
+`InvoiceNumberFormatArgs`, `InvoiceNumberSeriesArgs`, `RefundJobsConfig`, `RefundPaymentArgs`,
 `RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,

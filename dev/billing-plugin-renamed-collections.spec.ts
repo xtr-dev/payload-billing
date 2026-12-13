@@ -46,6 +46,7 @@ describe('billingPlugin renamed collections', () => {
       'orders',
       'bills',
       'credits',
+      'billing-sequences',
     ])
 
     expect(relationTo(result, 'orders', 'invoice')).toBe('bills')

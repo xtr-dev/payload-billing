@@ -29,6 +29,73 @@ For an older Payload this is stricter than Payload's own requirement. The plugin
 and 3.93: `^22.23.4 || >=24.22.1`). A project on such a Payload and on Node.js 20 satisfies Payload
 but not this package, and gets the engines message above from the plugin alone.
 
+### Breaking: new invoices get consecutive numbers, and the schema has a new table
+
+An invoice created without a `number` used to get `INV-<unix time in ms>-<three random digits>`
+(`INV-1797001548698-790`). It now gets the next number of a series that starts at 1 each calendar
+year: `INV-2026-0001`, `INV-2026-0002`. Invoices that exist keep their number. A `number` you pass
+yourself is stored as before.
+
+What you have to do:
+
+1. **On Postgres and SQLite, create and run a migration.** The plugin adds a collection for the
+   counters (`billing-sequences`, table `billing_sequences`) and a date field `issuedAt` on
+   invoices (column `issued_at`). Payload also adds a `billing_sequences_id` column to its
+   `payload_locked_documents_rels` table, as for every collection.
+
+   ```bash
+   pnpm payload migrate:create invoice_numbers
+   pnpm payload migrate
+   ```
+
+   In development, where Payload pushes the schema itself, there is nothing to run. On MongoDB
+   there is no migration; Payload creates the collection and its unique index on `key` when it
+   starts. Without the migration, creating an invoice fails with the database's error about the
+   missing `issued_at` column.
+
+2. **Decide whether the new numbers suit you.** To keep the old ones, set
+
+   ```typescript
+   billingPlugin({ invoiceNumbers: 'timestamp' })
+   ```
+
+   The migration of step 1 is needed either way: the collection is part of the schema whatever
+   the option says.
+
+3. **If you already issued invoices this year**, the series still starts at `INV-<year>-0001`.
+   That cannot collide with the old generated numbers, which have a 13-digit timestamp where the
+   year is. To continue your own count, set the first number:
+
+   ```typescript
+   invoiceNumbers: {
+     // 357 invoices exist for 2026. Later years start at 1.
+     startAt: ({ year }) => (year === 2026 ? 358 : 1),
+   }
+   ```
+
+   If you passed numbers of the form `INV-2026-0042` yourself, the counter steps over those that
+   exist, up to 50 in a row. With more than that the create fails with an error naming `startAt`:
+   set it to the first free number.
+
+4. **Set the time zone of your bookkeeping**, `invoiceNumbers: { timeZone: 'Europe/Amsterdam' }`.
+   The year of an invoice is read in UTC by default, so an invoice created in the first hour of
+   1 January, Amsterdam time, would still join the old year's series.
+
+Other things that changed with it:
+
+- `issuedAt` is set on new invoices when they get their number. Existing invoices have none; use
+  `createdAt` for those.
+- Code that parsed the timestamp out of a generated number no longer finds one. Read `issuedAt`
+  or `createdAt`.
+- On a database with transactions, a create that fails gives its number back. On SQLite without
+  `transactionOptions` and on MongoDB without a replica set it uses the number up.
+- On MongoDB as a replica set, invoices created at the same moment are stored one after another:
+  each waits for the one before it to commit.
+
+[Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
+describes every option, numbering drafts on finalizing (`assign: 'finalize'`), and what each
+database guarantees.
+
 ## To 0.16.0
 
 ### Breaking: `@mollie/api-client` 3 is no longer supported

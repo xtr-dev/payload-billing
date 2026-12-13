@@ -9,6 +9,7 @@ export const defaults = {
   paymentsCollection: 'payments',
   invoicesCollection: 'invoices',
   refundsCollection: 'refunds',
+  sequencesCollection: 'billing-sequences',
   customerRelationSlug: 'customer'
 }
 
@@ -95,12 +96,92 @@ export interface DuplicatePaymentHookArgs {
 
 export type DuplicatePaymentHook = (args: DuplicatePaymentHookArgs) => Promise<void> | void
 
+/** What an invoice number is made from. Passed to `invoiceNumbers.format`. */
+export interface InvoiceNumberFormatArgs {
+  /**
+   * The invoice's date of issue: its `issuedAt` when the caller set one, otherwise the moment
+   * the number is assigned. The series and `year` are derived from it.
+   */
+  date: Date
+  /**
+   * The invoice as it is about to be stored (after the plugin calculated its totals and copied
+   * the customer details). It has no `id` yet when the number is assigned on create.
+   */
+  invoice: Partial<Invoice>
+  /** The position in the series: 1 for its first invoice (or `startAt`), then 2, 3 and so on. */
+  sequence: number
+  /** The name of the series the number was drawn from, `invoice` unless `series` says otherwise. */
+  series: string
+  /** The calendar year of `date` in `timeZone`. */
+  year: number
+}
+
+/** What `invoiceNumbers.series` and `invoiceNumbers.startAt` are asked with. */
+export interface InvoiceNumberSeriesArgs {
+  /** See {@link InvoiceNumberFormatArgs.date}. */
+  date: Date
+  invoice: Partial<Invoice>
+  /** The calendar year of `date` in `timeZone`. */
+  year: number
+}
+
+/**
+ * How invoices get their number. Every option has a default, so `invoiceNumbers` can be left
+ * out: invoices are then numbered `INV-2026-0001`, `INV-2026-0002` and so on, starting again
+ * at 1 each calendar year.
+ */
+export interface InvoiceNumberConfig {
+  /**
+   * When an invoice gets its number.
+   * - `'create'` (default): when it is created, whatever its status.
+   * - `'finalize'`: when it is created with, or first moved to, a status other than `draft`.
+   *   Until then it carries a placeholder (`DRAFT-<unix ms>-<three digits>`), so drafts that are
+   *   deleted leave no gap in the series.
+   */
+  assign?: 'create' | 'finalize'
+  /**
+   * Builds the number from its position in the series. The result must differ for every
+   * `sequence` of a series, and for every series, or creates fail on the unique `number`.
+   * Default: `INV-<year>-<sequence, at least four digits>`, or `INV-<sequence>` when
+   * `reset` is `'never'`.
+   */
+  format?: (args: InvoiceNumberFormatArgs) => Promise<string> | string
+  /**
+   * `'yearly'` (default) starts every calendar year at `startAt` again; `'never'` keeps
+   * counting.
+   */
+  reset?: 'never' | 'yearly'
+  /**
+   * Which series an invoice draws its number from, for a host that keeps several (one per
+   * brand, or one for credit notes). Every series counts on its own. Default: `'invoice'`.
+   */
+  series?: ((args: InvoiceNumberSeriesArgs) => string) | string
+  /**
+   * The first sequence of a series, for a host that already issued invoices elsewhere. It is
+   * read once, when the series' first number is drawn; afterwards the stored counter decides.
+   * A number applies to every series and year; pass a function to continue one year where the
+   * previous system stopped: `({ year }) => (year === 2026 ? 358 : 1)`. Default: 1.
+   */
+  startAt?: ((args: { series: string } & InvoiceNumberSeriesArgs) => number) | number
+  /**
+   * The IANA time zone in which `date` is read to find the year, for example
+   * `'Europe/Amsterdam'`. Default: `'UTC'`.
+   */
+  timeZone?: string
+}
+
 // Plugin configuration
 export interface BillingPluginConfig {
   collections?: {
     invoices?: CollectionExtension
     payments?: CollectionExtension
     refunds?: CollectionExtension
+    /**
+     * Slug of the collection that holds one counter per invoice number series. Default:
+     * `billing-sequences`. The collection is hidden from the admin panel and closed to REST and
+     * GraphQL; only the plugin writes it.
+     */
+    sequences?: string
   }
   customerInfoExtractor?: CustomerInfoExtractor // Callback to extract customer info from relationship
   customerRelationSlug?: string // Customer collection slug for relationship
@@ -126,6 +207,13 @@ export interface BillingPluginConfig {
     /** The refund reached `failed` (alert staff). */
     onRefundFailed?: RefundHook
   }
+  /**
+   * How invoices are numbered. Leave it out for consecutive numbers per calendar year
+   * (`INV-2026-0001`); pass an object to change the format, the series or when the number is
+   * assigned; pass `'timestamp'` for the numbers of 0.16 and older
+   * (`INV-<unix ms>-<three random digits>`), which are unique but not consecutive.
+   */
+  invoiceNumbers?: 'timestamp' | InvoiceNumberConfig
   /**
    * Cancel payments that stay `pending`. Off unless set. `true` or an object registers a Payload
    * jobs task that runs `expirePendingPayments` on a schedule: for each payment `pending` longer

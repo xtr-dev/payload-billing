@@ -1,11 +1,15 @@
+// The timestamp numbers of `invoiceNumbers: 'timestamp'` (the only numbers before consecutive
+// numbering became the default), and what holds for the `number` field whatever the numbering.
+// dev/invoice-number-series.spec.ts covers the numbers drawn from a counter.
 import type { Payload } from 'payload'
 
-import { rm } from 'fs/promises'
-
-import { generateInvoiceNumber } from '../src/utils/invoiceNumber'
-import config, { vitestSqlitePath } from '@payload-config'
-import { configToJSONSchema, getPayload } from 'payload'
+import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
+import { buildConfig, configToJSONSchema, getPayload } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+
+import { billingPlugin } from '../src/plugin'
+import { generateInvoiceNumber } from '../src/utils/invoiceNumber'
+import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 vi.mock('../src/utils/invoiceNumber', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/utils/invoiceNumber')>()
@@ -20,22 +24,26 @@ let payload: Payload
 
 afterAll(async () => {
   await payload.db.destroy?.()
-  // The config gives every vitest process its own throwaway sqlite (@see vitestSqlitePath);
-  // remove it (plus any wal/shm a crashed worker left) so runs do not accumulate temp files
-  await rm(`${vitestSqlitePath()}`, { force: true })
-  await rm(`${vitestSqlitePath()}-wal`, { force: true })
-  await rm(`${vitestSqlitePath()}-shm`, { force: true })
 })
 
 beforeAll(async () => {
-  payload = await getPayload({ config })
+  const config = await buildConfig({
+    collections: [],
+    db: testDatabaseAdapter({ name: 'timestamp-numbers' }),
+    email: testEmailAdapter,
+    graphQL: { disable: true },
+    plugins: [billingPlugin({ invoiceNumbers: 'timestamp' })],
+    secret: 'test-secret_key',
+    typescript: { autoGenerate: false },
+  })
+  payload = await getPayload({ config, key: 'timestamp-numbers' })
 })
 
 beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('Invoice number generation', () => {
+describe("Invoice number generation with invoiceNumbers: 'timestamp'", () => {
   test('auto-generates a number in the INV-<unix-ms-timestamp>-<three digits> form when none is provided', async () => {
     const before = Date.now()
 

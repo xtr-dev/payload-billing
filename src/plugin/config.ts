@@ -170,6 +170,34 @@ export interface InvoiceNumberConfig {
   timeZone?: string
 }
 
+/** One tax category of the `tax.categories` option. */
+export interface TaxCategoryConfig {
+  /**
+   * What an invoice prints for lines of this category, for example `VAT 21%`. Copied to the
+   * line when the category is applied. Without it the rate is printed.
+   */
+  label?: string
+  /**
+   * The rate in percent: `21`, `9`, `0`, `9.975`. From 0 to 100, with at most four decimals.
+   */
+  rate: number
+  /**
+   * Why no tax is charged, for a category at 0%: the sentence an invoice has to carry for a
+   * reverse charge, an export or an exemption. Copied to the line, for the invoice layout to print.
+   */
+  reason?: string
+}
+
+/** The plugin's `tax` option. */
+export interface TaxConfig {
+  /**
+   * The tax categories an invoice line can name in `taxCategory`, by key. The keys, rates and
+   * labels are yours; the plugin has none built in. Changing a rate here does not change
+   * invoices that exist: every line keeps the rate, label and reason it was given.
+   */
+  categories?: Record<string, TaxCategoryConfig>
+}
+
 // Plugin configuration
 export interface BillingPluginConfig {
   collections?: {
@@ -225,6 +253,11 @@ export interface BillingPluginConfig {
    */
   pendingPaymentExpiry?: boolean | PendingPaymentExpiryConfig
   providers?: (PaymentProvider | undefined | null)[]
+  /**
+   * Tax categories for invoice lines. Without it a line can still carry a plain `taxRate`,
+   * and an invoice without any rate keeps the `taxAmount` it is given.
+   */
+  tax?: TaxConfig
   /**
    * Send refunds through Payload's jobs queue. A refund created without a `providerId` outside
    * `refundPayment` (admin panel, REST, `payload.create`) only reserves the payout; with this on,

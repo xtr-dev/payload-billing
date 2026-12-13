@@ -17,6 +17,7 @@ billingPlugin({ providers: [/* ... */] })
 | `invoiceNumbers` | `{ format?, reset?, timeZone?, assign?, startAt?, series? } \| 'timestamp'` | consecutive per calendar year: `INV-2026-0001` | See [Invoice numbers](./invoices.md#invoice-numbers). `'timestamp'` gives the numbers of 0.16 and older |
 | `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
 | `customerInfoExtractor` | `(customer) => CustomerInfo \| Promise<CustomerInfo>` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
+| `tax` | `{ categories?: Record<string, { rate, label?, reason? }> }` | none | Named tax rates for invoice lines, see [Tax](./invoices.md#tax) |
 | `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed?, onDuplicatePayment? }` | none | The refund hooks, see [refunds.md](./refunds.md#refund-hooks), and `onDuplicatePayment`, called when a second payment succeeds for an invoice that is already paid, see [payments.md](./payments.md#two-payments-for-one-invoice). For anything else on payments and invoices, add Payload collection hooks with `extend` |
 | `refundJobs` | `boolean \| { queue?, sweepSchedule? }` | off | See [refunds.md](./refunds.md#refund-jobs) |
 | `pendingPaymentExpiry` | `boolean \| { afterHours?, queue?, schedule? }` | off | Cancels payments that stay `pending` for longer than `afterHours` (default 24), after asking the provider. See [payments.md](./payments.md#expire-pending-payments) |

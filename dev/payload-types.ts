@@ -308,8 +308,28 @@ export interface Invoice {
      * Calculated: quantity × unitAmount
      */
     totalAmount?: number | null;
+    /**
+     * Key of a tax category from the plugin options. Sets the rate, label and reason of this line
+     */
+    taxCategory?: string | null;
+    /**
+     * Tax rate in percent, for a line without a category. With a category: the rate that was applied
+     */
+    taxRate?: number | null;
+    /**
+     * What the invoice prints for this rate
+     */
+    taxLabel?: string | null;
+    /**
+     * Why no tax is charged (reverse charge, export, exempt)
+     */
+    taxReason?: string | null;
     id?: string | null;
   }[];
+  /**
+   * The unit amounts and the discount include tax. The net amounts are then derived from them
+   */
+  pricesIncludeTax?: boolean | null;
   /**
    * Sum of all line items
    */
@@ -319,11 +339,44 @@ export interface Invoice {
    */
   discountAmount?: number | null;
   /**
-   * Tax amount in cents
+   * Tax amount in cents. Calculated when lines have a tax rate; a figure filled in here replaces the calculated tax
    */
   taxAmount?: number | null;
   /**
-   * Total amount (subtotal − discount + tax)
+   * The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again
+   */
+  taxOverridden?: boolean | null;
+  /**
+   * Net and tax per tax category or rate, after discount. Calculated from the lines; empty when no line has a rate or the tax amount was filled in by hand
+   */
+  taxBreakdown?:
+    | {
+        /**
+         * Tax category key
+         */
+        taxCategory?: string | null;
+        /**
+         * Rate in percent
+         */
+        rate: number;
+        label?: string | null;
+        /**
+         * Why no tax is charged
+         */
+        reason?: string | null;
+        /**
+         * Amount without tax, in cents
+         */
+        netAmount: number;
+        /**
+         * Tax in cents
+         */
+        taxAmount: number;
+        id?: string | null;
+      }[]
+    | null;
+  /**
+   * Total amount: subtotal − discount + tax, or subtotal − discount when the prices include tax
    */
   amount?: number | null;
   /**
@@ -394,6 +447,39 @@ export interface Refund {
    * ISO 4217 currency code (e.g., USD, EUR)
    */
   currency: string;
+  /**
+   * How much of the refunded amount is tax, in cents. Follows the proportions of the refunded invoice unless filled in
+   */
+  taxAmount?: number | null;
+  /**
+   * The refunded amount per tax category or rate: net and tax. Follows the proportions of the refunded invoice unless supplied
+   */
+  taxBreakdown?:
+    | {
+        /**
+         * Tax category key
+         */
+        taxCategory?: string | null;
+        /**
+         * Rate in percent
+         */
+        rate: number;
+        label?: string | null;
+        /**
+         * Why no tax is charged
+         */
+        reason?: string | null;
+        /**
+         * Amount without tax, in cents
+         */
+        netAmount: number;
+        /**
+         * Tax in cents
+         */
+        taxAmount: number;
+        id?: string | null;
+      }[]
+    | null;
   /**
    * Reason for the refund
    */
@@ -647,11 +733,28 @@ export interface InvoicesSelect<T extends boolean = true> {
         quantity?: T;
         unitAmount?: T;
         totalAmount?: T;
+        taxCategory?: T;
+        taxRate?: T;
+        taxLabel?: T;
+        taxReason?: T;
         id?: T;
       };
+  pricesIncludeTax?: T;
   subtotal?: T;
   discountAmount?: T;
   taxAmount?: T;
+  taxOverridden?: T;
+  taxBreakdown?:
+    | T
+    | {
+        taxCategory?: T;
+        rate?: T;
+        label?: T;
+        reason?: T;
+        netAmount?: T;
+        taxAmount?: T;
+        id?: T;
+      };
   amount?: T;
   issuedAt?: T;
   dueDate?: T;
@@ -676,6 +779,18 @@ export interface RefundsSelect<T extends boolean = true> {
   status?: T;
   amount?: T;
   currency?: T;
+  taxAmount?: T;
+  taxBreakdown?:
+    | T
+    | {
+        taxCategory?: T;
+        rate?: T;
+        label?: T;
+        reason?: T;
+        netAmount?: T;
+        taxAmount?: T;
+        id?: T;
+      };
   reason?: T;
   description?: T;
   metadata?: T;

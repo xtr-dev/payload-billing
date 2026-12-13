@@ -96,6 +96,59 @@ Other things that changed with it:
 describes every option, numbering drafts on finalizing (`assign: 'finalize'`), and what each
 database guarantees.
 
+### Breaking: tax rates on invoice lines, and new columns in the schema
+
+Invoice lines can carry a tax rate, and the plugin calculates the tax of an invoice whose lines
+have one. See [Tax](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#tax).
+An invoice without rates behaves as before: you pass `taxAmount`, and
+`amount = subtotal − discountAmount + taxAmount`.
+
+What you have to do:
+
+1. **On Postgres and SQLite, create and run a migration.** If you have not yet run the one for
+   the invoice numbers above, one migration covers both.
+
+   ```bash
+   pnpm payload migrate:create invoice_tax
+   pnpm payload migrate
+   ```
+
+   What it adds:
+
+   | Table | New |
+   |---|---|
+   | `invoices_items` | columns `tax_category`, `tax_rate`, `tax_label`, `tax_reason` |
+   | `invoices` | columns `prices_include_tax`, `tax_overridden` |
+   | `invoices_tax_breakdown` | new table, the rows of `taxBreakdown` |
+   | `refunds` | column `tax_amount` |
+   | `refunds_tax_breakdown` | new table |
+
+   The `tax_amount` column of `invoices` loses its default of 0. On MongoDB there is nothing to
+   run.
+
+2. **Nothing, if you keep passing `taxAmount` and set no rates.** Your invoices are stored with
+   the same `subtotal`, `taxAmount` and `amount` as before.
+
+What existing invoices look like afterwards: their lines have no rate, `taxBreakdown` is empty,
+`pricesIncludeTax` and `taxOverridden` are `false`, and `taxAmount` is the figure you stored.
+The migration recalculates nothing, and saving such an invoice again keeps its `taxAmount` and
+`amount`. Existing refunds have no `taxAmount`. (On MongoDB the two flags are missing from
+existing documents until the invoice is saved again, which reads the same as `false`.)
+
+What changed in behaviour:
+
+- **An update that sends only `discountAmount` or `taxAmount` now recalculates `amount`.** It used
+  to recalculate only when `items` was sent too, which left `amount` at the old total. If you
+  relied on correcting `amount` yourself after such an update, remove that code.
+- **An invoice created without `taxAmount` and without rates is stored with `taxAmount: 0`**, as
+  before, but the field no longer has a default value in the schema. A `beforeValidate` hook of
+  your own that runs before the plugin's sees `undefined` where it saw `0`.
+- **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
+  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate.
+- **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates, in the
+  proportions of the invoice. See
+  [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
+
 ## To 0.16.0
 
 ### Breaking: `@mollie/api-client` 3 is no longer supported

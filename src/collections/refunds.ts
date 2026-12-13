@@ -3,7 +3,7 @@ import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
-import type { Payment, Refund } from '../plugin/types/index'
+import type { Invoice, Payment, Refund } from '../plugin/types/index'
 import { randomUUID } from 'node:crypto'
 import { updatePaymentRefundStatus, validateRefundRequest } from '../providers/refunds'
 import { createContextLogger } from '../utils/logger'
@@ -11,6 +11,8 @@ import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
 import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
+import { calculateRefundTax } from '../utils/tax'
+import { taxBreakdownField } from './taxFields'
 
 /**
  * Calls the host's refund callbacks for a status change. Runs as the last step of the refunds
@@ -61,6 +63,37 @@ async function callRefundStatusCallbacks(
 export function createRefundsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
+  const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
+
+  /**
+   * The tax split of a refund of `amount` cents, in the proportions of the invoice that the
+   * payment paid, or `null` when there is no such invoice (a payment without one, or one that
+   * was deleted). The reads join the request's transaction. A payment or invoice that cannot
+   * be read leaves the refund without a split; the refund itself is not refused for it.
+   */
+  const refundTaxFromInvoice = async (req: PayloadRequest, paymentId: number | string, amount: number) => {
+    const payment = (await req.payload.findByID({
+      collection: paymentsSlug,
+      depth: 0,
+      disableErrors: true,
+      id: paymentId,
+      req,
+    })) as null | Payment
+    const linked = payment?.invoice
+    // Depth 0 returns the id; a populated invoice is handled all the same.
+    const invoiceId = typeof linked === 'object' && linked !== null ? linked.id : linked
+    if (invoiceId === undefined || invoiceId === null) {
+      return null
+    }
+    const invoice = (await req.payload.findByID({
+      collection: invoicesSlug,
+      depth: 0,
+      disableErrors: true,
+      id: invoiceId,
+      req,
+    })) as Invoice | null
+    return invoice ? calculateRefundTax(amount, invoice) : null
+  }
   const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
 
   const baseConfig: CollectionConfig = {
@@ -159,6 +192,14 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
         maxLength: 3,
         required: true,
       },
+      {
+        name: 'taxAmount',
+        type: 'number',
+        admin: {
+          description: 'How much of the refunded amount is tax, in cents. Follows the proportions of the refunded invoice unless filled in',
+        },
+      },
+      taxBreakdownField('The refunded amount per tax category or rate: net and tax. Follows the proportions of the refunded invoice unless supplied'),
       {
         name: 'reason',
         type: 'select',
@@ -265,6 +306,25 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
               data.currency = currency
               data.idempotencyKey = data.idempotencyKey || randomUUID()
               data.status = data.status || 'pending'
+            }
+
+            // The refund's tax split: how much of the refunded amount is tax, per rate. A
+            // split the caller passed is kept. Otherwise it follows the proportions of the
+            // invoice the payment paid; a payment without an invoice has nothing to follow,
+            // and the fields stay empty. It is settled here, once: the amount of a refund
+            // does not change after it is created.
+            if (
+              (data.taxAmount === undefined || data.taxAmount === null) &&
+              !data.taxBreakdown?.length &&
+              typeof data.amount === 'number' &&
+              paymentId !== undefined &&
+              paymentId !== null
+            ) {
+              const split = await refundTaxFromInvoice(req, paymentId, data.amount)
+              if (split) {
+                data.taxAmount = split.taxAmount
+                data.taxBreakdown = split.taxBreakdown
+              }
             }
           }
         },

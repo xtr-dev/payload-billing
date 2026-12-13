@@ -1,6 +1,23 @@
 import type { Payment } from './payments'
 import type { Id } from './id'
 
+/** One row of an invoice's or refund's tax breakdown, as stored. */
+export interface InvoiceTaxBreakdownRow {
+  /** Key of the tax category, or empty for lines taxed at a plain rate or not at all */
+  taxCategory?: string | null;
+  /** The rate in percent */
+  rate: number;
+  /** The label of the category or rate at the time */
+  label?: string | null;
+  /** Why no tax is charged, when the category says so */
+  reason?: string | null;
+  /** Amount without tax in cents, after discount */
+  netAmount: number;
+  /** Tax in cents */
+  taxAmount: number;
+  id?: Id | null;
+}
+
 export interface Invoice<TCustomer = unknown> {
   id: Id;
   /**
@@ -83,8 +100,28 @@ export interface Invoice<TCustomer = unknown> {
      * Calculated: quantity × unitAmount
      */
     totalAmount?: number | null;
+    /**
+     * Key of a tax category from the plugin's `tax.categories` option
+     */
+    taxCategory?: string | null;
+    /**
+     * Tax rate in percent. Copied from the category when one is set
+     */
+    taxRate?: number | null;
+    /**
+     * What the invoice prints for this rate. Copied from the category when one is set
+     */
+    taxLabel?: string | null;
+    /**
+     * Why no tax is charged (reverse charge, export, exempt). Copied from the category when one is set
+     */
+    taxReason?: string | null;
     id?: Id | null;
   }[];
+  /**
+   * Whether the unit amounts and the discount include tax
+   */
+  pricesIncludeTax?: boolean | null;
   /**
    * Sum of all line items
    */
@@ -94,11 +131,19 @@ export interface Invoice<TCustomer = unknown> {
    */
   discountAmount?: number | null;
   /**
-   * Tax amount in cents
+   * Tax amount in cents. Calculated from the lines' tax rates, or the figure the host passed
    */
   taxAmount?: number | null;
   /**
-   * Total amount (subtotal − discount + tax)
+   * True when `taxAmount` was supplied by the host in place of the calculated tax
+   */
+  taxOverridden?: boolean | null;
+  /**
+   * Net and tax per tax category or rate, after discount. Calculated; empty without rates or with a supplied `taxAmount`
+   */
+  taxBreakdown?: InvoiceTaxBreakdownRow[] | null;
+  /**
+   * Total amount: subtotal − discount + tax, or subtotal − discount when the prices include tax
    */
   amount?: number | null;
   dueDate?: string | null;

@@ -1,6 +1,7 @@
 # Invoices
 
-How invoices get their number and date of issue. The fields of an invoice are listed in the
+How invoices get their number and date of issue, and how tax is calculated. The fields of an
+invoice are listed in the
 [reference](./reference.md#invoices); creating and charging one is in the
 [README](https://github.com/xtr-dev/payload-billing#create-an-invoice-and-charge-it).
 
@@ -189,3 +190,236 @@ request that stores the invoice.
 
   The key is the series name, followed by `:` and the year with `reset: 'yearly'`. On MongoDB the
   collection also holds the lock document (`lock:invoice-numbers`).
+
+## Tax
+
+An invoice line can carry a tax rate. The plugin then calculates the invoice's tax and keeps a
+breakdown per rate. An invoice whose lines have no rate works as before: it keeps the `taxAmount`
+you pass, or 0.
+
+Nothing about a country is built in. The rates, their names and the texts on the invoice are
+yours.
+
+### Tax categories
+
+Name your rates once in the plugin options:
+
+```typescript
+billingPlugin({
+  tax: {
+    categories: {
+      high: { rate: 21, label: 'VAT 21%' },
+      low: { rate: 9, label: 'VAT 9%' },
+      zero: { rate: 0, label: 'VAT 0%' },
+      reverse: {
+        rate: 0,
+        label: 'VAT reverse-charged',
+        reason: 'VAT reverse-charged to the customer, article 196 of Directive 2006/112/EC',
+      },
+    },
+  },
+})
+```
+
+| | |
+|---|---|
+| `rate` | Percent, from 0 to 100, with at most four decimals: `21`, `5.5`, `9.975` |
+| `label` | What the invoice prints for the rate. Optional; without it the percentage is printed |
+| `reason` | Why no tax is charged, for a category at 0%: reverse charge, export, exemption. Optional. It is stored with the invoice, for your invoice layout to print |
+
+The keys (`high`, `reverse`) are examples. A line names a category by its key:
+
+```typescript
+const invoice = await payload.create({
+  collection: 'invoices',
+  data: {
+    // currency, customerInfo and billingAddress as usual
+    items: [
+      { description: 'Consultancy', quantity: 1, unitAmount: 10000, taxCategory: 'high' },
+      { description: 'Books', quantity: 2, unitAmount: 2500, taxCategory: 'low' },
+    ],
+  },
+})
+// invoice.taxAmount is 2550: 21% of 100.00 plus 9% of 50.00
+// invoice.amount is 17550
+```
+
+A line can also carry a plain percentage, with a label and a reason of its own if you want them
+printed:
+
+```typescript
+{ description: 'Hosting', quantity: 1, unitAmount: 2900, taxRate: 21, taxLabel: 'VAT 21%' }
+```
+
+A category that is not in the options, and a rate below 0, above 100 or with more than four
+decimals, is refused with status 400 and the line's field in the error (`items.1.taxCategory`).
+
+### What a line stores
+
+When a category is applied to a line, the plugin copies the category's `rate`, `label` and
+`reason` onto the line as `taxRate`, `taxLabel` and `taxReason`. A line keeps that copy for as
+long as it keeps its category. Changing a rate in the options, or removing a category, therefore
+does not change invoices that exist. This also holds for drafts: to give a draft's line the new
+rate, remove the line and add it again.
+
+The plugin recognises a stored line by its row `id`. The admin panel sends the ids back. With the
+Local API or REST, an update that sends `items` without ids replaces the lines, and those get the
+rates of the current options.
+
+`taxRate` is stored as a number in percent, not as basis points and not as text. Basis points
+would cut off rates such as 9.975%, and a number can be filtered, sorted and summed in queries
+where text cannot. The plugin never calculates with the number as it is: it reads its decimal
+text and turns it into a whole number of ten-thousandths of a percent, and all arithmetic is done
+in whole numbers. A rate with up to four decimals is stored and read back unchanged on SQLite,
+Postgres and MongoDB.
+
+### Prices including or excluding tax
+
+`pricesIncludeTax` is a field of the invoice, `false` by default.
+
+- `false`: `unitAmount` and `discountAmount` are without tax. Tax is added on top.
+- `true`: they include tax. The total is what the lines say, and the net amounts are derived.
+
+```typescript
+const invoice = await payload.create({
+  collection: 'invoices',
+  data: {
+    pricesIncludeTax: true,
+    items: [
+      { description: 'Workshop', quantity: 1, unitAmount: 999, taxCategory: 'high' },
+      { description: 'Book', quantity: 1, unitAmount: 1090, taxCategory: 'low' },
+    ],
+  },
+})
+// invoice.amount is 2089, the sum of the prices
+// invoice.taxAmount is 263: 173 of the 9.99 and 90 of the 10.90
+```
+
+### How the tax is calculated
+
+All amounts are whole cents.
+
+1. **Lines are grouped.** Lines with the same category and rate are one group. Lines with a plain
+   rate are one group per rate. A category and a plain rate of the same percentage are separate
+   groups. When at least one line has a rate, the lines without one form a group at 0%.
+2. **The discount is spread over the groups** in proportion to their line totals. Each group's
+   share is rounded down to the cent. The cents that are left go, one each, to the groups whose
+   share lost the largest fraction; between equal fractions the group that comes first on the
+   invoice gets the cent. The shares always add up to `discountAmount`.
+3. **Tax is calculated once per group**, on the group's total after discount, not per line.
+   - Prices excluding tax: tax = net × rate.
+   - Prices including tax: tax = gross × rate ÷ (100 + rate), and net = gross − tax.
+4. **Rounding is to the nearest cent, and half a cent rounds away from zero**: 10.5 cents become
+   11, and −10.5 become −11. A negative amount therefore gets exactly the tax of the positive one
+   with a minus sign.
+
+Rounding per group and rounding per line can differ by a cent. Three lines of 1.01 at 21% carry
+0.2121 tax each: rounded per line that is 0.63, and on the group of 3.03 it is 0.64. The plugin
+stores 0.64.
+
+Three worked examples:
+
+**Prices excluding tax.** Three items of 19.99 at 21%.
+
+| | |
+|---|---|
+| `subtotal` | 5997 |
+| Tax | 5997 × 21% = 1259.37, rounded 1259 |
+| `amount` | 5997 + 1259 = 7256 |
+
+**Prices including tax.** 9.99 at 21% and 10.90 at 9%.
+
+| Rate | Gross | Tax | Net |
+|---|---|---|---|
+| 21% | 999 | 999 × 21 ÷ 121 = 173.38, rounded 173 | 826 |
+| 9% | 1090 | 1090 × 9 ÷ 109 = 90 | 1000 |
+
+`amount` is 2089 and `taxAmount` is 263.
+
+**Three rates and a discount, prices excluding tax.** Lines of 100.00 at 21%, 50.00 at 9% and
+25.00 at 0%, with a discount of 10.00.
+
+| Rate | Lines | Exact share of the discount | Share | Net | Tax |
+|---|---|---|---|---|---|
+| 21% | 10000 | 571.43 | 571 | 9429 | 9429 × 21% = 1980.09, rounded 1980 |
+| 9% | 5000 | 285.71 | 286 | 4714 | 4714 × 9% = 424.26, rounded 424 |
+| 0% | 2500 | 142.86 | 143 | 2357 | 0 |
+
+Rounded down the shares are 571 + 285 + 142 = 998. The two cents left go to the largest fractions,
+.86 and .71. `taxAmount` is 2404 and `amount` is 17500 − 1000 + 2404 = 18904.
+
+### The stored breakdown
+
+The plugin stores the result on the invoice in `taxBreakdown`, one row per group in the order the
+groups appear on the invoice:
+
+```typescript
+invoice.taxBreakdown
+// [
+//   { taxCategory: 'high', rate: 21, label: 'VAT 21%', reason: null, netAmount: 9429, taxAmount: 1980 },
+//   { taxCategory: 'low', rate: 9, label: 'VAT 9%', reason: null, netAmount: 4714, taxAmount: 424 },
+//   { taxCategory: null, rate: 0, label: null, reason: null, netAmount: 2357, taxAmount: 0 },
+// ]
+```
+
+Read it for reports and for your own invoice layout instead of calculating again. These always
+hold for an invoice with rates:
+
+| | Prices excluding tax | Prices including tax |
+|---|---|---|
+| `subtotal` | Sum of the lines, without tax | Sum of the lines, with tax |
+| `amount` | `subtotal − discountAmount + taxAmount` | `subtotal − discountAmount` |
+| `taxAmount` | Sum of the rows' `taxAmount` | Sum of the rows' `taxAmount` |
+| Sum of the rows' `netAmount` | `subtotal − discountAmount` | `amount − taxAmount` |
+| Sum of the rows' `netAmount + taxAmount` | `amount` | `amount` |
+| A row's `taxAmount` | `netAmount` × rate, rounded | (`netAmount + taxAmount`) × rate ÷ (100 + rate), rounded |
+
+The totals are calculated again on every write that sends `items`, `discountAmount`, `taxAmount`,
+`pricesIncludeTax` or `taxOverridden`. A field that is not sent is taken from the stored invoice.
+
+`calculateInvoiceTotals`, exported from the main entry, is the same calculation without a
+database, for a cart that shows the tax before the invoice exists:
+
+```typescript
+import { calculateInvoiceTotals } from '@xtr-dev/payload-billing'
+
+const totals = calculateInvoiceTotals({
+  lines: [{ amount: 10000, taxRate: 21 }, { amount: 5000, taxRate: 9 }],
+  discountAmount: 1000,
+  pricesIncludeTax: false,
+})
+// { subtotal: 15000, taxAmount: 2380, amount: 16380, taxBreakdown: [...] }
+```
+
+It takes the rate of each line, not a category key.
+
+### Your own tax amount
+
+You can still pass `taxAmount` yourself, for tax that was calculated elsewhere.
+
+- **Without rates on the lines** the figure is stored and added to the total. Nothing else
+  happens, as in versions before tax rates existed.
+- **With rates on the lines** your figure replaces the calculated tax. `taxOverridden` becomes
+  `true` and `taxBreakdown` is empty: a total that was not calculated per rate cannot be divided
+  over the rates, so the invoice shows it as one figure. The lines keep their rates.
+
+On an update, a `taxAmount` that differs from the stored one counts as your figure. The same
+value sent back, as the admin panel does with every field, changes nothing. To return to the
+calculated tax, send `taxAmount: null` or set `taxOverridden` to `false`.
+
+With `pricesIncludeTax`, your figure says how much of the total is tax. The total stays
+`subtotal − discountAmount`.
+
+### Refunds
+
+A refund records how much of its amount is tax, in `taxAmount` and `taxBreakdown`. See
+[The tax in a refund](./refunds.md#the-tax-in-a-refund).
+
+### What the plugin does not do
+
+- It does not validate tax ids. `customerInfo.taxId` is free text.
+- It does not decide which category applies to a customer or a country. Your code sets the
+  category of each line.
+- Payments carry no tax. A payment's `amount` is what was paid.
+- There are no credit notes yet. Invoice lines cannot be negative.
+- The admin panel shows `taxCategory` as a text field, not as a list of your categories.

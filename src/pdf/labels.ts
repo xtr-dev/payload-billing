@@ -30,6 +30,7 @@ export const DEFAULT_INVOICE_PDF_LABELS: InvoicePdfLabels = {
     void: 'Void',
   },
   subtotal: 'Subtotal',
+  subtotalIncludingTax: 'Subtotal incl. tax',
   tax: 'Tax',
   taxOn: '{label} on {net}',
   total: 'Total',

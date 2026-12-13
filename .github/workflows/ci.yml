@@ -53,6 +53,11 @@ jobs:
             mongodb: true
           - name: Build and verify packed exports
             run: pnpm test:pack
+          # The upgrade UPGRADING.md documents, run for real: a SQLite database made by the
+          # previous release (from npm) is migrated with this build and read back. The tests
+          # start on empty databases and cannot show a migration that fails on existing data.
+          - name: Upgrade from the previous release (SQLite)
+            run: pnpm test:upgrade
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

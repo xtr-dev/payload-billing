@@ -11,6 +11,7 @@ export type {
   InvoicePdfBeforeRenderHook,
   InvoicePdfConfig,
   InvoicePdfContext,
+  InvoicePdfDocument,
   InvoicePdfFormat,
   InvoicePdfLabels,
   InvoicePdfLine,

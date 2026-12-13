@@ -21,7 +21,11 @@ export interface InvoiceSeller {
   email?: string
   /**
    * The logo, printed above the seller's name: a `data:` URL (PNG or JPEG) or the absolute path
-   * of a PNG or JPEG file on the server. It is scaled to fit 140 × 60 points.
+   * of a PNG or JPEG file on the server. A relative path, a `file:` URL and a web URL are
+   * refused. It is scaled to fit 140 × 60 points.
+   *
+   * A file is read by the plugin for each render and handed to templates and hooks as a
+   * `data:` URL, so `view.seller.logo` is never a path.
    */
   logo?: string
   /** The legal name. */
@@ -59,7 +63,7 @@ export interface InvoicePdfLabels {
   number: string
   /** `{page}` and `{pages}`. */
   page: string
-  /** `{date}`. Printed when the invoice has a `paidAt`. */
+  /** `{date}`. Printed as the status of an invoice whose status is `paid` and that has a `paidAt`. */
   paidOn: string
   quantity: string
   registrationNumber: string
@@ -68,6 +72,8 @@ export interface InvoicePdfLabels {
   status: string
   statuses: Record<Invoice['status'], string>
   subtotal: string
+  /** The subtotal's label on an invoice whose prices include tax: its subtotal is a sum of prices with tax in them. */
+  subtotalIncludingTax: string
   /** The single tax row of an invoice without a breakdown, and the tax column of the lines. */
   tax: string
   /** A breakdown row: `{label}` is the rate's label, `{net}` the amount it applies to. */
@@ -127,8 +133,9 @@ export interface InvoicePdfView {
   issueDate: Date | null
   lines: InvoicePdfLine[]
   /**
-   * Text printed under the totals: the invoice's `customerNotes`, or the `notes` option for an
-   * invoice without them. The invoice's `notes` field is internal and is not printed.
+   * Text printed under the totals: the `notes` of this render's `overrides` when there are
+   * any, else the invoice's `customerNotes`, else the `notes` option. The invoice's `notes`
+   * field is internal and is not printed.
    */
   notes: null | string
   number: string
@@ -140,7 +147,11 @@ export interface InvoicePdfView {
   taxAmount: number
   /** Net and tax per rate. Empty for an invoice without rates and for one with a tax total of the host's. */
   taxBreakdown: InvoicePdfTaxRow[]
-  /** The distinct reasons of the breakdown, in order: the sentences an invoice at 0% has to carry. */
+  /**
+   * The distinct reasons why no tax is charged, in order: the sentences an invoice at 0% has to
+   * carry. From the breakdown, or from the lines' `taxReason` for an invoice without one (a tax
+   * total of the host's replaces the breakdown and leaves the reasons on the lines).
+   */
   taxReasons: string[]
 }
 
@@ -178,6 +189,15 @@ export interface InvoicePdfSections {
    */
   totals: ContentTable
 }
+
+/**
+ * An invoice document as `renderInvoicePdf` takes it: the plugin's own `Invoice`, the `Invoice`
+ * of a host's generated types (where `number` and other fields are optional), or a document
+ * read with `select` or field-level access. The type asks for little because the function
+ * checks the document itself and refuses one without the fields the PDF needs.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- An index signature of `any` is what lets an interface from generated types be assigned here; `unknown` would refuse it.
+export type InvoicePdfDocument = { [field: string]: any; id: number | string }
 
 /** What a template function receives. */
 export interface InvoicePdfTemplateArgs {
@@ -245,8 +265,9 @@ export interface InvoicePdfConfig {
    */
   endpoint?: boolean
   /**
-   * The download's file name, without `.pdf`. Default: `invoice-<number>`. Characters that
-   * cannot be in a file name are replaced.
+   * The download's file name, without `.pdf`. Default: `invoice-<number>`, which is also used
+   * when the function returns something else than a string. Characters that cannot be in a
+   * file name are replaced, and the name is cut to 100 characters.
    */
   filename?: (context: InvoicePdfContext) => string
   /**
@@ -270,13 +291,41 @@ export interface InvoicePdfConfig {
   }
   /** Texts of the default template, merged over the English defaults. */
   labels?: { statuses?: Partial<InvoicePdfLabels['statuses']> } & Partial<Omit<InvoicePdfLabels, 'statuses'>>
-  /** BCP 47 locale for amounts, numbers and dates. Default `en`. */
+  /**
+   * The most an invoice may hold to be rendered. An invoice over a limit is not rendered: the
+   * endpoint answers 422 and `renderInvoicePdf` throws an `APIError` with that status, before
+   * any option function, template or hook runs. A render is synchronous CPU work that blocks
+   * the server for as long as it takes, and its time grows with the content; the limits bound
+   * it. They count the stored invoice and the text of the `notes` option, not what `seller`,
+   * `footer`, a template or a hook add.
+   */
+  limits?: {
+    /**
+     * Characters of all texts of the invoice together: number, customer and address fields,
+     * the lines' descriptions, tax labels and reasons, and `customerNotes`. Default 200,000.
+     */
+    characters?: number
+    /** Characters of any one of those texts, and of the `notes` option's text. Default 20,000. */
+    charactersPerText?: number
+    /** Lines (`items`). Default 1000. */
+    lines?: number
+  }
+  /**
+   * BCP 47 locale for amounts, numbers and dates. Default `en`. Checked when Payload starts.
+   *
+   * With the default font, digits are always printed as Latin digits (0 to 9), also for a
+   * locale with digits of its own such as `ar-EG` or `fa-IR`: Roboto has no other digits. Set
+   * `font` to a font of your own to get the locale's digits.
+   */
   locale?: string
   /**
    * Text printed under the totals of an invoice that has no `customerNotes` of its own:
    * payment terms, a thank-you. The invoice's `notes` field holds internal notes and is not
    * printed; return it from here if yours are meant for the
    * customer.
+   *
+   * In the `overrides` of one `renderInvoicePdf` call it is the text for that render and is
+   * printed in place of the invoice's `customerNotes`.
    */
   notes?: ((context: InvoicePdfContext) => null | Promise<null | string | undefined> | string | undefined) | string
   /** Default `A4`. */
@@ -292,6 +341,9 @@ export interface InvoicePdfConfig {
    * to use or ignore; the `beforeRender` hooks still run on the result.
    */
   template?: InvoicePdfTemplate
-  /** IANA time zone for the dates. Default: `invoiceNumbers.timeZone`, or `UTC`. */
+  /**
+   * IANA time zone in which the invoice date, due date and paid date are printed. Default:
+   * `invoiceNumbers.timeZone`, or `UTC`. Checked when Payload starts.
+   */
   timeZone?: string
 }

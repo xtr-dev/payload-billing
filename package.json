@@ -19,6 +19,11 @@
       "import": "./src/exports/mollie.ts",
       "types": "./src/exports/mollie.ts",
       "default": "./src/exports/mollie.ts"
+    },
+    "./pdf": {
+      "import": "./src/exports/pdf.ts",
+      "types": "./src/exports/pdf.ts",
+      "default": "./src/exports/pdf.ts"
     }
   },
   "main": "./src/index.ts",
@@ -147,6 +152,11 @@
         "import": "./dist/exports/mollie.js",
         "types": "./dist/exports/mollie.d.ts",
         "default": "./dist/exports/mollie.js"
+      },
+      "./pdf": {
+        "import": "./dist/exports/pdf.js",
+        "types": "./dist/exports/pdf.d.ts",
+        "default": "./dist/exports/pdf.js"
       }
     },
     "main": "./dist/index.js",

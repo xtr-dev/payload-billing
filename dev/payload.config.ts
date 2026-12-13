@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url'
 import { databaseAdapter } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 import { seed } from './seed'
+import { defineInvoicePdf } from '../src/exports/pdf'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 
@@ -64,7 +65,7 @@ const buildConfigWithSQLite = () => {
       billingPlugin({
         // Invoice PDFs at /api/invoices/:id/pdf, so the demo app's build and server cover
         // the lazily loaded pdfmake.
-        invoicePdf: {
+        invoicePdf: defineInvoicePdf({
           footer: 'Demo Studio B.V. · Registration no. 12345678',
           seller: {
             name: 'Demo Studio B.V.',
@@ -72,7 +73,7 @@ const buildConfigWithSQLite = () => {
             registrationNumber: '12345678',
             taxId: 'NL000000000B01',
           },
-        },
+        }),
         providers: [
           testProvider({
             enabled: true,

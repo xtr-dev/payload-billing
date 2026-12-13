@@ -154,6 +154,11 @@ export interface Invoice<TCustomer = unknown> {
    */
   notes?: string | null;
   /**
+   * Text for the customer, printed on the invoice PDF under the totals. Without it the PDF
+   * prints the text of the `invoicePdf.notes` option.
+   */
+  customerNotes?: string | null;
+  /**
    * Additional invoice metadata
    */
   metadata?:

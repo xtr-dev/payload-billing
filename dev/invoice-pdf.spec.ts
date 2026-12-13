@@ -15,11 +15,13 @@ import { buildConfig, getPayload, handleEndpoints } from 'payload'
 import { extractText, getDocumentProxy } from 'unpdf'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import type { InvoicePdfConfig } from '../src/pdf/types'
+import type { InvoicePdfOption } from '../src/plugin/config'
 import type { Invoice } from '../src/plugin/types/index'
 
-import { invoicePdfFilename, loadPdfMake, renderInvoicePdf } from '../src/pdf/render'
-import { defaultInvoicePdfTemplate } from '../src/pdf/template'
+// What a host imports from '@xtr-dev/payload-billing/pdf'.
+import { defaultInvoicePdfTemplate, defineInvoicePdf, renderInvoicePdf } from '../src/exports/pdf'
+import * as mainEntry from '../src/index'
+import { invoicePdfFilename, loadPdfMake } from '../src/pdf/render'
 import { billingPlugin } from '../src/plugin'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
@@ -38,7 +40,7 @@ const seller = {
   taxId: 'NL123456789B01',
 }
 
-const start = async (database: string, invoicePdf: InvoicePdfConfig | boolean | undefined) => {
+const start = async (database: string, invoicePdf: boolean | InvoicePdfOption | undefined) => {
   const config = await buildConfig({
     admin: { user: 'users' },
     collections: [
@@ -150,11 +152,23 @@ const keep = async (name: string, pdf: Buffer) => {
   }
 }
 
-const baseOptions: InvoicePdfConfig = {
+// Hook calls of the plugin-level hook below, to show that it ran.
+const pluginHookCalls: string[] = []
+
+// The option as a host writes it: through `defineInvoicePdf`, which types the hook's arguments
+// without an annotation.
+const baseOptions = defineInvoicePdf({
   footer: 'Voorbeeld Café B.V. · KvK 12345678 · BTW NL123456789B01',
+  hooks: {
+    beforeRender: [
+      ({ sections, view }) => {
+        pluginHookCalls.push(`${view.number}: ${sections.lines?.table.body.length} rows`)
+      },
+    ],
+  },
   notes: 'Please pay within 30 days and mention the invoice number.',
   seller,
-}
+})
 
 beforeAll(async () => {
   ;({ config, payload } = await start('pdf', baseOptions))
@@ -296,6 +310,58 @@ describe('the default template', () => {
     const large = await createInvoice({ ...customerData, items: [{ description: 'Item', quantity: 1, unitAmount: 9007199254740991 }] })
     const largeText = (await read(await renderInvoicePdf({ invoice: large, overrides: { locale: 'nl-NL' }, payload }))).text
     expect(largeText).toContain('€ 90.071.992.547.409,91')
+  })
+})
+
+describe('the text for the customer under the totals', () => {
+  test("the invoice's customerNotes are printed, in place of the notes option", async () => {
+    const invoice = await createInvoice({ ...shortInvoice, customerNotes: 'Thank you for the workshop, Zoë.\nDelivery in week 2.' })
+    const { text } = await read(await renderInvoicePdf({ invoice, payload }))
+
+    expect(text).toContain('Thank you for the workshop, Zoë. Delivery in week 2.')
+    expect(text).not.toContain('Please pay within 30 days')
+    expect(text).not.toContain('INTERNAL')
+  })
+
+  test('an invoice with empty customerNotes prints the notes option', async () => {
+    const invoice = await createInvoice({ ...shortInvoice, customerNotes: '  ' })
+    const { text } = await read(await renderInvoicePdf({ invoice, payload }))
+
+    expect(text).toContain('Please pay within 30 days and mention the invoice number.')
+  })
+
+  test('printing both texts is the work of a hook', async () => {
+    const invoice = await createInvoice({ ...shortInvoice, customerNotes: 'Delivery in week 2.' })
+    // The option is not asked when the invoice has its own text, so printing both is the
+    // work of a hook.
+    const pdf = await renderInvoicePdf({
+      invoice,
+      overrides: { hooks: { beforeRender: [({ sections }) => void sections.remarks?.stack.push('Please pay within 30 days.')] } },
+      payload,
+    })
+    const { text } = await read(pdf)
+
+    expect(text).toContain('Delivery in week 2.')
+    expect(text).toContain('Please pay within 30 days.')
+  })
+})
+
+describe('the entry points', () => {
+  test('the main entry exports nothing of the PDF API', () => {
+    expect(Object.keys(mainEntry).filter((name) => /pdf/i.test(name))).toEqual([])
+  })
+
+  test('a hook in the plugin option, written with defineInvoicePdf, runs', async () => {
+    const invoice = await createInvoice(shortInvoice)
+    await renderInvoicePdf({ invoice, payload })
+
+    // Four lines and the header row.
+    expect(pluginHookCalls).toContain(`${invoice.number}: 5 rows`)
+  })
+
+  test('defineInvoicePdf returns the object it was given', () => {
+    const options = { locale: 'nl-NL' }
+    expect(defineInvoicePdf(options)).toBe(options)
   })
 })
 
@@ -661,7 +727,7 @@ describe('GET /api/invoices/:id/pdf', () => {
       const endpoints = instance.collections.invoices.config.endpoints
       return endpoints ? endpoints.map((endpoint) => endpoint.path) : []
     }
-    const { payload: withoutEndpoint } = await start('pdf-no-endpoint', { endpoint: false, seller })
+    const { payload: withoutEndpoint } = await start('pdf-no-endpoint', defineInvoicePdf({ endpoint: false, seller }))
     const { payload: off } = await start('pdf-off-2', undefined)
 
     expect(paths(payload)).toContain('/:id/pdf')

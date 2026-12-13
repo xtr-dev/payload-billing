@@ -52,6 +52,7 @@
     "test:mongo": "cross-env DATABASE_ADAPTER=mongodb vitest run",
     "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
     "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
+    "test:upgrade": "pnpm build && sh scripts/verify-upgrade.sh",
     "test:int": "vitest",
     "typecheck": "tsc --noEmit"
   },

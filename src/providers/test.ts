@@ -1029,6 +1029,7 @@ function generateTestPaymentUI(
         }
         .title {
             font-size: 24px;
+            line-height: 1.2;
             font-weight: 700;
             color: #2c3e50;
             margin-bottom: 8px;
@@ -1045,66 +1046,76 @@ function generateTestPaymentUI(
             line-height: 1.5;
         }
         .content { padding: 40px; }
-        .section { margin-bottom: 30px; }
+        /* min-width: a fieldset is as wide as its content by default, which stops the grids in it from shrinking */
+        .section { margin-bottom: 30px; border: 0; min-width: 0; }
         .section-title {
             font-size: 18px;
             font-weight: 600;
             color: #2c3e50;
             margin-bottom: 16px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+            padding: 0;
         }
         .payment-methods {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
             gap: 12px;
-            margin-bottom: 20px;
         }
-        .method {
+        /* A choice is a label around a radio button and a card. The radio button is laid over the
+           card and made transparent, not hidden with display or visibility: it stays in the tab
+           order and takes the arrow keys and Space, while the card shows its state. */
+        .method, .scenario { position: relative; display: block; cursor: pointer; }
+        .method input, .scenario input {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            opacity: 0;
+            cursor: pointer;
+        }
+        .method-card, .scenario-card {
+            display: block;
+            height: 100%;
             border: 2px solid #e9ecef;
             border-radius: 8px;
-            padding: 16px 12px;
-            text-align: center;
-            cursor: pointer;
-            transition: all 0.2s;
+            /* Not "all": the focus outline has to appear at once, not fade in */
+            transition: border-color 0.2s, background-color 0.2s, color 0.2s;
             background: white;
         }
-        .method:hover {
+        .method input:focus-visible + .method-card,
+        .scenario input:focus-visible + .scenario-card,
+        .process-btn:focus-visible {
+            outline: 3px solid #1a1a2e;
+            outline-offset: 2px;
+        }
+        .method-card { padding: 16px 12px; text-align: center; }
+        .method:hover .method-card {
             border-color: #007bff;
             background: #f8f9ff;
         }
-        .method.selected {
-            border-color: #007bff;
-            background: #007bff;
+        .method input:checked + .method-card {
+            border-color: #0056b3;
+            background: #0056b3;
             color: white;
         }
-        .method-icon { font-size: 24px; margin-bottom: 8px; }
-        .method-name { font-size: 12px; font-weight: 500; }
+        .method-icon { display: block; font-size: 24px; margin-bottom: 8px; }
+        .method-name { display: block; font-size: 12px; font-weight: 500; }
         .scenarios {
             display: grid;
             gap: 12px;
-            margin-bottom: 20px;
         }
-        .scenario {
-            border: 2px solid #e9ecef;
-            border-radius: 8px;
-            padding: 16px;
-            cursor: pointer;
-            transition: all 0.2s;
-            background: white;
-        }
-        .scenario:hover {
+        .scenario-card { padding: 16px; }
+        .scenario:hover .scenario-card {
             border-color: #28a745;
             background: #f8fff9;
         }
-        .scenario.selected {
-            border-color: #28a745;
-            background: #28a745;
+        .scenario input:checked + .scenario-card {
+            border-color: #1e7e34;
+            background: #1e7e34;
             color: white;
         }
-        .scenario-name { font-weight: 600; margin-bottom: 4px; }
-        .scenario-desc { font-size: 14px; opacity: 0.8; }
+        .scenario-name { display: block; font-weight: 600; margin-bottom: 4px; }
+        .scenario-desc { display: block; font-size: 14px; opacity: 0.9; }
         .process-btn {
             width: 100%;
             background: linear-gradient(135deg, #007bff, #0056b3);
@@ -1115,7 +1126,7 @@ function generateTestPaymentUI(
             font-size: 16px;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.2s;
+            transition: transform 0.2s, box-shadow 0.2s;
             margin-top: 20px;
         }
         .process-btn:hover:not(:disabled) {
@@ -1167,7 +1178,7 @@ function generateTestPaymentUI(
     </style>
 </head>
 <body>
-    <div class="container">
+    <main class="container">
         ${testModeIndicators.showWarningBanners !== false ? `
         <div class="test-banner">
             🧪 TEST MODE - This is a simulated payment for development purposes
@@ -1175,84 +1186,82 @@ function generateTestPaymentUI(
         ` : ''}
 
         <div class="header">
-            <div class="title">
+            <h1 class="title">
                 Test Payment Checkout
                 ${testModeIndicators.showTestBadges !== false ? '<span class="test-badge">Test</span>' : ''}
-            </div>
+            </h1>
             <div class="amount">${escapeHtml(payment.currency?.toUpperCase())} ${payment.amount ? (payment.amount / 100).toFixed(2) : '0.00'}</div>
             ${payment.description ? `<div class="description">${escapeHtml(payment.description)}</div>` : ''}
         </div>
 
-        <div class="content">
-            <div class="section">
-                <div class="section-title">
-                    💳 Select Payment Method
-                </div>
+        <form class="content" id="checkoutForm">
+            <fieldset class="section">
+                <legend class="section-title">
+                    <span aria-hidden="true">💳</span> Select Payment Method
+                </legend>
                 <div class="payment-methods">
                     ${Object.entries(PAYMENT_METHODS).map(([key, method]) => `
-                        <div class="method" data-method="${key}">
-                            <div class="method-icon">${method.icon}</div>
-                            <div class="method-name">${method.name}</div>
-                        </div>
+                        <label class="method" data-method="${key}">
+                            <input type="radio" name="method" value="${key}">
+                            <span class="method-card">
+                                <span class="method-icon" aria-hidden="true">${method.icon}</span>
+                                <span class="method-name">${method.name}</span>
+                            </span>
+                        </label>
                     `).join('')}
                 </div>
-            </div>
+            </fieldset>
 
-            <div class="section">
-                <div class="section-title">
-                    🎭 Select Test Scenario
-                </div>
+            <fieldset class="section">
+                <legend class="section-title">
+                    <span aria-hidden="true">🎭</span> Select Test Scenario
+                </legend>
                 <div class="scenarios">
                     ${scenarios.map(scenario => `
-                        <div class="scenario" data-scenario="${escapeHtml(scenario.id)}">
-                            <div class="scenario-name">${escapeHtml(scenario.name)}</div>
-                            <div class="scenario-desc">${escapeHtml(scenario.description)}</div>
-                        </div>
+                        <label class="scenario" data-scenario="${escapeHtml(scenario.id)}">
+                            <input type="radio" name="scenario" value="${escapeHtml(scenario.id)}">
+                            <span class="scenario-card">
+                                <span class="scenario-name">${escapeHtml(scenario.name)}</span>
+                                <span class="scenario-desc">${escapeHtml(scenario.description)}</span>
+                            </span>
+                        </label>
                     `).join('')}
                 </div>
-            </div>
+            </fieldset>
 
-            <button class="process-btn" id="processBtn" disabled>
+            <button type="submit" class="process-btn" id="processBtn" disabled>
                 Process Test Payment
             </button>
 
-            <div id="status" class="status" style="display: none;"></div>
-        </div>
-    </div>
+            <div id="status" class="status" role="status" style="display: none;"></div>
+        </form>
+    </main>
 
     <script>
-        let selectedMethod = null;
-        let selectedScenario = null;
+        const form = document.getElementById('checkoutForm');
 
-        // Payment method selection
-        document.querySelectorAll('.method').forEach(method => {
-            method.addEventListener('click', () => {
-                document.querySelectorAll('.method').forEach(m => m.classList.remove('selected'));
-                method.classList.add('selected');
-                selectedMethod = method.dataset.method;
-                updateProcessButton();
-            });
-        });
-
-        // Scenario selection
-        document.querySelectorAll('.scenario').forEach(scenario => {
-            scenario.addEventListener('click', () => {
-                document.querySelectorAll('.scenario').forEach(s => s.classList.remove('selected'));
-                scenario.classList.add('selected');
-                selectedScenario = scenario.dataset.scenario;
-                updateProcessButton();
-            });
-        });
-
-        function updateProcessButton() {
-            const btn = document.getElementById('processBtn');
-            btn.disabled = !selectedMethod || !selectedScenario;
+        // The value of the checked radio button of a group ('method' or 'scenario'), or null
+        function chosen(name) {
+            const input = form.querySelector('input[name="' + name + '"]:checked');
+            return input ? input.value : null;
         }
 
-        // Process payment
-        document.getElementById('processBtn').addEventListener('click', async () => {
+        function updateProcessButton() {
+            document.getElementById('processBtn').disabled = !chosen('method') || !chosen('scenario');
+        }
+
+        form.addEventListener('change', updateProcessButton);
+        // A browser can restore the choices of an earlier visit when the page is reloaded
+        updateProcessButton();
+
+        // Submitting covers the button and Enter in either group of choices
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
             const btn = document.getElementById('processBtn');
             const status = document.getElementById('status');
+            const selectedMethod = chosen('method');
+            const selectedScenario = chosen('scenario');
+            if (btn.disabled || !selectedMethod || !selectedScenario) { return; }
 
             btn.disabled = true;
             btn.innerHTML = '<span class="loading"></span>Processing...';

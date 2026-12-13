@@ -545,12 +545,14 @@ describe('checkout page outcome handling', () => {
     const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.indexOf('</script>'))
 
     const element = () => ({ addEventListener() {}, appendChild() {}, className: '', disabled: false, innerHTML: '', style: {}, textContent: '' })
-    const elements: Record<string, any> = { processBtn: element(), status: element() }
+    // The form answers that no radio button is checked: these tests start at the status poll
+    const checkoutForm = { ...element(), querySelector: () => null }
+    const elements: Record<string, any> = { checkoutForm, processBtn: element(), status: element() }
     const location = { href: '' }
     const timers: (() => void)[] = []
     const context: any = {
       console: { error() {}, warn() {} },
-      document: { getElementById: (id: string) => elements[id], querySelectorAll: () => [] },
+      document: { getElementById: (id: string) => elements[id] },
       encodeURIComponent,
       fetch: async () => ({ json: async () => ({ status: outcomeStatus }) }),
       // Queue page timers so the test can run the ones pollStatus scheduled, once.

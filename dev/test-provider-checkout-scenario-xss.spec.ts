@@ -8,9 +8,9 @@ import { testProvider } from '../src/providers/test.js'
 // so a scenario name containing markup was parsed as HTML rather than shown as text. The fix
 // switched that line to status.appendChild(document.createTextNode(...)). Executes the actual
 // shipped <script> block (via node:vm) against a minimal fake DOM, driving it through a real
-// scenario click and a real call into the /process endpoint handler, so a regression back to
+// choice of scenario and a real call into the /process endpoint handler, so a regression back to
 // raw innerHTML interpolation fails this test rather than only a manual check.
-test('a hostile scenario name selected via the click handler renders as text, not markup', async () => {
+test('a hostile scenario name chosen on the checkout page renders as text, not markup', async () => {
   const hostileScenarioName = `Bolts <3" & washers <img src=x onerror=alert(1)>`
 
   const provider = testProvider({
@@ -60,13 +60,19 @@ test('a hostile scenario name selected via the click handler renders as text, no
 
   const processBtn = makeElement()
   const status = makeElement()
-  const methodEl = makeElement({ method: 'ideal' })
-  const scenarioEl = makeElement({ scenario: 'hostile' })
-  const elementsById: Record<string, any> = { processBtn, status }
+  // The form holds the two groups of radio buttons; the script asks it for the checked one of
+  // each group. Here iDEAL and the hostile scenario are checked from the start.
+  const checkoutForm = makeElement()
+  const checked: Record<string, string> = { method: 'ideal', scenario: 'hostile' }
+  checkoutForm.querySelector = (selector: string) => {
+    const name = /^input\[name="(\w+)"\]:checked$/.exec(selector)?.[1]
+    if (!name) {throw new Error(`unexpected selector ${selector}`)}
+    return { value: checked[name] }
+  }
+  const elementsById: Record<string, any> = { checkoutForm, processBtn, status }
 
   const fakeDocument = {
     getElementById: (id: string) => elementsById[id],
-    querySelectorAll: (selector: string) => (selector === '.method' ? [methodEl] : selector === '.scenario' ? [scenarioEl] : []),
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   }
 
@@ -84,9 +90,7 @@ test('a hostile scenario name selected via the click handler renders as text, no
   vm.createContext(sandbox)
   new vm.Script(scripts[0]).runInContext(sandbox)
 
-  methodEl.on_click()
-  scenarioEl.on_click()
-  await processBtn.on_click()
+  await checkoutForm.on_submit({ preventDefault() {} })
 
   // The hostile name must never have been handed to innerHTML...
   expect(status.innerHTMLLog.join('\n')).not.toContain('<img')

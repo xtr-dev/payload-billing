@@ -172,8 +172,6 @@ export const resolveInvoiceNumbering = (option: BillingPluginConfig['invoiceNumb
  * The calendar year `date` falls in for someone in `timeZone`. An invoice issued at 23:30 UTC on
  * 31 December belongs to the new year in Amsterdam (00:30 there) and to the old one in UTC, so
  * which series it joins depends on this.
- *
- * @internal Exported for dev/invoice-number-series.spec.ts; not part of the package's API.
  */
 export const yearInTimeZone = (date: Date, timeZone: string): number =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }).format(date))

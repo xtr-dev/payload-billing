@@ -467,6 +467,48 @@ const TURN_WAIT_MS = 30_000
 /** How often the request that is next looks whether it is its turn, in milliseconds. */
 const TURN_POLL_MS = 10
 
+/** The turns this process is handing on after a rollback, by Payload instance and transaction id. */
+const turnsBeingPassed = new WeakMap<Payload, Map<string, Promise<void>>>()
+
+/** Marks a database adapter whose `rollbackTransaction` waits for the turn to be passed on. */
+const ROLLBACK_PASSES_TURN = Symbol.for('@xtr-dev/payload-billing.rollbackPassesTurn')
+
+/**
+ * Makes the adapter's `rollbackTransaction` return only after the turn of that transaction
+ * has been passed on. Applied once per Payload instance.
+ *
+ * After a commit the turn is passed on before `commitTransaction` returns. A rollback only
+ * tells its listeners, and does not wait for them, so without this the request's error would
+ * reach its caller while the write that passes the turn on is still on its way. A process that
+ * stops right then (a script that ends, a serverless function that is frozen after its
+ * response) would leave the turn taken, and every other server would wait for the lease to
+ * run out.
+ *
+ * Payload calls `payload.db.rollbackTransaction` as a property at the moment it ends a
+ * transaction, which is what lets a replacement take part. `@xtr-dev/payload-tx` replaces the
+ * same method to notify the listeners; this is applied after it, so the listeners have run
+ * when the original call returns.
+ */
+const passTurnBeforeRollbackReturns = (payload: Payload): void => {
+  const db = payload.db as unknown as {
+    [ROLLBACK_PASSES_TURN]?: true
+    rollbackTransaction: (id: unknown) => Promise<void>
+  }
+  if (db[ROLLBACK_PASSES_TURN]) {
+    return
+  }
+  const rollback = db.rollbackTransaction
+  db.rollbackTransaction = async function (this: unknown, incomingID: unknown) {
+    try {
+      return await rollback.call(this, incomingID)
+    } finally {
+      const id = incomingID instanceof Promise ? await incomingID.catch(() => undefined) : incomingID
+      await turnsBeingPassed.get(payload)?.get(String(id))
+    }
+  }
+  Object.defineProperty(db, ROLLBACK_PASSES_TURN, { enumerable: false, value: true })
+}
+
 /** The turns held by this process, by Payload instance and transaction id. */
 const heldTurns = new WeakMap<Payload, Set<number | string>>()
 
@@ -652,8 +694,18 @@ export async function holdSequenceTurn(req: PayloadRequest, collection: string, 
 
   try {
     // Registered for both ends of the transaction: the turn passes on after a commit and
-    // after a rollback alike.
-    runAfterCommit(payload, transactionID, release, () => void release())
+    // after a rollback alike. The rollback's listener cannot be waited for, so it leaves its
+    // promise where `rollbackTransaction` finds it (see `passTurnBeforeRollbackReturns`).
+    runAfterCommit(payload, transactionID, release, () => {
+      const passing = turnsBeingPassed.get(payload) ?? new Map<string, Promise<void>>()
+      turnsBeingPassed.set(payload, passing)
+      const key = String(transactionID)
+      passing.set(
+        key,
+        release().finally(() => passing.delete(key)),
+      )
+    })
+    passTurnBeforeRollbackReturns(payload)
   } catch (error) {
     // The transaction ended while this request waited, so nothing will end it again.
     await release()

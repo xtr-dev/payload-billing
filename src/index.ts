@@ -1,6 +1,6 @@
 
 export { billingPlugin } from './plugin/index'
-export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, TaxCategoryConfig, TaxConfig } from './plugin/config'
+export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, InvoicePdfOption, TaxCategoryConfig, TaxConfig } from './plugin/config'
 export type { Invoice, InvoiceTaxBreakdownRow, Payment, Refund } from './plugin/types/index'
 export { calculateInvoiceTotals, calculateRefundTax } from './utils/tax'
 export type { InvoiceTotals, InvoiceTotalsInput, RefundTax, RefundTaxSource, TaxableLine, TaxBreakdownRow } from './utils/tax'
@@ -50,24 +50,3 @@ export { TEST_REFUND_SCENARIOS } from './providers/test'
 // import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
 export type { StripeProviderConfig } from './providers/stripe'
 export type { MollieProviderConfig } from './providers/mollie'
-
-// Invoice PDFs. Nothing here loads `pdfmake`: it is imported when the first PDF is rendered.
-export { renderInvoicePdf } from './pdf/render'
-export type { RenderInvoicePdfArgs } from './pdf/render'
-export { defaultInvoicePdfTemplate } from './pdf/template'
-export { DEFAULT_INVOICE_PDF_LABELS } from './pdf/labels'
-export type {
-  InvoicePdfBeforeRenderArgs,
-  InvoicePdfBeforeRenderHook,
-  InvoicePdfConfig,
-  InvoicePdfContext,
-  InvoicePdfFormat,
-  InvoicePdfLabels,
-  InvoicePdfLine,
-  InvoicePdfSections,
-  InvoicePdfTaxRow,
-  InvoicePdfTemplate,
-  InvoicePdfTemplateArgs,
-  InvoicePdfView,
-  InvoiceSeller,
-} from './pdf/types'

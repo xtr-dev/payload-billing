@@ -6,6 +6,8 @@ import { createLocalReq } from 'payload'
 import type { Invoice } from '../plugin/types/index'
 import type { InvoicePdfConfig, InvoicePdfContext, InvoicePdfSections, InvoicePdfTemplateArgs, InvoiceSeller } from './types'
 
+import type { BillingPluginConfig } from '../plugin/config'
+
 import { defaults } from '../plugin/config'
 import { useBillingPlugin } from '../plugin/index'
 import { extractSlug } from '../plugin/utils'
@@ -107,6 +109,15 @@ const pdfMakeFor = async (extraFonts: TFontDictionary | undefined) => {
   return instance
 }
 
+/**
+ * The plugin's `invoicePdf` option in its precise type; an empty object for `true` and for an
+ * option that is not set. The plugin config types the option as any object, to keep pdfmake's
+ * types out of the main entry point (see `InvoicePdfOption`), so this is where it is read as
+ * what `defineInvoicePdf` accepted.
+ */
+export const invoicePdfOptions = (pluginConfig: BillingPluginConfig): InvoicePdfConfig =>
+  typeof pluginConfig.invoicePdf === 'object' ? (pluginConfig.invoicePdf as InvoicePdfConfig) : {}
+
 /** Which invoice to render, and for whom. */
 export type RenderInvoicePdfArgs = {
   /**
@@ -147,7 +158,7 @@ export async function renderInvoicePdf(args: RenderInvoicePdfArgs): Promise<Buff
   if (!pluginConfig.invoicePdf) {
     throw new Error('Invoice PDFs are off. Set the invoicePdf option of billingPlugin to turn them on.')
   }
-  const options: InvoicePdfConfig = { ...(pluginConfig.invoicePdf === true ? {} : pluginConfig.invoicePdf), ...args.overrides }
+  const options: InvoicePdfConfig = { ...invoicePdfOptions(pluginConfig), ...args.overrides }
   const req = args.req ?? (await createLocalReq({ user: args.user ?? undefined }, payload))
 
   const invoice =
@@ -166,7 +177,9 @@ export async function renderInvoicePdf(args: RenderInvoicePdfArgs): Promise<Buff
   const timeZone = options.timeZone ?? (typeof numbering === 'object' ? numbering.timeZone : undefined) ?? 'UTC'
   const format = createFormat(invoice.currency, options.locale ?? 'en', timeZone)
   const seller: InvoiceSeller = (await resolve(options.seller, context)) ?? { name: '' }
-  const view = buildInvoiceView({ format, invoice, notes: (await resolve(options.notes, context)) ?? null, seller })
+  // The invoice's own text for the customer wins; the option is the text for invoices without one.
+  const customerNotes = typeof invoice.customerNotes === 'string' && invoice.customerNotes.trim() !== '' ? invoice.customerNotes : null
+  const view = buildInvoiceView({ format, invoice, notes: customerNotes ?? (await resolve(options.notes, context)) ?? null, seller })
 
   const templateArgs: InvoicePdfTemplateArgs = {
     format,

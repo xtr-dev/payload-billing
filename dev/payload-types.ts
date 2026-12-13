@@ -397,6 +397,10 @@ export interface Invoice {
    */
   notes?: string | null;
   /**
+   * Text for the customer, printed on the invoice PDF under the totals. Empty: the text of the invoicePdf.notes option.
+   */
+  customerNotes?: string | null;
+  /**
    * Additional invoice metadata
    */
   metadata?:
@@ -761,6 +765,7 @@ export interface InvoicesSelect<T extends boolean = true> {
   paidAt?: T;
   payment?: T;
   notes?: T;
+  customerNotes?: T;
   metadata?: T;
   customMessage?: T;
   updatedAt?: T;

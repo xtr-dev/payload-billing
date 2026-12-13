@@ -126,7 +126,10 @@ export interface InvoicePdfView {
   /** The date of issue: `issuedAt`, or `createdAt` for an invoice from before that field existed. */
   issueDate: Date | null
   lines: InvoicePdfLine[]
-  /** Text printed under the totals, from the `notes` option. The invoice's own `notes` field is internal and is not printed. */
+  /**
+   * Text printed under the totals: the invoice's `customerNotes`, or the `notes` option for an
+   * invoice without them. The invoice's `notes` field is internal and is not printed.
+   */
   notes: null | string
   number: string
   paidAt: Date | null
@@ -270,8 +273,9 @@ export interface InvoicePdfConfig {
   /** BCP 47 locale for amounts, numbers and dates. Default `en`. */
   locale?: string
   /**
-   * Text printed under the totals: payment terms, a thank-you. The invoice's own `notes` field
-   * holds internal notes and is not printed; return it from here if yours are meant for the
+   * Text printed under the totals of an invoice that has no `customerNotes` of its own:
+   * payment terms, a thank-you. The invoice's `notes` field holds internal notes and is not
+   * printed; return it from here if yours are meant for the
    * customer.
    */
   notes?: ((context: InvoicePdfContext) => null | Promise<null | string | undefined> | string | undefined) | string

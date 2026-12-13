@@ -18,14 +18,17 @@ pnpm add pdfmake
 pnpm add -D @types/pdfmake
 ```
 
-`@types/pdfmake` gives the hook and template types below their shape. pdfmake ships no types of
-its own.
+pdfmake ships no types of its own. `@types/pdfmake` has them, and the types of the hooks and
+templates on this page are built on them.
 
-Then set the option:
+Then set the option. Everything for PDFs is imported from `@xtr-dev/payload-billing/pdf`:
 
 ```typescript
+import { billingPlugin } from '@xtr-dev/payload-billing'
+import { defineInvoicePdf } from '@xtr-dev/payload-billing/pdf'
+
 billingPlugin({
-  invoicePdf: {
+  invoicePdf: defineInvoicePdf({
     seller: {
       name: 'Example Studio B.V.',
       address: ['Examplestreet 1', '1000 AA Amsterdam', 'Netherlands'],
@@ -35,9 +38,15 @@ billingPlugin({
     },
     footer: 'Example Studio B.V. · Registration no. 12345678',
     notes: 'Please pay within 30 days and mention the invoice number.',
-  },
+  }),
 })
 ```
+
+`defineInvoicePdf` returns the object you give it. It is there for the types: it checks the
+options and gives the arguments of hooks and templates their types, so the examples on this page
+need no annotations. `billingPlugin` itself accepts any object for `invoicePdf`, because the
+main entry's types leave pdfmake out: a project that renders no PDFs type-checks without
+`@types/pdfmake`.
 
 `invoicePdf: true` works too and gives an invoice without a seller block.
 
@@ -72,7 +81,7 @@ leaves the function.
 ### The function
 
 ```typescript
-import { renderInvoicePdf } from '@xtr-dev/payload-billing'
+import { renderInvoicePdf } from '@xtr-dev/payload-billing/pdf'
 
 const pdf = await renderInvoicePdf({ payload, id: invoice.id }) // a Buffer
 ```
@@ -98,18 +107,22 @@ const pdf = await renderInvoicePdf({ payload, id: invoice.id }) // a Buffer
   total. With `pricesIncludeTax` the total comes first and the tax rows follow as `Includes …`.
   An invoice without a breakdown shows its `taxAmount` as one row, when it is not 0.
 - The `reason` of each tax category that has one, for example the reverse-charge sentence.
-- The `notes` option, and the seller's bank details.
+- The invoice's `customerNotes`, or the `notes` option for an invoice without them, and the
+  seller's bank details.
 - On every page: the `footer` text and `Page 1 of 2`.
 
 A long invoice continues on the next page. The header row of the lines is repeated there, a line
 is never split over two pages, and the totals stay together.
 
-The invoice's own `notes` field is not printed. It is described as internal notes, so the
-template leaves it out; return it from the `notes` option if yours are written for the customer:
+### Text for the customer
 
-```typescript
-invoicePdf: { notes: ({ invoice }) => invoice.notes }
-```
+An invoice has two text fields. `notes` holds internal notes and is never printed.
+`customerNotes` is for the customer and is printed under the totals.
+
+The `notes` option of `invoicePdf` is the text for invoices that have no `customerNotes`: payment
+terms, a thank-you. When an invoice has `customerNotes`, those are printed and the option is
+not. To print both on such an invoice, add the second text in a
+[hook](#change-the-document-in-a-hook).
 
 Amounts are formatted by `Intl.NumberFormat` for the invoice's currency and the `locale` option,
 from the stored whole cents without a floating point division. Currencies without decimals (JPY)
@@ -128,7 +141,7 @@ All are optional.
 | `pageSize` | `A4` | `A4` or `LETTER` |
 | `colors` | dark slate | `accent`, `text`, `muted` and `line`, as CSS hex values |
 | `footer` | none | Text at the bottom of every page. A string or a function of `{ invoice, payload, req }` |
-| `notes` | none | Text under the totals. A string or a function of `{ invoice, payload, req }` |
+| `notes` | none | Text under the totals of an invoice without `customerNotes`, see [Text for the customer](#text-for-the-customer). A string or a function of `{ invoice, payload, req }` |
 | `filename` | `invoice-<number>` | A function of `{ invoice, payload, req }` that returns the download's name without `.pdf`. Characters other than ASCII letters, digits, `.`, `-` and `_` are replaced by `-` |
 | `font`, `fonts` | `Roboto` | See [Fonts](#fonts) |
 | `hooks.beforeRender` | none | Functions that change the document, see [Change the document in a hook](#change-the-document-in-a-hook) |
@@ -141,7 +154,7 @@ All are optional.
 It gets `{ invoice, payload, req }`:
 
 ```typescript
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   seller: async ({ payload, req }) => {
     const company = await payload.findGlobal({ slug: 'company', req })
     return {
@@ -150,7 +163,7 @@ invoicePdf: {
       taxId: company.vatNumber,
     }
   },
-}
+}),
 ```
 
 The `company` global is yours; the plugin does not add one.
@@ -163,7 +176,7 @@ is scaled to fit 140 by 60 points.
 Every text of the default template is a label. Pass the ones you want to change:
 
 ```typescript
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   locale: 'nl-NL',
   labels: {
     invoice: 'Factuur',
@@ -177,10 +190,10 @@ invoicePdf: {
     page: 'Pagina {page} van {pages}',
     statuses: { open: 'Openstaand', paid: 'Betaald' },
   },
-}
+}),
 ```
 
-`DEFAULT_INVOICE_PDF_LABELS`, exported from the main entry, has all keys with their English
+`DEFAULT_INVOICE_PDF_LABELS`, exported from `@xtr-dev/payload-billing/pdf`, has all keys with their English
 text. Labels with a value in braces: `page` (`{page}`, `{pages}`), `paidOn` (`{date}`), `taxOn`
 and `includesTax` (`{label}`, `{net}`).
 
@@ -194,7 +207,7 @@ It has no Chinese, Japanese, Korean, Arabic or Hebrew: those print as empty boxe
 script, add a font that has it and name it:
 
 ```typescript
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   font: 'NotoSansJP',
   fonts: {
     NotoSansJP: {
@@ -204,7 +217,7 @@ invoicePdf: {
       bolditalics: '/app/fonts/NotoSansJP-Bold.ttf',
     },
   },
-}
+}),
 ```
 
 The paths are absolute paths of TTF files on the server.
@@ -231,7 +244,7 @@ each on the result of the one before.
 **Add a paragraph** under the totals:
 
 ```typescript
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   hooks: {
     beforeRender: [
       ({ sections, view }) => {
@@ -242,13 +255,14 @@ invoicePdf: {
       },
     ],
   },
-}
+}),
 ```
 
 **Add a column** to the lines. `sections.lines.table.body[0]` is the header row, and row `i + 1`
 is `view.lines[i]`. A column needs a width and a cell in every row:
 
 ```typescript
+// one entry of hooks.beforeRender
 ({ sections }) => {
   const table = sections.lines!.table
   ;(table.widths as string[]).unshift('auto')
@@ -262,6 +276,7 @@ is `view.lines[i]`. A column needs a width and a cell in every row:
 has two cells per row, a label and an amount:
 
 ```typescript
+// one entry of hooks.beforeRender
 async ({ format, invoice, req, sections, view }) => {
   const { docs } = await req.payload.find({
     collection: 'deposits', // a collection of your own
@@ -290,7 +305,7 @@ and the seller's logo and nothing else, so an image in a hook has to be a `data:
 and `sections`, and returns a pdfmake document definition:
 
 ```typescript
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   template: ({ format, view }) => ({
     content: [
       { text: `Receipt ${view.number}`, fontSize: 18 },
@@ -299,7 +314,7 @@ invoicePdf: {
     ],
     defaultStyle: { font: 'Roboto' },
   }),
-}
+}),
 ```
 
 Set `defaultStyle.font` to a font from the `fonts` option or to `Roboto`.
@@ -307,15 +322,15 @@ Set `defaultStyle.font` to a font from the `fonts` option or to `Roboto`.
 To start from the default template and change its structure, call it:
 
 ```typescript
-import { defaultInvoicePdfTemplate } from '@xtr-dev/payload-billing'
+import { defaultInvoicePdfTemplate, defineInvoicePdf } from '@xtr-dev/payload-billing/pdf'
 
-invoicePdf: {
+invoicePdf: defineInvoicePdf({
   template: (args) => {
     const { definition, sections } = defaultInvoicePdfTemplate(args)
     sections.header.columns.reverse() // seller on the left
     return { ...definition, watermark: { text: 'COPY', opacity: 0.08 } }
   },
-}
+}),
 ```
 
 ## The invoice view
@@ -334,7 +349,7 @@ prints, with optional fields settled. Amounts are in the currency's smallest uni
 | `pricesIncludeTax` | Whether the line prices include tax |
 | `taxBreakdown` | Per rate: `label`, `rate`, `netAmount`, `taxAmount`, `reason` and `taxCategory` |
 | `taxReasons` | The distinct reasons of the breakdown, in order |
-| `notes` | The resolved `notes` option, or `null` |
+| `notes` | The text under the totals: the invoice's `customerNotes`, else the resolved `notes` option, else `null` |
 | `invoice` | The stored document, for fields of your own |
 
 The customer comes from `customerInfo` and `billingAddress` on the invoice. With
@@ -349,7 +364,7 @@ attachment in its `beforeSend` hook. Put the invoice's id in the email's variabl
 it, and read it back here:
 
 ```typescript
-import { renderInvoicePdf } from '@xtr-dev/payload-billing'
+import { renderInvoicePdf } from '@xtr-dev/payload-billing/pdf'
 
 mailingPlugin({
   beforeSend: async (options, email, { payload }) => {

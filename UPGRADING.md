@@ -118,7 +118,7 @@ What you have to do:
    | Table | New |
    |---|---|
    | `invoices_items` | columns `tax_category`, `tax_rate`, `tax_label`, `tax_reason` |
-   | `invoices` | columns `prices_include_tax`, `tax_overridden` |
+   | `invoices` | columns `prices_include_tax`, `tax_overridden`, `customer_notes` |
    | `invoices_tax_breakdown` | new table, the rows of `taxBreakdown` |
    | `refunds` | column `tax_amount` |
    | `refunds_tax_breakdown` | new table |
@@ -132,7 +132,8 @@ What you have to do:
 What existing invoices look like afterwards: their lines have no rate, `taxBreakdown` is empty,
 `pricesIncludeTax` and `taxOverridden` are `false`, and `taxAmount` is the figure you stored.
 The migration recalculates nothing, and saving such an invoice again keeps its `taxAmount` and
-`amount`. Existing refunds have no `taxAmount`. (On MongoDB the two flags are missing from
+`amount`. `customerNotes`, a new text field for the customer that the invoice PDF prints, is
+empty. Existing refunds have no `taxAmount`. (On MongoDB the two flags are missing from
 existing documents until the invoice is saved again, which reads the same as `false`.)
 
 What changed in behaviour:
@@ -151,18 +152,18 @@ What changed in behaviour:
 
 ### New: invoice PDFs, with `pdfmake` as an optional peer dependency
 
-Nothing changes until you set the new `invoicePdf` option. There is no schema change and no
-migration for it.
+Nothing changes until you set the new `invoicePdf` option. The one schema change that belongs
+to it, the `customer_notes` column of `invoices`, is in the migration of the tax entry above.
 
-To use it, add `pdfmake` (0.3.14 or newer) to your project and set the option. That adds
+To use it, add `pdfmake` (0.3.14 or newer) to your project and set the option, written with
+`defineInvoicePdf` from the new entry point `@xtr-dev/payload-billing/pdf`. That adds
 `GET /api/invoices/:id/pdf`, which answers whoever may read the invoice under the collection's
 `read` access, so check that access first. See
 [Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md).
 
-The plugin's type declarations now import types from `pdfmake/interfaces`. A TypeScript project
-with `skipLibCheck: false` that does not install `@types/pdfmake` gets an error about that
-module, whether or not it uses the PDFs. Install `@types/pdfmake` as a dev dependency, or keep
-`skipLibCheck: true`, which Payload's and Next.js's templates set.
+Everything for PDFs is exported from `@xtr-dev/payload-billing/pdf`, and only that entry point's
+types use pdfmake's. Install `@types/pdfmake` as a dev dependency when you import it. A project
+that does not use the PDFs needs neither package, also with `skipLibCheck: false`.
 
 ## To 0.16.0
 

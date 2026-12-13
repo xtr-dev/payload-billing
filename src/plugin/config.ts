@@ -4,7 +4,6 @@ import type { FieldsOverride } from './utils'
 import type { PendingPaymentExpiryConfig, RefundJobsConfig } from './jobs'
 import type { Payload, PayloadRequest } from 'payload'
 import type { Invoice, Payment, PaymentProvider, Refund } from './types/index'
-import type { InvoicePdfConfig } from '../pdf/types'
 
 export const defaults = {
   paymentsCollection: 'payments',
@@ -190,6 +189,22 @@ export interface TaxCategoryConfig {
 }
 
 /** The plugin's `tax` option. */
+/**
+ * The `invoicePdf` option as this entry point types it: any object.
+ *
+ * The precise type, `InvoicePdfConfig`, describes hooks and templates in terms of pdfmake's
+ * document definition, and so needs pdfmake's types. It lives in
+ * `@xtr-dev/payload-billing/pdf`, so that the types of this entry point never mention pdfmake
+ * and a host that renders no PDFs type-checks without `@types/pdfmake`, also with
+ * `skipLibCheck: false`. `defineInvoicePdf` from that entry point takes the precise type and
+ * returns this one.
+ */
+export interface InvoicePdfOption {
+  /** `false` leaves out `GET /api/<invoices slug>/:id/pdf` and keeps `renderInvoicePdf`. */
+  endpoint?: boolean
+  [option: string]: unknown
+}
+
 export interface TaxConfig {
   /**
    * The tax categories an invoice line can name in `taxCategory`, by key. The keys, rates and
@@ -249,8 +264,11 @@ export interface BillingPluginConfig {
    * seller's details, labels, locale, colours, hooks or a template of your own. Needs the
    * `pdfmake` package in your project: it is an optional peer dependency and is loaded when
    * the first PDF is rendered.
+   *
+   * Write the object with `defineInvoicePdf` from `@xtr-dev/payload-billing/pdf`, which types
+   * every option and the arguments of hooks and templates.
    */
-  invoicePdf?: boolean | InvoicePdfConfig
+  invoicePdf?: boolean | InvoicePdfOption
   /**
    * Cancel payments that stay `pending`. Off unless set. `true` or an object registers a Payload
    * jobs task that runs `expirePendingPayments` on a schedule: for each payment `pending` longer

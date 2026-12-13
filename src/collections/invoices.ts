@@ -426,6 +426,14 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       },
     },
     {
+      name: 'customerNotes',
+      type: 'textarea',
+      admin: {
+        description:
+          'Text for the customer, printed on the invoice PDF under the totals. Empty: the text of the invoicePdf.notes option.',
+      },
+    },
+    {
       name: 'metadata',
       type: 'json',
       admin: {

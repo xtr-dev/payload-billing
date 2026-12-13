@@ -620,20 +620,22 @@ pnpm add pdfmake
 ```
 
 ```typescript
+import { defineInvoicePdf } from '@xtr-dev/payload-billing/pdf'
+
 billingPlugin({
-  invoicePdf: {
+  invoicePdf: defineInvoicePdf({
     seller: {
       name: 'Example Studio B.V.',
       address: ['Examplestreet 1', '1000 AA Amsterdam', 'Netherlands'],
       taxId: 'NL000000000B01',
     },
-  },
+  }),
 })
 ```
 
 - `GET /api/invoices/:id/pdf` answers with the PDF for whoever may read the invoice, and answers
   everyone else what `GET /api/invoices/:id` answers them.
-- `renderInvoicePdf({ payload, id })` returns the PDF as a Buffer, for an email attachment or a
+- `renderInvoicePdf({ payload, id })`, from `@xtr-dev/payload-billing/pdf`, returns the PDF as a Buffer, for an email attachment or a
   job.
 - The default template prints the seller, the customer, the lines, the totals with a row per tax
   rate, and page numbers. Its texts are English and can each be replaced through `labels`.

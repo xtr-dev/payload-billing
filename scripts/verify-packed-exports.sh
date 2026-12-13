@@ -38,7 +38,7 @@ node --input-type=module --eval '
 
   // The package ships no React components: the placeholder /client and /rsc entry points
   // were removed, and React must not come back as a peer dependency without a real import.
-  const expectedSubpaths = [".", "./mollie", "./stripe"]
+  const expectedSubpaths = [".", "./mollie", "./pdf", "./stripe"]
   const publishedSubpaths = Object.keys(packageJson.exports).sort()
   if (JSON.stringify(publishedSubpaths) !== JSON.stringify(expectedSubpaths)) {
     throw new Error(`Expected exports ${expectedSubpaths.join(", ")} but the tarball has ${publishedSubpaths.join(", ")}`)
@@ -109,6 +109,16 @@ node --input-type=module --eval '
   // not have it, and the main entry point loaded above, so nothing imports it at load time.
   // Rendering without it has to name the package. The loader is reached by its file path
   // because it is not part of the package exports.
+  const pdfExports = Object.keys(await import(`${packageJson.name}/pdf`)).sort()
+  const expectedPdfExports = ["DEFAULT_INVOICE_PDF_LABELS", "defaultInvoicePdfTemplate", "defineInvoicePdf", "renderInvoicePdf"]
+  if (JSON.stringify(pdfExports) !== JSON.stringify(expectedPdfExports)) {
+    throw new Error(`Expected ${packageJson.name}/pdf to export ${expectedPdfExports.join(", ")} but it exports ${pdfExports.join(", ")}`)
+  }
+  // The PDF API lives in /pdf only, so that the types of the main entry stay free of pdfmake.
+  const pdfNamesInMainEntry = Object.keys(await import(packageJson.name)).filter((name) => /pdf/i.test(name))
+  if (pdfNamesInMainEntry.length > 0) {
+    throw new Error(`The main entry must not export the PDF API, but exports ${pdfNamesInMainEntry.join(", ")}`)
+  }
   const { loadPdfMake } = await import(`./${packageDirectory}/dist/pdf/render.js`)
   const pdfMessage = await loadPdfMake().then(() => "no error", (error) => error.message)
   if (!pdfMessage.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
@@ -130,3 +140,46 @@ node --input-type=module --eval '
     }
   }
 '
+
+# The types of the main entry must not need pdfmake's types. A host that renders no PDFs has
+# neither pdfmake nor @types/pdfmake, and with `skipLibCheck: false` TypeScript checks the
+# declaration files of its dependencies: one import of "pdfmake/interfaces" reachable from the
+# main entry would be an error in that host. So a host file that imports the main entry is
+# type-checked here with skipLibCheck off, and two things are required: TypeScript loaded no
+# declaration file of the PDF code, and it reported no error in the plugin's files.
+#
+# Errors in other packages are not counted: Payload's own declarations do not pass a check
+# with skipLibCheck off in a bare project, with or without this plugin. Node's types and the
+# two provider SDKs are borrowed from the repository, because the main entry's types refer to
+# them and this check is about pdfmake alone.
+mkdir -p node_modules/@types node_modules/@mollie
+ln -s "$repository_directory/node_modules/@types/node" node_modules/@types/node
+ln -s "$repository_directory/node_modules/stripe" node_modules/stripe
+ln -s "$repository_directory/node_modules/@mollie/api-client" node_modules/@mollie/api-client
+
+cat > host-without-pdf.ts <<'HOST'
+import type { BillingPluginConfig } from "@xtr-dev/payload-billing"
+import { billingPlugin } from "@xtr-dev/payload-billing"
+
+export const config: BillingPluginConfig = { invoicePdf: true }
+export const plugin = billingPlugin(config)
+HOST
+
+type_check_output="$("$repository_directory/node_modules/.bin/tsc" --noEmit --strict --module esnext \
+  --moduleResolution bundler --target es2022 --types node --skipLibCheck false --listFiles \
+  host-without-pdf.ts || true)"
+
+if ! printf '%s\n' "$type_check_output" | grep -q "payload-billing/dist/index.d.ts"; then
+  echo "The type check of the host without PDFs did not load the plugin's main entry:" >&2
+  printf '%s\n' "$type_check_output" | head -n 20 >&2
+  exit 1
+fi
+if printf '%s\n' "$type_check_output" | grep -E "payload-billing/dist/(pdf|exports/pdf)|pdfmake"; then
+  echo "The main entry's types reach the PDF code or pdfmake (lines above)" >&2
+  exit 1
+fi
+if printf '%s\n' "$type_check_output" | grep -E "(payload-billing/dist/|^host-without-pdf\.ts).*error TS"; then
+  echo "A host without pdfmake's types gets type errors from the plugin (lines above)" >&2
+  exit 1
+fi
+echo "Type check of a host without pdfmake, skipLibCheck off: no errors from the plugin, PDF types not loaded"

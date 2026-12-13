@@ -5,7 +5,7 @@ import { APIError } from 'payload'
 import type { BillingPluginConfig } from '../plugin/config'
 import type { Invoice } from '../plugin/types/index'
 
-import { invoicePdfFilename, renderInvoicePdf } from './render'
+import { invoicePdfFilename, invoicePdfOptions, renderInvoicePdf } from './render'
 
 /**
  * `GET /api/<invoices slug>/:id/pdf`: the invoice as a PDF, for whoever may read the invoice.
@@ -34,8 +34,7 @@ export const invoicePdfEndpoint = (pluginConfig: BillingPluginConfig, invoicesSl
     })) as unknown as Invoice
 
     const pdf = await renderInvoicePdf({ invoice, req })
-    const options = pluginConfig.invoicePdf === true || !pluginConfig.invoicePdf ? {} : pluginConfig.invoicePdf
-    const filename = invoicePdfFilename(options, { invoice, payload: req.payload, req })
+    const filename = invoicePdfFilename(invoicePdfOptions(pluginConfig), { invoice, payload: req.payload, req })
     const disposition = req.searchParams?.get('download') ? 'attachment' : 'inline'
     return new Response(new Uint8Array(pdf), {
       headers: {

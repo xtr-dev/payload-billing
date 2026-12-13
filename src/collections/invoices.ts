@@ -24,9 +24,11 @@ import {
   resolveInvoiceNumbering,
 } from '../utils/invoiceNumber'
 import { holdSequenceTurn } from '../utils/sequence'
-import { calculateInvoiceTotals, hasTaxInfo } from '../utils/tax'
+import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
+import { requireWholeAmount } from '../utils/money'
 import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxFields'
 import { createContextLogger } from '../utils/logger'
+import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
@@ -366,19 +368,29 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       // apply it, see the hook below.
       defaultValue: 0,
       hooks: {
+        beforeDuplicate: [
+          // A copy made with Payload's duplicate is a new invoice, and its tax is calculated
+          // from its own lines. Payload would hand the copy the source's `taxAmount`, and a
+          // `taxAmount` in the data of a create is the host's figure: the copy would carry the
+          // source's calculated tax as a frozen override that no edit of the lines changes.
+          // So a figure the plugin calculated is not copied. A figure that was the host's own
+          // is: the tax of an invoice without rates, and an override on an invoice with rates.
+          ({ data, value }) => {
+            const rated = Array.isArray(data?.items) && data.items.some(hasTaxInfo)
+            return !rated || data?.taxOverridden === true ? value : null
+          },
+        ],
         beforeValidate: [
           // Tells an invoice that leaves the tax to the plugin from one whose host says the
-          // tax is 0. Payload fills a field the caller did not send with its default before
-          // the collection's hook runs, and the two would then look the same. A field hook
-          // still sees that nothing was sent (`siblingData` holds the raw input), and by
-          // returning `null` it keeps the default out: the collection hook reads `null` as
-          // "no figure from the host" and stores the calculated tax, or 0 without rates.
-          // Only on create and only when there is no source document: an update gets the
-          // stored figure, and a duplicate the figure of the invoice it copies.
-          ({ operation, previousValue, siblingData, value }) =>
-            operation === 'create' && siblingData.taxAmount === undefined && previousValue === undefined
-              ? null
-              : value,
+          // tax is 0. Payload fills a field the caller did not send before the collection's
+          // hook runs: from the stored invoice on an update, from the source on a duplicate,
+          // and with the field's default otherwise, so "nothing sent" and "0 sent" would look
+          // the same. A field hook still sees that nothing was sent (`siblingData` holds the
+          // raw input). It then hands on the stored or copied figure, and `null` when there
+          // is none, which keeps the default out: the collection hook reads `null` as "no
+          // figure from the host".
+          ({ previousValue, siblingData, value }) =>
+            siblingData.taxAmount === undefined ? ((previousValue as null | number | undefined) ?? null) : value,
         ],
       },
     },
@@ -690,87 +702,203 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('Customer name and email are required')
           }
 
-          // The totals are calculated again whenever the write touches something they depend
-          // on. An update that sends only some of those fields (a new discount, say) is
-          // completed from the stored invoice, so the stored totals always agree with the
-          // stored lines.
-          const totalsFields = ['items', 'discountAmount', 'taxAmount', 'pricesIncludeTax', 'taxOverridden', 'taxBreakdown'] as const
-          if (!totalsFields.some((field) => data[field] !== undefined)) {
-            return
+          // The ISO 4217 currency code. Checked on create and whenever an update changes it.
+          // An update that leaves it alone is not held up by a code an earlier version stored
+          // unchecked: a payment that arrives for such an invoice must still be able to mark it
+          // paid. The `beforeChange` hook below checks the code of a new invoice as well, and
+          // puts it in capitals; this check comes first so that a value that is not text is
+          // refused here and never reaches that hook's `toUpperCase`. An update keeps the
+          // capitalisation it sends, as it always did: settlement compares codes without
+          // regard to case.
+          const stored = operation === 'update' ? originalDoc : undefined
+          if (data.currency !== undefined && data.currency !== null && data.currency !== stored?.currency) {
+            const currency: unknown = data.currency
+            if (typeof currency !== 'string' || !isValidCurrencyCode(currency.toUpperCase())) {
+              throw refusal('Currency must be a valid ISO 4217 code', { path: 'currency' })
+            }
           }
-          const storedItems = originalDoc?.items
-          const sentItems = Array.isArray(data.items) ? data.items : undefined
+
+          // The totals are calculated again on every write. Payload completes an update from
+          // the stored invoice before this hook runs, so the lines, the discount and the tax
+          // figure are all here whatever the request sent, and the stored totals always agree
+          // with the stored lines. A total the caller sends is overwritten.
+          const storedItems = stored?.items
+          const sentItems: unknown[] | undefined = Array.isArray(data.items) ? data.items : undefined
           if (!sentItems && !Array.isArray(storedItems)) {
             // No lines at all: the `items` field's own `required` validation reports it.
             return
           }
 
-          // Lines that are sent get their line total and their tax fields settled. Stored
-          // lines that are not sent are used as they are.
-          const items = sentItems
-            ? resolveLineTax(
-                sentItems.map((item) => ({ ...item, totalAmount: (item.quantity || 0) * (item.unitAmount || 0) })),
-                storedItems,
-                taxCategories,
+          /**
+           * Checks every figure the totals depend on and calculates them. Throws a refusal
+           * (HTTP 400 naming the field) for a figure that is not a whole number in range, so
+           * nothing is written and no arithmetic runs on a fraction, a `NaN` or an amount too
+           * large to be exact.
+           */
+          const settleTotals = () => {
+            // Lines that are sent get their line total and their tax fields settled. Stored
+            // lines that are not sent are used as they are. A missing quantity or unit amount
+            // is left to the field's own `required` validation, which runs after this hook and
+            // refuses the write. No totals are calculated for such a request: a line counted
+            // as 0 would otherwise be reported as a discount above the subtotal.
+            let incomplete = false
+            const items = sentItems
+              ? resolveLineTax(
+                  sentItems.map((raw, index) => {
+                    const item = (typeof raw === 'object' && raw !== null ? raw : {}) as Invoice['items'][number]
+                    const quantity: unknown = item.quantity ?? null
+                    const unitAmount: unknown = item.unitAmount ?? null
+                    incomplete ||= quantity === null || unitAmount === null
+                    const total =
+                      BigInt(quantity === null ? 0 : requireWholeAmount(quantity, `items.${index}.quantity`, 1)) *
+                      BigInt(unitAmount === null ? 0 : requireWholeAmount(unitAmount, `items.${index}.unitAmount`))
+                    if (total > BigInt(MAX_AMOUNT)) {
+                      throw refusal(`items.${index}.totalAmount (quantity × unitAmount) cannot exceed ${MAX_AMOUNT}`, {
+                        path: `items.${index}.totalAmount`,
+                      })
+                    }
+                    return { ...item, totalAmount: Number(total) }
+                  }),
+                  storedItems,
+                  taxCategories,
+                )
+              : (storedItems ?? [])
+            if (incomplete) {
+              return
+            }
+
+            const subtotal = items.reduce((sum, item, index) => sum + BigInt(requireWholeAmount(item.totalAmount ?? 0, `items.${index}.totalAmount`)), 0n)
+            if (subtotal > BigInt(MAX_AMOUNT)) {
+              throw refusal(`subtotal cannot exceed ${MAX_AMOUNT}`, { path: 'subtotal' })
+            }
+
+            // A discount is one invoice-level figure, so the lines keep showing the undiscounted
+            // prices and the invoice can print the discount as its own row. It may not exceed the
+            // subtotal: a larger discount would turn the invoice into a credit, which no payment
+            // provider can collect.
+            const sentDiscount: unknown = data.discountAmount ?? null
+            const discountAmount = sentDiscount === null ? 0 : requireWholeAmount(sentDiscount, 'discountAmount')
+            if (BigInt(discountAmount) > subtotal) {
+              throw refusal('Discount cannot exceed the invoice subtotal', { path: 'discountAmount' })
+            }
+
+            // Whose figure the tax is: the host's, or the plugin's own calculation. `hostTax` is
+            // the host's figure, or `null` when there is none and the plugin calculates (which
+            // gives 0 for an invoice without rates).
+            // - On create, a `taxAmount` in the data is the host's figure.
+            // - On update, `taxAmount: null` withdraws the host's figure, and so does unticking
+            //   `taxOverridden`. A `taxAmount` that differs from the stored one is a new figure
+            //   of the host's.
+            // - A `taxAmount` equal to the stored one says nothing: the admin panel sends every
+            //   field back, and Payload fills in what a request leaves out. Whose figure it is
+            //   then follows from the stored invoice. With rates on its lines the stored figure
+            //   was calculated unless `taxOverridden` says otherwise, and a calculated figure
+            //   is never kept: it is calculated again, also when the lines no longer have a
+            //   rate, where it becomes 0. Without rates on the stored lines the stored figure
+            //   was the host's, and it stays for as long as the lines have no rates; once a
+            //   line gets one, the plugin calculates.
+            const rated = items.some(hasTaxInfo)
+            const sentTax: unknown = data.taxAmount ?? null
+            let hostTax: null | number
+            if (sentTax === null) {
+              hostTax = null
+            } else if (!stored) {
+              hostTax = requireWholeAmount(sentTax, 'taxAmount')
+            } else if (data.taxOverridden === false && stored.taxOverridden === true) {
+              hostTax = null
+            } else if (sentTax !== (stored.taxAmount ?? null)) {
+              hostTax = requireWholeAmount(sentTax, 'taxAmount')
+            } else if (Array.isArray(storedItems) && storedItems.some(hasTaxInfo)) {
+              hostTax = stored.taxOverridden === true ? requireWholeAmount(sentTax, 'taxAmount') : null
+            } else {
+              hostTax = rated ? null : requireWholeAmount(sentTax, 'taxAmount')
+            }
+
+            const pricesIncludeTax = data.pricesIncludeTax === true
+            // With prices that include tax the figure says how much of the total is tax, so
+            // it cannot be more than the total.
+            if (pricesIncludeTax && hostTax !== null && BigInt(hostTax) > subtotal - BigInt(discountAmount)) {
+              throw refusal('taxAmount cannot exceed the total when the prices include tax', { path: 'taxAmount' })
+            }
+
+            let totals
+            try {
+              totals = calculateInvoiceTotals({
+                discountAmount,
+                lines: items.map((item) => ({
+                  amount: item.totalAmount || 0,
+                  taxCategory: item.taxCategory,
+                  taxLabel: item.taxLabel,
+                  taxRate: item.taxRate,
+                  taxReason: item.taxReason,
+                })),
+                pricesIncludeTax,
+                // Without rates the host's figure is the only tax there is.
+                taxAmountOverride: hostTax ?? (rated ? undefined : 0),
+              })
+            } catch (error) {
+              // The inputs were checked above, so what is left is a total beyond the largest
+              // amount: the tax pushed `amount` over it.
+              if (error instanceof RangeError) {
+                throw refusal(error.message, { path: 'amount' })
+              }
+              throw error
+            }
+
+            if (sentItems) {
+              data.items = items
+            }
+            data.subtotal = totals.subtotal
+            data.taxAmount = totals.taxAmount
+            data.taxOverridden = rated && hostTax !== null
+            data.taxBreakdown = totals.taxBreakdown
+            data.amount = totals.amount
+          }
+
+          // Whether an update leaves everything the totals depend on as it is stored. That is
+          // the case for a status change, for the payment hooks that mark an invoice paid,
+          // and for a save from the admin panel that edits another field.
+          const same = (left: unknown, right: unknown) => (left ?? null) === (right ?? null)
+          const inputsUnchanged =
+            !!stored &&
+            !!sentItems &&
+            Array.isArray(storedItems) &&
+            sentItems.length === storedItems.length &&
+            same(data.discountAmount, stored.discountAmount) &&
+            same(data.taxAmount, stored.taxAmount) &&
+            (data.pricesIncludeTax === true) === (stored.pricesIncludeTax === true) &&
+            (data.taxOverridden === true) === (stored.taxOverridden === true) &&
+            sentItems.every((raw, index) => {
+              const item = (typeof raw === 'object' && raw !== null ? raw : {}) as Invoice['items'][number]
+              const storedItem = storedItems[index]
+              return (
+                same(item.id, storedItem.id) &&
+                same(item.quantity, storedItem.quantity) &&
+                same(item.unitAmount, storedItem.unitAmount) &&
+                same(item.taxCategory, storedItem.taxCategory) &&
+                same(item.taxRate, storedItem.taxRate)
               )
-            : (storedItems ?? [])
-          if (sentItems) {
-            data.items = items
+            })
+
+          try {
+            settleTotals()
+          } catch (error) {
+            // Versions up to 0.16.0 stored figures that are refused now: a fraction of a cent,
+            // a negative tax amount. An invoice that has one cannot be calculated again, but
+            // an update that changes none of those figures must not fail on them: a payment
+            // that arrives for such an invoice still has to mark it paid. Its lines and totals
+            // then stay exactly as they are stored. The first update that does change a
+            // figure gets the refusal and has to correct the old value in the same request.
+            if (!(error instanceof APIError) || !stored || !inputsUnchanged) {
+              throw error
+            }
+            data.items = storedItems
+            data.subtotal = stored.subtotal
+            data.taxAmount = stored.taxAmount
+            data.taxOverridden = stored.taxOverridden
+            data.taxBreakdown = stored.taxBreakdown
+            data.amount = stored.amount
           }
-
-          const subtotal = items.reduce((sum: number, item) => sum + (item.totalAmount || 0), 0)
-
-          // A discount is one invoice-level figure, so the lines keep showing the undiscounted
-          // prices and the invoice can print the discount as its own row. It may not exceed the
-          // subtotal: a larger discount would turn the invoice into a credit, which no payment
-          // provider can collect. A negative value is left to the field's `min: 0` validation,
-          // which reports it as a field error.
-          const discountAmount = (data.discountAmount !== undefined ? data.discountAmount : originalDoc?.discountAmount) || 0
-          if (discountAmount > subtotal) {
-            throw refusal('Discount cannot exceed the invoice subtotal', { path: 'discountAmount' })
-          }
-
-          // Whose figure the tax is. Without a rate on any line it is the host's, as it always
-          // was. With rates the plugin calculates it, unless the host supplies a figure:
-          // - on create, a `taxAmount` in the data is the host's figure;
-          // - on update, a `taxAmount` that differs from the stored one is, and so is a stored
-          //   figure that was the host's already. The admin panel sends every field back, so a
-          //   `taxAmount` equal to the stored one says nothing.
-          // Sending `taxAmount: null`, or unticking `taxOverridden`, returns to the calculated tax.
-          const rated = items.some(hasTaxInfo)
-          const storedTax = originalDoc?.taxAmount ?? null
-          const sentTax = data.taxAmount
-          let overridden: boolean
-          if (operation === 'create') {
-            overridden = typeof sentTax === 'number'
-          } else if (sentTax === null || (data.taxOverridden === false && originalDoc?.taxOverridden === true)) {
-            overridden = false
-          } else if (typeof sentTax === 'number' && sentTax !== storedTax) {
-            overridden = true
-          } else {
-            overridden = (data.taxOverridden ?? originalDoc?.taxOverridden) === true
-          }
-          const hostTax = typeof sentTax === 'number' ? sentTax : (storedTax ?? 0)
-
-          const totals = calculateInvoiceTotals({
-            discountAmount,
-            lines: items.map((item) => ({
-              amount: item.totalAmount || 0,
-              taxCategory: item.taxCategory,
-              taxLabel: item.taxLabel,
-              taxRate: item.taxRate,
-              taxReason: item.taxReason,
-            })),
-            pricesIncludeTax: (data.pricesIncludeTax !== undefined ? data.pricesIncludeTax : originalDoc?.pricesIncludeTax) === true,
-            // Without rates the host's figure is the only tax there is.
-            taxAmountOverride: !rated || overridden ? hostTax : undefined,
-          })
-
-          data.subtotal = totals.subtotal
-          data.taxAmount = totals.taxAmount
-          data.taxOverridden = rated && overridden
-          data.taxBreakdown = totals.taxBreakdown
-          data.amount = totals.amount
         },
       ] satisfies CollectionBeforeValidateHook<Invoice>[],
     },

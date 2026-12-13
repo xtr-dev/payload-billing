@@ -145,13 +145,15 @@ if (process.argv[2] === 'seed') {
   assert.equal(rated.taxBreakdown.length, 1)
 
   // A refund of an invoice from before the upgrade gets its share of that invoice's one tax
-  // figure (1000 of 6776 with 1176 tax), and the old refund is still there without a split.
+  // figure. The refund of 1000 from before the upgrade has no split and counts as if it took
+  // its share at the time (174 of the 1176 tax in 6776), so this second 1000 gets its share of
+  // what is left: 1000 of 5776 with 1002 tax is 173. The old refund itself is not rewritten.
   const payment = (await payload.find({ collection: 'payments', limit: 1 })).docs[0]
   const refund = await payload.create({
     collection: 'refunds',
     data: { amount: 1000, currency: 'EUR', payment: payment.id, providerId: 're_new_1', status: 'succeeded' },
   })
-  assert.equal(refund.taxAmount, 174)
+  assert.equal(refund.taxAmount, 173)
   const oldRefund = (await payload.find({ collection: 'refunds', where: { providerId: { equals: 're_old_1' } } })).docs[0]
   assert.equal(oldRefund.amount, 1000)
   assert.equal(oldRefund.taxAmount ?? null, null)

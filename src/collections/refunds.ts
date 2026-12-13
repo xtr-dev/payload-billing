@@ -5,13 +5,14 @@ import { resolveAccess } from './access'
 import { extractSlug } from '../plugin/utils'
 import type { Invoice, Payment, Refund } from '../plugin/types/index'
 import { randomUUID } from 'node:crypto'
-import { updatePaymentRefundStatus, validateRefundRequest } from '../providers/refunds'
+import { RESERVING_STATUSES, updatePaymentRefundStatus, validateRefundRequest } from '../providers/refunds'
 import { createContextLogger } from '../utils/logger'
 import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
 import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
-import { calculateRefundTax } from '../utils/tax'
+import { calculateRefundTax, MAX_AMOUNT, rateUnits } from '../utils/tax'
+import { requireWholeAmount } from '../utils/money'
 import { taxBreakdownField } from './taxFields'
 
 /**
@@ -65,11 +66,15 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
 
+  const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
+
   /**
-   * The tax split of a refund of `amount` cents, in the proportions of the invoice that the
-   * payment paid, or `null` when there is no such invoice (a payment without one, or one that
-   * was deleted). The reads join the request's transaction. A payment or invoice that cannot
-   * be read leaves the refund without a split; the refund itself is not refused for it.
+   * The tax split of a new refund of `amount` cents: its part of what the payment paid of the
+   * invoice's tax, after the refunds of the same payment that came before it (see
+   * `calculateRefundTax`). `null` when there is no invoice to follow: a payment without one,
+   * or one that was deleted. The reads join the request's transaction. A payment or invoice
+   * that cannot be read leaves the refund without a split; the refund itself is not refused
+   * for it.
    */
   const refundTaxFromInvoice = async (req: PayloadRequest, paymentId: number | string, amount: number) => {
     const payment = (await req.payload.findByID({
@@ -82,7 +87,7 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
     const linked = payment?.invoice
     // Depth 0 returns the id; a populated invoice is handled all the same.
     const invoiceId = typeof linked === 'object' && linked !== null ? linked.id : linked
-    if (invoiceId === undefined || invoiceId === null) {
+    if (!payment || invoiceId === undefined || invoiceId === null) {
       return null
     }
     const invoice = (await req.payload.findByID({
@@ -92,9 +97,82 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
       id: invoiceId,
       req,
     })) as Invoice | null
-    return invoice ? calculateRefundTax(amount, invoice) : null
+    if (!invoice) {
+      return null
+    }
+    // The refunds that already took their part, oldest first. A refund that failed or was
+    // canceled returned nothing, so its part is still there for this one. At most 1000 are
+    // read, the bound the refundable-amount check uses too.
+    const earlier = await req.payload.find({
+      collection: refundsSlug,
+      depth: 0,
+      limit: 1000,
+      pagination: false,
+      req,
+      sort: 'createdAt',
+      where: { and: [{ payment: { equals: paymentId } }, { status: { in: RESERVING_STATUSES } }] },
+    })
+    return calculateRefundTax(amount, invoice, {
+      // A refund stored by an older version can hold a figure this version refuses; such a
+      // refund counts for nothing here instead of failing every later refund of the payment.
+      earlierRefunds: (earlier.docs as Refund[]).map((refund) => ({
+        amount: Number.isSafeInteger(refund.amount) && refund.amount > 0 ? refund.amount : 0,
+        taxAmount: refund.taxAmount,
+        taxBreakdown: refund.taxBreakdown,
+      })),
+      paymentAmount: Number.isSafeInteger(payment.amount) && payment.amount > 0 ? payment.amount : undefined,
+    })
   }
-  const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
+
+  /**
+   * Checks a tax split the caller supplies for a refund of `amount` cents, before it is
+   * stored: whole cents that are not negative, rates the plugin can read, rows whose tax adds
+   * up to `taxAmount`, and no more tax, and no more in the rows, than was refunded. With rows
+   * and no `taxAmount`, the total is filled in as the sum of the rows.
+   */
+  const checkSuppliedSplit = (data: Partial<Refund>, amount: number) => {
+    const sentTax: unknown = data.taxAmount ?? null
+    const taxAmount = sentTax === null ? null : requireWholeAmount(sentTax, 'taxAmount')
+    const rows: unknown[] = Array.isArray(data.taxBreakdown) ? data.taxBreakdown : []
+    if (rows.length > 0) {
+      let rowsTax = 0n
+      let rowsTotal = 0n
+      rows.forEach((raw, index) => {
+        const row = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<NonNullable<Refund['taxBreakdown']>[number]>
+        if (rateUnits(row.rate) === null) {
+          throw refusal('Tax rate must be a percentage from 0 to 100 with at most four decimals', {
+            path: `taxBreakdown.${index}.rate`,
+          })
+        }
+        const rowTax = BigInt(requireWholeAmount(row.taxAmount, `taxBreakdown.${index}.taxAmount`))
+        rowsTax += rowTax
+        rowsTotal += rowTax + BigInt(requireWholeAmount(row.netAmount, `taxBreakdown.${index}.netAmount`))
+      })
+      if (taxAmount === null) {
+        if (rowsTax > BigInt(MAX_AMOUNT)) {
+          throw refusal(`taxAmount cannot exceed ${MAX_AMOUNT}`, { path: 'taxAmount' })
+        }
+        data.taxAmount = Number(rowsTax)
+      } else if (BigInt(taxAmount) !== rowsTax) {
+        throw refusal(`taxAmount (${taxAmount}) must be the sum of the tax in taxBreakdown (${rowsTax})`, { path: 'taxAmount' })
+      }
+      if (rowsTotal > BigInt(amount)) {
+        throw refusal(`The rows of taxBreakdown add up to ${rowsTotal}, more than the refund's amount of ${amount}`, {
+          path: 'taxBreakdown',
+        })
+      }
+    }
+    if (typeof data.taxAmount === 'number' && data.taxAmount > amount) {
+      throw refusal(`taxAmount (${data.taxAmount}) cannot exceed the refund's amount of ${amount}`, { path: 'taxAmount' })
+    }
+  }
+
+  /** The figures of a split, to tell whether an update changes it. */
+  const splitFigures = (refund: Partial<Refund> | undefined) =>
+    JSON.stringify([
+      refund?.taxAmount ?? null,
+      (refund?.taxBreakdown ?? []).map((row) => [row.taxCategory ?? null, row.rate, row.netAmount, row.taxAmount]),
+    ])
 
   const baseConfig: CollectionConfig = {
     slug: refundsSlug,
@@ -267,11 +345,34 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
         },
       ],
       beforeChange: [
-        async ({ data, operation, req }) => {
+        async ({ data, operation, originalDoc, req }) => {
+          if (operation === 'update' && originalDoc) {
+            // What a refund returned does not change once it is recorded: a provider reports a
+            // refund's amount once, and the plugin's own updates only move its status. The tax
+            // split was settled for this amount when the refund was created, and the split of
+            // every later refund of the payment counts on it, so a changed amount would leave
+            // all of them wrong. A correction is a new refund, or this one canceled.
+            if (data.amount !== undefined && data.amount !== originalDoc.amount) {
+              throw refusal('The amount of a refund cannot be changed after it is created', { path: 'amount' })
+            }
+            // A split the caller changes is checked like one passed on create. An update that
+            // leaves it alone (a status change from the provider) is not checked again.
+            if (splitFigures(data) !== splitFigures(originalDoc as Partial<Refund>)) {
+              checkSuppliedSplit(data, originalDoc.amount)
+            }
+          }
+
           if (operation === 'create') {
-            // Validate amount format
-            if (data.amount && !Number.isInteger(data.amount)) {
+            // The amount is whole cents, and small enough for a number to hold exactly. The
+            // field's own validation accepts fractions and `NaN` (which a string such as
+            // 'abc' has become by now), and SQLite cannot return a stored amount above the
+            // maximum, so this is refused here, before anything is written.
+            const sentAmount: unknown = data.amount ?? null
+            if (sentAmount !== null && !Number.isInteger(sentAmount)) {
               throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
+            }
+            if (sentAmount !== null && (sentAmount as number) > MAX_AMOUNT) {
+              throw refusal(`Amount cannot exceed ${MAX_AMOUNT}`, { path: 'amount' })
             }
 
             // Normalize and validate the ISO 4217 currency code
@@ -309,21 +410,21 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
             }
 
             // The refund's tax split: how much of the refunded amount is tax, per rate. A
-            // split the caller passed is kept. Otherwise it follows the proportions of the
-            // invoice the payment paid; a payment without an invoice has nothing to follow,
-            // and the fields stay empty. It is settled here, once: the amount of a refund
-            // does not change after it is created.
-            if (
-              (data.taxAmount === undefined || data.taxAmount === null) &&
-              !data.taxBreakdown?.length &&
-              typeof data.amount === 'number' &&
-              paymentId !== undefined &&
-              paymentId !== null
-            ) {
-              const split = await refundTaxFromInvoice(req, paymentId, data.amount)
-              if (split) {
-                data.taxAmount = split.taxAmount
-                data.taxBreakdown = split.taxBreakdown
+            // split the caller passed is checked and kept. Otherwise it follows the invoice
+            // the payment paid; a payment without an invoice has nothing to follow, and the
+            // fields stay empty. It is settled here, once: the amount of a refund cannot be
+            // changed after it is created. An amount below 1 is left to the field's `min`
+            // validation, which runs after this hook.
+            const amount = data.amount
+            if (typeof amount === 'number' && amount >= 1) {
+              if ((data.taxAmount !== undefined && data.taxAmount !== null) || (Array.isArray(data.taxBreakdown) && data.taxBreakdown.length > 0)) {
+                checkSuppliedSplit(data, amount)
+              } else if (paymentId !== undefined && paymentId !== null) {
+                const split = await refundTaxFromInvoice(req, paymentId, amount)
+                if (split) {
+                  data.taxAmount = split.taxAmount
+                  data.taxBreakdown = split.taxBreakdown
+                }
               }
             }
           }

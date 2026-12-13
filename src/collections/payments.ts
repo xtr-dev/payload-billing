@@ -27,6 +27,7 @@ import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
+import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
@@ -346,11 +347,23 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
   const pluginFieldNames = new Set(fields.flatMap((field) => ('name' in field ? [field.name] : [])))
 
   const beforeChange: CollectionBeforeChangeHook<Payment> = async ({ collection, context, data, operation, req, originalDoc }) => {
-    if (operation === 'create') {
-      // Validate amount format
-      if (data.amount && !Number.isInteger(data.amount)) {
+    // The amount is whole cents, and small enough for a number to hold exactly. Checked on
+    // create and whenever an update changes it, here and not by the field: Payload's number
+    // validation accepts fractions and `NaN` (which a string such as 'abc' has become by now),
+    // and an amount above the maximum is stored on SQLite but can never be read back, which
+    // makes every list of payments fail. An update that leaves the amount alone is not held
+    // up by a figure an earlier version stored.
+    const sentAmount: unknown = data.amount ?? null
+    if (sentAmount !== null && (operation === 'create' || sentAmount !== originalDoc?.amount)) {
+      if (!Number.isInteger(sentAmount)) {
         throw refusal('Amount must be an integer (in cents)', { path: 'amount' })
       }
+      if ((sentAmount as number) > MAX_AMOUNT) {
+        throw refusal(`Amount cannot exceed ${MAX_AMOUNT}`, { path: 'amount' })
+      }
+    }
+
+    if (operation === 'create') {
 
       // Normalize and validate the ISO 4217 currency code
       if (data.currency) {

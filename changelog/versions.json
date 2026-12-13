@@ -3,6 +3,34 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.15.1",
+      "date": "2026-12-13",
+      "commit": "923d6da",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "make the test provider's checkout page usable with the keyboard (#170)",
+            "commit": "923d6da",
+            "hash": "923d6da5e6c3360872b0eb75006a32d14cc1ed62",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the test provider's status answer consistent and fail refunds with an unknown testScenario (#169)",
+            "commit": "51f3110",
+            "hash": "51f3110136b75f5f280a7e93d71b33c7980e3d33",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.15.0",
       "date": "2026-12-12",
       "commit": "87f9e99",
@@ -536,34 +564,6 @@
             "description": "rewrite the README around a runnable quick start, provider matrix and security defaults (#133)",
             "commit": "36a1c1d",
             "hash": "36a1c1d247caf88523252a560a86d61df25a04e4",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.9.1",
-      "date": "2026-12-11",
-      "commit": "dad95ba",
-      "breaking": false,
-      "groups": {
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": "refunds",
-            "description": "refuse refunds a provider cannot issue instead of leaving them pending (#132)",
-            "commit": "dad95ba",
-            "hash": "dad95bacaeef0a5cf12859bcfa3a71f982d0ed7d",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "fix",
-            "scope": "payments",
-            "description": "write only one of two simultaneous provider updates on Postgres and SQLite, and move transaction checks to @xtr-dev/payload-tx (#131)",
-            "commit": "952aa46",
-            "hash": "952aa46ba4bc44f42ebcb063352da2b3f5161204",
             "breaking": false,
             "notes": []
           }

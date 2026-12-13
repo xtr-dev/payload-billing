@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.1](https://github.com/xtr-dev/payload-billing/compare/v0.15.0...v0.15.1) - 2026-12-13
+
+### Fixes
+- make the test provider's checkout page usable with the keyboard ([#170](https://github.com/xtr-dev/payload-billing/issues/170)) ([923d6da](https://github.com/xtr-dev/payload-billing/commit/923d6da5e6c3360872b0eb75006a32d14cc1ed62))
+- keep the test provider's status answer consistent and fail refunds with an unknown testScenario ([#169](https://github.com/xtr-dev/payload-billing/issues/169)) ([51f3110](https://github.com/xtr-dev/payload-billing/commit/51f3110136b75f5f280a7e93d71b33c7980e3d33))
+
 ## [0.15.0](https://github.com/xtr-dev/payload-billing/compare/v0.14.1...v0.15.0) - 2026-12-12
 
 ### Breaking

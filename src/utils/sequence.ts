@@ -47,7 +47,13 @@ interface AdapterInternals {
    */
   collections?: Record<
     string,
-    { base?: { Types?: { ObjectId?: new (hex: string) => unknown } }; collection: MongoCollection } | undefined
+    | {
+        base?: { Types?: { ObjectId?: new (hex: string) => unknown } }
+        collection: MongoCollection
+        /** Resolves when Mongoose has built the model's indexes, rejects when a build failed. */
+        init?: () => Promise<unknown>
+      }
+    | undefined
   >
   /** The adapter's Drizzle database (Postgres and SQLite adapters). */
   drizzle?: unknown
@@ -112,6 +118,40 @@ const MONGO_DUPLICATE_KEY = 11000
 const MONGO_INDEX_CONFLICTS = [85, 86]
 /** MongoDB's error code for a write that lost against another transaction's write. */
 const MONGO_WRITE_CONFLICT = 112
+/**
+ * MongoDB's error code for an operation in a transaction that could not get its lock on the
+ * collection at once, which happens while an index of that collection is being built.
+ */
+const MONGO_LOCK_TIMEOUT = 24
+
+/** Whether MongoDB ended the request's transaction for a reason that sending it again resolves. */
+const isMongoRetryable = (error: unknown): boolean =>
+  mongoErrorCode(error) === MONGO_WRITE_CONFLICT || mongoErrorCode(error) === MONGO_LOCK_TIMEOUT
+
+/** The collections whose background index builds were waited for, per Payload instance. */
+const settledIndexBuilds = new WeakMap<Payload, Map<string, Promise<void>>>()
+
+/**
+ * Waits, once per server process, until Mongoose is done building the indexes of
+ * `collection`. Payload starts those builds in the background when it connects, and while one
+ * runs, a transaction that touches the collection can be refused its lock. Requests that are
+ * about to use the collection in a transaction wait here first, outside of that transaction.
+ * A build that failed is not this function's concern and does not stop the caller.
+ */
+const indexBuildsSettled = (payload: Payload, collection: string): Promise<void> => {
+  const settled = settledIndexBuilds.get(payload) ?? new Map<string, Promise<void>>()
+  settledIndexBuilds.set(payload, settled)
+  let waiting = settled.get(collection)
+  if (!waiting) {
+    const model = internals(payload).collections?.[collection]
+    waiting = Promise.resolve(model?.init?.()).then(
+      () => undefined,
+      () => undefined,
+    )
+    settled.set(collection, waiting)
+  }
+  return waiting
+}
 
 const mongoErrorCode = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
 
@@ -205,9 +245,10 @@ export async function nextSequenceValue(
       )
       return readCounter(key, result)
     } catch (error) {
-      if (mongoErrorCode(error) === MONGO_WRITE_CONFLICT) {
-        // Another transaction raised the counter while this one was open. MongoDB has ended
-        // this transaction; nothing was numbered twice. The request can be sent again.
+      if (isMongoRetryable(error)) {
+        // Another transaction raised the counter while this one was open, or the collection
+        // was locked for an index build. MongoDB has ended this transaction; nothing was
+        // numbered twice. The request can be sent again.
         throw refusal(`Another request was drawing a number from series "${key}" at the same moment. Try again.`, { status: 503 })
       }
       throw error
@@ -307,7 +348,7 @@ export async function replaceUniqueText(
       )
       return result.modifiedCount === 1
     } catch (error) {
-      if (mongoErrorCode(error) === MONGO_WRITE_CONFLICT) {
+      if (isMongoRetryable(error)) {
         // Another transaction wrote this document while this one was open, and MongoDB has
         // ended this transaction. The request can be sent again.
         throw refusal('Another request changed this document at the same moment. Try again.', { status: 503 })
@@ -370,6 +411,7 @@ export async function ensureUniqueIndex(payload: Payload, collection: string, fi
     }
   }
   const check = (async () => {
+    await indexBuildsSettled(payload, collection)
     try {
       // Asked for on every first use, also when the index seems to be there: a listing shows an
       // index that is still being built, and a build fails at its end when it meets two equal
@@ -402,13 +444,17 @@ export async function ensureUniqueIndex(payload: Payload, collection: string, fi
 }
 
 /**
- * How long the request whose turn it is may keep it before a waiting request moves the queue
- * past it, in milliseconds. It is longer than MongoDB lets a transaction live (60 seconds by
- * default, `transactionLifetimeLimitSeconds`), so the transaction of a holder that stopped
- * answering has been ended by MongoDB, and its increment undone, before the next request
- * draws.
+ * How often the request whose turn it is tells the queue that its server is still there, in
+ * milliseconds.
  */
-const TURN_LEASE_MS = 75_000
+const TURN_BEAT_MS = 1_000
+/**
+ * How long the request whose turn it is may stay silent before a waiting request moves the
+ * queue past it, in milliseconds: ten missed beats. Only a server that has stopped, or one
+ * that cannot run a timer for this long, is passed. Passing a request that is still at work is
+ * safe, see `holdSequenceTurn`: the two then draw at the same moment and MongoDB ends one.
+ */
+const TURN_LEASE_MS = 10_000
 /**
  * How long the queue waits for the request with the next ticket to take its turn before it is
  * skipped, in milliseconds. A waiting request looks every {@link TURN_POLL_MS}, so only one
@@ -448,14 +494,17 @@ const heldTurns = new WeakMap<Payload, Set<number | string>>()
  * - `abandoned`: tickets whose request gave up waiting; they are passed over at once.
  *
  * A request waits until `serving` is its ticket, claims it, and on the end of its transaction
- * sets `serving` to the next ticket. Two things keep the queue moving when a ticket's owner is
- * gone: a ticket that is not claimed within {@link TURN_CLAIM_MS} is skipped, and so is one
- * that was claimed more than {@link TURN_LEASE_MS} ago. Both ages are measured by the
- * database's own clock (`$$NOW`), so servers whose clocks differ agree on them.
+ * sets `serving` to the next ticket. While it has the turn it renews `since` every
+ * {@link TURN_BEAT_MS}. Two things keep the queue moving when a ticket's owner is gone: a
+ * ticket that is not claimed within {@link TURN_CLAIM_MS} is skipped, and so is a claimed one
+ * whose `since` is older than {@link TURN_LEASE_MS}. Both ages are measured by the database's
+ * own clock (`$$NOW`), so servers whose clocks differ agree on them.
  *
- * What the queue is not: it is not what keeps numbers unique. If it is ever bypassed (a
- * holder that outlives its lease), two transactions raise the counter at once and MongoDB
- * ends one of them with a write conflict, which `nextSequenceValue` reports as "try again".
+ * What the queue is not: it is not what keeps numbers unique. When it is bypassed (a server
+ * that was passed over although it was still at work, or one that died with its transaction
+ * open, which MongoDB only ends after `transactionLifetimeLimitSeconds`), two transactions
+ * raise the counter at once and MongoDB ends one of them with a write conflict, which
+ * `nextSequenceValue` reports as "try again".
  *
  * Call it before the request's first database operation (the collection's `beforeOperation`
  * hook). A transaction that had already read something when it took its turn can still be
@@ -479,6 +528,7 @@ export async function holdSequenceTurn(req: PayloadRequest, collection: string, 
   }
   held.add(transactionID)
 
+  await indexBuildsSettled(payload, collection)
   const queue = mongoCollection(payload, collection)
   const _id = mongoSequenceId(payload, collection, `lock:${name}`)
   const options = { includeResultMetadata: false, returnDocument: 'after' }
@@ -581,12 +631,21 @@ export async function holdSequenceTurn(req: PayloadRequest, collection: string, 
   }
 
   const heldTicket = ticket
+  // Tells waiting requests that this server is still there. Not kept alive for: a process
+  // that is shutting down does not wait for this timer.
+  const beat = setInterval(() => {
+    void queue
+      .updateOne({ _id, claimed: true, serving: heldTicket }, [{ $set: { since: '$$NOW' } }])
+      .catch(() => undefined)
+  }, TURN_BEAT_MS)
+  beat.unref?.()
   const release = async () => {
+    clearInterval(beat)
     held.delete(transactionID)
     try {
       await pass(heldTicket, { claimed: true })
     } catch (error) {
-      // The turn then passes on when its lease runs out. Requests wait that long at most.
+      // Waiting requests then move the queue on after TURN_LEASE_MS.
       payload.logger.error(`Could not pass on the turn for number series "${name}": ${String(error)}`)
     }
   }

@@ -88,7 +88,9 @@ date is refused with a 400 for every caller.
 invoice that was numbered in 2026 keeps `INV-2026-…` whatever its date says later.
 
 The plugin dates an invoice after it has drawn the number, so within a series a higher number
-has the same or a later `issuedAt`, unless you pass dates yourself.
+has the same or a later `issuedAt`. Two cases differ: dates you pass yourself, and a request that
+was waiting for its number when the year ended. That one keeps the moment it arrived, so that its
+date stays in the year of its number.
 
 ### An explicit number
 
@@ -245,12 +247,13 @@ one server process that creates invoices one after another.
   are served in the order they arrived. A request waits at most 30 seconds and is then refused
   with a 503 that says to try again. If two requests draw at the same moment after all, MongoDB
   ends one of them and the caller gets the same 503. Neither case can give a number twice.
-- **MongoDB, a server that stops while it is drawing.** MongoDB keeps the transaction of a
-  server that died open until `transactionLifetimeLimitSeconds` has passed, 60 seconds by
-  default. Until then no invoice of any series can be numbered; requests are refused with a 503.
-  The queue moves past the dead request after 75 seconds at most, measured on the database's
-  clock, so the clocks of your servers do not have to agree. A request that waits in the queue
-  and whose server stops costs the others 2 seconds.
+- **MongoDB, a server that stops while it has the turn.** The server whose turn it is reports to
+  the queue every second. When it has been silent for 10 seconds, measured on the database's
+  clock (the clocks of your servers do not have to agree), the queue moves on. If the server
+  died in the middle of its transaction, MongoDB keeps that transaction open until
+  `transactionLifetimeLimitSeconds` has passed, 60 seconds by default, and until then every
+  request for a number of the same series is refused with a 503. A request that was still
+  waiting in the queue when its server stopped costs the others 2 seconds.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself

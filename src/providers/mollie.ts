@@ -62,17 +62,13 @@ function mapMollieRefundStatus(mollieStatus: string): Refund['status'] {
 }
 
 /**
- * A Mollie payment or refund as plain data, for storing in `providerData`.
+ * A copy of a Mollie payment or refund's own properties, for storing in `providerData`.
  *
- * `@mollie/api-client` 3 returns class instances that offer `toPlainObject()`. Version 4
- * returns objects without that method (it is not in its types either), so there the object's
- * own properties are copied. Both versions are in the plugin's peer range.
- *
- * The result is `any`, as `toPlainObject()` is in version 3: callers store it as is.
+ * `@mollie/api-client` types its resources strictly, while `providerData` is stored as is,
+ * so the copy is returned as `any`.
  */
 function toPlainData(resource: object): any {
-  const withPlainObject = resource as { toPlainObject?: () => unknown }
-  return typeof withPlainObject.toPlainObject === 'function' ? withPlainObject.toPlainObject() : { ...resource }
+  return { ...resource }
 }
 
 function toProviderRefund(refund: any): ProviderRefund {

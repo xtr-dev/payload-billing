@@ -4,6 +4,32 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## Unreleased
+
+### Breaking: `@mollie/api-client` 3 is no longer supported
+
+The peer range for `@mollie/api-client` was `^3.7.0 || ^4.0.0` and is now `^4.0.0`. This affects
+you only if you use `mollieProvider` and your project has `@mollie/api-client` 3.x installed
+(`pnpm why @mollie/api-client` or `npm ls @mollie/api-client` shows the version).
+
+With 3.x still installed, npm refuses to install the plugin (`ERESOLVE could not resolve`,
+unless you pass `--legacy-peer-deps`) and pnpm installs it with the warning
+`unmet peer @mollie/api-client@^4.0.0: found 3.7.0`. Upgrade the client:
+
+```bash
+pnpm add @mollie/api-client@^4
+```
+
+Nothing changes in how you configure `mollieProvider`. If your own code calls the Mollie client
+directly, read Mollie's
+[migration guide for 4.0.0](https://github.com/mollie/mollie-api-node/blob/master/MIGRATION.md)
+for what changed there.
+
+Why: 3.7.0 is the last 3.x release and it depends on axios `^0.27.2`, which can only resolve to
+axios 0.27.2. That version has open security advisories whose fixes exist only in axios 0.28 and
+later, so a project on client 3.x cannot get them. Client 4.x does not use axios. The plugin is
+developed and tested against 4.x.
+
 ## To 0.15.0
 
 ### Breaking: `stripe` and `@mollie/api-client` are optional peer dependencies

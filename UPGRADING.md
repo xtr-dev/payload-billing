@@ -50,8 +50,17 @@ What you have to do:
 
    In development, where Payload pushes the schema itself, there is nothing to run. On MongoDB
    there is no migration; Payload creates the collection and its unique index on `key` when it
-   starts. Without the migration, creating an invoice fails with the database's error about the
-   missing `issued_at` column.
+   starts.
+
+   Without the migration the invoices collection does not work at all on Postgres and SQLite.
+   Creating an invoice fails with the database's error about the missing `billing_sequences`
+   table, and every read of invoices fails on the missing columns, the list in the admin panel
+   included.
+
+   On SQLite in development, the second start after the upgrade can fail once with
+   `index payload_locked_documents_rels_order_idx already exists`. Payload 3.96.0 does this on
+   SQLite after any collection is added, with or without this plugin. Start again; no data is
+   lost.
 
 2. **Decide whether the new numbers suit you.** To keep the old ones, set
 
@@ -123,8 +132,13 @@ What you have to do:
    | `refunds` | column `tax_amount` |
    | `refunds_tax_breakdown` | new table |
 
-   The `tax_amount` column of `invoices` loses its default of 0. On MongoDB there is nothing to
-   run.
+   No existing column changes: the migration only adds tables and columns, and `tax_amount` of
+   `invoices` keeps its default of 0. On MongoDB there is nothing to run.
+
+   These steps, together with the ones for the invoice numbers above, were run on a database
+   that 0.16.0 had created and filled: SQLite and Postgres with `payload migrate:create` and
+   `payload migrate`, SQLite once more with the schema push of development mode, and MongoDB
+   without any step.
 
 2. **Nothing, if you keep passing `taxAmount` and set no rates.** Your invoices are stored with
    the same `subtotal`, `taxAmount` and `amount` as before.
@@ -142,8 +156,9 @@ What changed in behaviour:
   to recalculate only when `items` was sent too, which left `amount` at the old total. If you
   relied on correcting `amount` yourself after such an update, remove that code.
 - **An invoice created without `taxAmount` and without rates is stored with `taxAmount: 0`**, as
-  before, but the field no longer has a default value in the schema. A `beforeValidate` hook of
-  your own that runs before the plugin's sees `undefined` where it saw `0`.
+  before, and the field keeps its default of 0 in the schema. The plugin sets the 0 itself, in
+  its `beforeValidate` hook: a `beforeValidate` hook of your own that runs before the plugin's
+  sees `null` where it saw `0`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
   the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate.
 - **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates, in the

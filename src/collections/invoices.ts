@@ -354,9 +354,28 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         description: 'Tax amount in cents. Calculated when lines have a tax rate; a figure filled in here replaces the calculated tax',
       },
-      // No `defaultValue`: with one, the hook could not tell an invoice that leaves the tax to
-      // the plugin from one whose host says the tax is 0. The hook stores 0 for an invoice
-      // without rates and without a figure.
+      // The default is the one the column has had since before tax was calculated. It stays
+      // because a changed column default makes Drizzle rebuild the whole `invoices` table on
+      // SQLite, and that rebuild fails for a host upgrading from 0.16.0 (it copies columns the
+      // old table does not have yet). The database keeps the default; Payload never gets to
+      // apply it, see the hook below.
+      defaultValue: 0,
+      hooks: {
+        beforeValidate: [
+          // Tells an invoice that leaves the tax to the plugin from one whose host says the
+          // tax is 0. Payload fills a field the caller did not send with its default before
+          // the collection's hook runs, and the two would then look the same. A field hook
+          // still sees that nothing was sent (`siblingData` holds the raw input), and by
+          // returning `null` it keeps the default out: the collection hook reads `null` as
+          // "no figure from the host" and stores the calculated tax, or 0 without rates.
+          // Only on create and only when there is no source document: an update gets the
+          // stored figure, and a duplicate the figure of the invoice it copies.
+          ({ operation, previousValue, siblingData, value }) =>
+            operation === 'create' && siblingData.taxAmount === undefined && previousValue === undefined
+              ? null
+              : value,
+        ],
+      },
     },
     {
       name: 'taxOverridden',

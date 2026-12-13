@@ -267,6 +267,38 @@ describe('a tax total supplied by the host', () => {
   })
 })
 
+describe('the tax amount column that exists since before tax was calculated', () => {
+  // A changed default on an existing column makes Drizzle rebuild the `invoices` table on
+  // SQLite, and that rebuild fails on a database upgraded from 0.16.0 (`pnpm test:upgrade`
+  // runs that upgrade). So the field keeps the default 0.16.0 gave it, and a field hook keeps
+  // Payload from mistaking that default for a tax figure of the host's.
+  test('keeps its default of 0 in the schema', () => {
+    const field = payload.collections.invoices.config.fields.find(
+      (candidate) => 'name' in candidate && candidate.name === 'taxAmount',
+    )
+    expect(field && 'defaultValue' in field ? field.defaultValue : undefined).toBe(0)
+  })
+
+  test('the default is not a host figure: without taxAmount the tax is calculated', async () => {
+    const invoice = await createInvoice({ items: [{ description: 'Hosting', quantity: 1, taxRate: 21, unitAmount: 10000 }] })
+
+    expect(invoice.taxAmount).toBe(2100)
+    expect(invoice.taxOverridden).toBe(false)
+    expect(rows(invoice)).toHaveLength(1)
+  })
+
+  test('a 0 the caller sends is a host figure', async () => {
+    const invoice = await createInvoice({
+      items: [{ description: 'Hosting', quantity: 1, taxRate: 21, unitAmount: 10000 }],
+      taxAmount: 0,
+    })
+
+    expect(invoice.taxAmount).toBe(0)
+    expect(invoice.taxOverridden).toBe(true)
+    expect(invoice.amount).toBe(10000)
+  })
+})
+
 describe('updates', () => {
   test('a new discount alone recalculates the tax from the stored lines', async () => {
     const invoice = await createInvoice({

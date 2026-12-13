@@ -34,7 +34,7 @@ test('a hostile scenario name chosen on the checkout page renders as text, not m
   const res: Response = await uiEndpoint.handler({ url: `/api/payload-billing/test/payment/${payment.providerId}` })
   const html = await res.text()
 
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map(m => m[1])
   expect(scripts).toHaveLength(1)
 
   // Minimal fake element: only the properties/methods the checkout script touches.

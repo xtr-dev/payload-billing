@@ -38,7 +38,7 @@ test('hostile description and redirectUrl are neutralised in the generated check
   expect(html).not.toContain('<script>alert(2)')
 
   // JS sink: the single inline script block must parse.
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map(m => m[1])
   expect(scripts).toHaveLength(1)
   expect(() => new vm.Script(scripts[0])).not.toThrow()
 
@@ -47,7 +47,7 @@ test('hostile description and redirectUrl are neutralised in the generated check
   expect(scripts[0]).toContain(`providerId: "${payment.providerId}"`)
 })
 
-// session.id is not always the safe test_pay_<timestamp>_<random> id initPayment mints:
+// session.id is not always the safe test_pay_<timestamp>_<random hex> id initPayment mints:
 // the GET handler also builds a session straight from a database row when a payment isn't
 // in the in-memory map yet, using whatever providerId the URL path names. validatePaymentId
 // only checks the 'test_pay_' prefix, so the rest of the id reaches both jsString(session.id)
@@ -90,7 +90,7 @@ test('a hostile session id fetched from the database is neutralised in both sess
 
   expect(html).not.toContain('><b>bold')
 
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map(m => m[1])
   expect(scripts).toHaveLength(1)
   expect(() => new vm.Script(scripts[0])).not.toThrow()
 

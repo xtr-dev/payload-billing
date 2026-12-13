@@ -9,7 +9,7 @@ import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 import { fillReturnToken } from '../utils/returnToken'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { applyProviderRefund } from './refunds'
 import { getServerUrlFromEnv } from './serverUrl'
 import type { Refund } from '../plugin/types/refunds'
@@ -810,8 +810,11 @@ export const testProvider = (testConfig: TestProviderConfig) => {
         throw refusal('Invalid currency: must be a 3-letter ISO code', { path: 'currency' })
       }
 
-      // Generate unique test payment ID
-      const testPaymentId = `test_pay_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+      // The id is the only thing the checkout page and the /test/process endpoint ask for
+      // before they settle the payment, so whoever can guess it can mark the payment paid.
+      // Its random part therefore comes from the system's random source (128 bits), not from
+      // Math.random(), whose output can be predicted from earlier values.
+      const testPaymentId = `test_pay_${Date.now()}_${randomBytes(16).toString('hex')}`
 
       // Create test payment session with redirect URL
       const session: TestPaymentSession = {

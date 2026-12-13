@@ -397,8 +397,9 @@ export const testProvider = (testConfig: TestProviderConfig) => {
 
   // onInit fails the initialization of a production server, but that alone does not keep the
   // endpoints closed: Payload skips onInit for an instance created with `disableOnInit`, and
-  // also when `getPayload` is called again after an initialization that failed, which is what
-  // the next request to a Next.js server does. So each endpoint refuses on its own as well.
+  // Payload 3.93 and older also skip it when `getPayload` is called again after an
+  // initialization that failed, which is what the next request to a Next.js server does (from
+  // 3.94.0 on that call runs onInit again). So each endpoint refuses on its own as well.
   const refuseInProduction = (endpoint: Omit<Endpoint, 'root'>): Omit<Endpoint, 'root'> => ({
     ...endpoint,
     handler: (req) => {

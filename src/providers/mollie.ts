@@ -61,8 +61,22 @@ function mapMollieRefundStatus(mollieStatus: string): Refund['status'] {
   }
 }
 
+/**
+ * A Mollie payment or refund as plain data, for storing in `providerData`.
+ *
+ * `@mollie/api-client` 3 returns class instances that offer `toPlainObject()`. Version 4
+ * returns objects without that method (it is not in its types either), so there the object's
+ * own properties are copied. Both versions are in the plugin's peer range.
+ *
+ * The result is `any`, as `toPlainObject()` is in version 3: callers store it as is.
+ */
+function toPlainData(resource: object): any {
+  const withPlainObject = resource as { toPlainObject?: () => unknown }
+  return typeof withPlainObject.toPlainObject === 'function' ? withPlainObject.toPlainObject() : { ...resource }
+}
+
 function toProviderRefund(refund: any): ProviderRefund {
-  const raw = typeof refund.toPlainObject === 'function' ? refund.toPlainObject() : { ...refund }
+  const raw = toPlainData(refund)
   const status = mapMollieRefundStatus(refund.status)
   return {
     amount: parseAmountFromProvider(refund.amount.value, refund.amount.currency),
@@ -100,10 +114,7 @@ async function syncMolliePayment(
     status === 'succeeded' && (payment.status === 'refunded' || payment.status === 'partially_refunded')
 
   // Update the payment status and provider data
-  // Use toPlainObject if available, otherwise spread the object
-  const providerData = typeof molliePayment.toPlainObject === 'function'
-    ? molliePayment.toPlainObject()
-    : { ...molliePayment }
+  const providerData = toPlainData(molliePayment)
   const outcome = await applyPaymentStatus(
     payload,
     payment.id,
@@ -299,10 +310,7 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
         webhookUrl,
       });
       payment.providerId = molliePayment.id
-      // Use toPlainObject if available, otherwise spread the object (for compatibility with different Mollie client versions)
-      payment.providerData = typeof molliePayment.toPlainObject === 'function'
-        ? molliePayment.toPlainObject()
-        : { ...molliePayment }
+      payment.providerData = toPlainData(molliePayment)
       payment.checkoutUrl = molliePayment._links?.checkout?.href || null
       return payment
     },

@@ -3,7 +3,9 @@
 
   // Knip takes the published entry points from package.json "exports" itself. Added here is the
   // demo app's Payload config, which the `payload` CLI loads through PAYLOAD_CONFIG_PATH.
-  "entry": ["dev/payload.config.ts"],
+  // dev/invoice-pdf-docs-examples.ts is the code of docs/invoice-pdf.md, kept for `pnpm typecheck`
+  // to compile; nothing imports it.
+  "entry": ["dev/payload.config.ts", "dev/invoice-pdf-docs-examples.ts"],
   // Only src/ carries the `!` that keeps it in `knip --production`: that run answers what the
   // published package itself needs, without the demo app and the tests.
   "project": ["src/**/*.ts!", "dev/**/*.{ts,tsx,js,mjs,css}", "*.{js,ts}"],

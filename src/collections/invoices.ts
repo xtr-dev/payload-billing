@@ -11,6 +11,7 @@ import type {
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
+import { validateInvoicePdfOptions } from '../pdf/check'
 import { invoicePdfEndpoint } from '../pdf/endpoint'
 import { extractSlug } from '../plugin/utils'
 import {
@@ -48,6 +49,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
 
   // `null` for `invoiceNumbers: 'timestamp'`, the numbers that need no counter.
   const numbering = resolveInvoiceNumbering(pluginConfig.invoiceNumbers)
+
+  // Throws on an `invoicePdf` time zone, locale or limit that cannot work, so that Payload
+  // stops at startup and not at the first PDF a customer asks for.
+  validateInvoicePdfOptions(pluginConfig.invoicePdf)
 
   /**
    * A timestamp-based number (or, with `prefix: 'DRAFT'`, a draft's placeholder) that no stored

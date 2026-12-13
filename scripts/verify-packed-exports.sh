@@ -87,7 +87,7 @@ node --input-type=module --eval '
   // The provider SDKs are optional peer dependencies, and this consumer has neither. The
   // imports above show that every entry point loads without them. A host that configures a
   // provider without its SDK has to be told which package to install, when Payload starts.
-  for (const peer of ["stripe", "@mollie/api-client"]) {
+  for (const peer of ["stripe", "@mollie/api-client", "pdfmake"]) {
     if (!packageJson.peerDependenciesMeta?.[peer]?.optional) {
       throw new Error(`${peer} must be an optional peer dependency`)
     }
@@ -103,6 +103,23 @@ node --input-type=module --eval '
     if (!message.includes(`needs the "${sdkPackage}" package, which is not installed`)) {
       throw new Error(`The ${provider.key} provider without its SDK should name ${sdkPackage}, but answered: ${message}`)
     }
+  }
+
+  // pdfmake renders the invoice PDFs and is an optional peer dependency too. This consumer does
+  // not have it, and the main entry point loaded above, so nothing imports it at load time.
+  // Rendering without it has to name the package. The loader is reached by its file path
+  // because it is not part of the package exports.
+  const { loadPdfMake } = await import(`./${packageDirectory}/dist/pdf/render.js`)
+  const pdfMessage = await loadPdfMake().then(() => "no error", (error) => error.message)
+  if (!pdfMessage.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
+    throw new Error(`Rendering a PDF without pdfmake should name the package, but answered: ${pdfMessage}`)
+  }
+  // The comments that keep bundlers from following the import have to survive the build:
+  // without them a Next.js host fails to build, or to find the fonts, as render.ts explains.
+  const renderSource = await readFile(join(packageDirectory, "dist/pdf/render.js"), "utf8")
+  const ignoredImports = renderSource.match(/import\(\/\* webpackIgnore: true \*\/ \/\* turbopackIgnore: true \*\/ .pdfmake/g) ?? []
+  if (ignoredImports.length !== 2) {
+    throw new Error(`Expected both pdfmake imports in dist/pdf/render.js to carry the bundler-ignore comments, found ${ignoredImports.length}`)
   }
 
   // The removed subpaths must be rejected by Node rather than resolve to a leftover file.

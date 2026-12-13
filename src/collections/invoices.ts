@@ -11,6 +11,7 @@ import type {
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
+import { invoicePdfEndpoint } from '../pdf/endpoint'
 import { extractSlug } from '../plugin/utils'
 import {
   drawInvoiceNumber,
@@ -441,6 +442,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       group: 'Billing',
       useAsTitle: 'number',
     },
+    // The PDF endpoint exists only with the `invoicePdf` option, and not with `endpoint: false`.
+    ...(pluginConfig.invoicePdf && (pluginConfig.invoicePdf === true || pluginConfig.invoicePdf.endpoint !== false)
+      ? { endpoints: [invoicePdfEndpoint(pluginConfig, invoicesSlug)] }
+      : {}),
     fields,
     hooks: {
       afterChange: [

@@ -119,6 +119,8 @@ From `@xtr-dev/payload-billing`:
 | `billingPlugin` | `config?: BillingPluginConfig` | A Payload plugin | |
 | `calculateInvoiceTotals` | `{ lines, discountAmount?, pricesIncludeTax?, taxAmountOverride? }`. A line is `{ amount, taxRate?, taxCategory?, taxLabel?, taxReason? }` | `{ subtotal, taxAmount, amount, taxBreakdown }`: what the invoices collection would store, see [The stored breakdown](./invoices.md#the-stored-breakdown). Reads no database | |
 | `calculateRefundTax` | `refundAmount`, `invoice: { amount, taxAmount, taxBreakdown }` | `{ taxAmount, taxBreakdown }`, or `null` for an invoice without an amount. See [The tax in a refund](./refunds.md#the-tax-in-a-refund) | |
+| `renderInvoicePdf` | `{ payload` or `req`, `id` or `invoice`, `overrideAccess?`, `user?`, `overrides? }` | `Promise<Buffer>`: the invoice as a PDF, see [Invoice PDFs](./invoice-pdf.md#the-function) | The `invoicePdf` option is not set, `pdfmake` is not installed, or the read of the invoice throws |
+| `defaultInvoicePdfTemplate` | The arguments of a template: `{ view, format, labels, options, payload, req }` | `{ definition, sections }`: the default template's pdfmake document definition and its named parts, see [Replace the template](./invoice-pdf.md#replace-the-template) | |
 | `testProvider` | `config: TestProviderConfig` | A provider, or `undefined` when `enabled` is `false` | |
 | `refundPayment` | `payload`, `{ paymentId, amount?, description?, reason?, metadata?, idempotencyKey? }`. `paymentId` is the payment id | `Promise<Refund>`, see [Issue a refund](./refunds.md#issue-a-refund) | The payment does not exist or is not refundable, the amount is too high, the provider cannot issue refunds, or the key was used for a different refund |
 | `processRefund` | `payload`, `refundId`: the refund id | `Promise<Refund>`. Sends one `pending` refund. A refund that has a `providerId`, is not `pending` or is `manual` is returned unchanged | The refund is not found. That includes a refund created in a transaction that is still open: commit first |
@@ -142,7 +144,7 @@ config, or is `disabled`.
 cannot issue refunds, and `onRefundFailed` is called for it.
 
 Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `PAYMENT_EXPIRY_TASK_SLUG`,
-`TEST_REFUND_SCENARIOS`.
+`TEST_REFUND_SCENARIOS`, `DEFAULT_INVOICE_PDF_LABELS`.
 
 From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)` and
 `getStripeClientSecret(payload, paymentId, { overrideAccess?, req?, user? })`, which returns a
@@ -158,7 +160,10 @@ Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `In
 `CustomerInfoExtractor`, `BillingCollectionAccess`, `InvoiceNumberConfig`,
 `InvoiceNumberFormatArgs`, `InvoiceNumberSeriesArgs`, `TaxConfig`, `TaxCategoryConfig`,
 `InvoiceTaxBreakdownRow`, `TaxableLine`, `TaxBreakdownRow`, `InvoiceTotals`, `InvoiceTotalsInput`,
-`RefundTax`, `RefundTaxSource`, `RefundJobsConfig`, `RefundPaymentArgs`,
+`RefundTax`, `RefundTaxSource`, `InvoicePdfConfig`, `InvoiceSeller`, `InvoicePdfLabels`,
+`InvoicePdfView`, `InvoicePdfLine`, `InvoicePdfTaxRow`, `InvoicePdfFormat`, `InvoicePdfSections`,
+`InvoicePdfTemplate`, `InvoicePdfTemplateArgs`, `InvoicePdfBeforeRenderHook`,
+`InvoicePdfBeforeRenderArgs`, `InvoicePdfContext`, `RenderInvoicePdfArgs`, `RefundJobsConfig`, `RefundPaymentArgs`,
 `RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,

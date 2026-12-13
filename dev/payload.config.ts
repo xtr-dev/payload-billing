@@ -62,6 +62,17 @@ const buildConfigWithSQLite = () => {
     },
     plugins: [
       billingPlugin({
+        // Invoice PDFs at /api/invoices/:id/pdf, so the demo app's build and server cover
+        // the lazily loaded pdfmake.
+        invoicePdf: {
+          footer: 'Demo Studio B.V. · Registration no. 12345678',
+          seller: {
+            name: 'Demo Studio B.V.',
+            address: ['Examplestreet 1', '1000 AA Amsterdam', 'Netherlands'],
+            registrationNumber: '12345678',
+            taxId: 'NL000000000B01',
+          },
+        },
         providers: [
           testProvider({
             enabled: true,

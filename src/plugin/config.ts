@@ -4,6 +4,7 @@ import type { FieldsOverride } from './utils'
 import type { PendingPaymentExpiryConfig, RefundJobsConfig } from './jobs'
 import type { Payload, PayloadRequest } from 'payload'
 import type { Invoice, Payment, PaymentProvider, Refund } from './types/index'
+import type { InvoicePdfConfig } from '../pdf/types'
 
 export const defaults = {
   paymentsCollection: 'payments',
@@ -183,7 +184,7 @@ export interface TaxCategoryConfig {
   rate: number
   /**
    * Why no tax is charged, for a category at 0%: the sentence an invoice has to carry for a
-   * reverse charge, an export or an exemption. Copied to the line, for the invoice layout to print.
+   * reverse charge, an export or an exemption. Copied to the line and printed on the invoice PDF.
    */
   reason?: string
 }
@@ -242,6 +243,14 @@ export interface BillingPluginConfig {
    * (`INV-<unix ms>-<three random digits>`), which are unique but not consecutive.
    */
   invoiceNumbers?: 'timestamp' | InvoiceNumberConfig
+  /**
+   * Invoices as PDF files. Off unless set. `true` or an object adds
+   * `GET /api/<invoices slug>/:id/pdf` and makes `renderInvoicePdf` work; the object sets the
+   * seller's details, labels, locale, colours, hooks or a template of your own. Needs the
+   * `pdfmake` package in your project: it is an optional peer dependency and is loaded when
+   * the first PDF is rendered.
+   */
+  invoicePdf?: boolean | InvoicePdfConfig
   /**
    * Cancel payments that stay `pending`. Off unless set. `true` or an object registers a Payload
    * jobs task that runs `expirePendingPayments` on a schedule: for each payment `pending` longer

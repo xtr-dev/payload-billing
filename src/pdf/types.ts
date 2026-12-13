@@ -1,0 +1,293 @@
+import type { Payload, PayloadRequest } from 'payload'
+// Types only: `pdfmake` is an optional peer dependency and must never be imported for its
+// code from a file the main entry loads. Its types come from `@types/pdfmake`.
+import type { ContentColumns, ContentStack, ContentTable, TDocumentDefinitions, TFontDictionary } from 'pdfmake/interfaces'
+
+import type { Invoice } from '../plugin/types/index'
+
+/** Who issues the invoices: the block a PDF prints opposite the customer. */
+export interface InvoiceSeller {
+  /** Address lines, printed one below the other: street, postal code and city, country. */
+  address?: string[]
+  /** Bank details for customers who pay by transfer. */
+  bank?: {
+    /** The name the account is held in, when it differs from `name`. */
+    accountHolder?: string
+    bic?: string
+    iban?: string
+    /** The bank's name. */
+    name?: string
+  }
+  email?: string
+  /**
+   * The logo, printed above the seller's name: a `data:` URL (PNG or JPEG) or the absolute path
+   * of a PNG or JPEG file on the server. It is scaled to fit 140 × 60 points.
+   */
+  logo?: string
+  /** The legal name. */
+  name: string
+  phone?: string
+  /** Company registration number (chamber of commerce, companies house). */
+  registrationNumber?: string
+  /** Tax or VAT identification number. */
+  taxId?: string
+  website?: string
+}
+
+/**
+ * The texts of the default template. Override any of them through `invoicePdf.labels` to
+ * translate the invoice without replacing the template. `{…}` marks a value the template
+ * fills in.
+ */
+export interface InvoicePdfLabels {
+  bankAccountHolder: string
+  bankName: string
+  bic: string
+  billTo: string
+  /** The customer's tax id in the "bill to" block. */
+  customerTaxId: string
+  description: string
+  discount: string
+  dueDate: string
+  iban: string
+  /** Line under the total when the prices include tax. */
+  includesTax: string
+  /** The document's title. */
+  invoice: string
+  issueDate: string
+  lineTotal: string
+  number: string
+  /** `{page}` and `{pages}`. */
+  page: string
+  /** `{date}`. Printed when the invoice has a `paidAt`. */
+  paidOn: string
+  quantity: string
+  registrationNumber: string
+  /** The seller's tax id. */
+  sellerTaxId: string
+  status: string
+  statuses: Record<Invoice['status'], string>
+  subtotal: string
+  /** The single tax row of an invoice without a breakdown, and the tax column of the lines. */
+  tax: string
+  /** A breakdown row: `{label}` is the rate's label, `{net}` the amount it applies to. */
+  taxOn: string
+  total: string
+  unitPrice: string
+}
+
+/** One line of the invoice, as the template prints it. */
+export interface InvoicePdfLine {
+  description: string
+  quantity: number
+  /** What the line's tax column says: the rate's label, or the rate with a percent sign. `null` without a rate. */
+  taxLabel: null | string
+  taxRate: null | number
+  /** In the currency's smallest unit. */
+  totalAmount: number
+  unitAmount: number
+}
+
+/** One tax rate of the invoice, as the template prints it. */
+export interface InvoicePdfTaxRow {
+  /** The rate's label, or the rate with a percent sign. */
+  label: string
+  netAmount: number
+  rate: number
+  /** Why no tax is charged, when the rate's category says so. */
+  reason: null | string
+  taxAmount: number
+  taxCategory: null | string
+}
+
+/**
+ * An invoice as the template sees it: the stored document reduced to what an invoice prints,
+ * with every optional field settled. Templates and hooks read this and not the raw document,
+ * so a new field of the collection reaches them as a new property here and nothing else moves.
+ * The raw document is there too, as `invoice`, for fields of your own.
+ */
+export interface InvoicePdfView {
+  /** What the customer pays, in the currency's smallest unit. */
+  amount: number
+  currency: string
+  customer: {
+    /** The billing address as lines: street lines, postal code and city, state, country. */
+    address: string[]
+    company: null | string
+    email: null | string
+    name: null | string
+    phone: null | string
+    taxId: null | string
+  }
+  discountAmount: number
+  dueDate: Date | null
+  /** The stored invoice. */
+  invoice: Invoice
+  /** The date of issue: `issuedAt`, or `createdAt` for an invoice from before that field existed. */
+  issueDate: Date | null
+  lines: InvoicePdfLine[]
+  /** Text printed under the totals, from the `notes` option. The invoice's own `notes` field is internal and is not printed. */
+  notes: null | string
+  number: string
+  paidAt: Date | null
+  pricesIncludeTax: boolean
+  seller: InvoiceSeller
+  status: Invoice['status']
+  subtotal: number
+  taxAmount: number
+  /** Net and tax per rate. Empty for an invoice without rates and for one with a tax total of the host's. */
+  taxBreakdown: InvoicePdfTaxRow[]
+  /** The distinct reasons of the breakdown, in order: the sentences an invoice at 0% has to carry. */
+  taxReasons: string[]
+}
+
+/** Formatters for the invoice's currency, locale and time zone. */
+export interface InvoicePdfFormat {
+  /** A date in the invoice's locale and time zone; an empty string for `null`. */
+  date: (value: Date | null) => string
+  /** Fills the `{…}` places of a label. */
+  label: (template: string, values: Record<string, number | string>) => string
+  /** An amount in the currency's smallest unit, as text with the currency (`€ 1.234,56`). */
+  money: (amount: number) => string
+  /** A quantity or rate in the invoice's locale. */
+  number: (value: number) => string
+}
+
+/**
+ * The named parts of the default template's definition. They are the same objects that sit in
+ * `definition.content`, so a hook that changes one changes the document.
+ */
+export interface InvoicePdfSections {
+  /** Customer block on the left, invoice number and dates on the right. */
+  details: ContentColumns
+  /** Title on the left, seller block on the right. */
+  header: ContentColumns
+  /**
+   * The lines table. `table.body[0]` is the header row; `table.body[i + 1]` is `view.lines[i]`.
+   * Add a column by adding a width to `table.widths` and a cell to every row.
+   */
+  lines: ContentTable
+  /** Notes, tax reasons and bank details under the totals. Push your own paragraphs here. */
+  remarks: ContentStack
+  /**
+   * The totals table: two cells per row, label and amount. The last row is the total, unless
+   * the prices include tax, in which case the tax rows follow it.
+   */
+  totals: ContentTable
+}
+
+/** What a template function receives. */
+export interface InvoicePdfTemplateArgs {
+  format: InvoicePdfFormat
+  labels: InvoicePdfLabels
+  /** The options of `invoicePdf` that concern the look, with their defaults filled in. */
+  options: {
+    colors: Required<NonNullable<InvoicePdfConfig['colors']>>
+    font: string
+    footer: null | string
+    pageSize: 'A4' | 'LETTER'
+  }
+  payload: Payload
+  req: PayloadRequest
+  view: InvoicePdfView
+}
+
+/** A template: builds the pdfmake document definition for one invoice. */
+export type InvoicePdfTemplate = (args: InvoicePdfTemplateArgs) => Promise<TDocumentDefinitions> | TDocumentDefinitions
+
+/** What a `beforeRender` hook receives. */
+export interface InvoicePdfBeforeRenderArgs extends InvoicePdfTemplateArgs {
+  /** The document definition so far. Change it in place, or return a new one. */
+  definition: TDocumentDefinitions
+  /** The stored invoice, the same object as `view.invoice`. */
+  invoice: Invoice
+  /**
+   * The named parts of the default template. Empty when `template` replaced the default
+   * template, which has parts of its own.
+   */
+  sections: Partial<InvoicePdfSections>
+}
+
+/**
+ * Changes the document before it is rendered. Return the definition to use, or nothing to keep
+ * the one that was passed (changed in place or not).
+ */
+export type InvoicePdfBeforeRenderHook = (
+  args: InvoicePdfBeforeRenderArgs,
+) => Promise<TDocumentDefinitions | void> | TDocumentDefinitions | void
+
+/** What the functions of the `invoicePdf` option that depend on the invoice are called with. */
+export interface InvoicePdfContext {
+  invoice: Invoice
+  payload: Payload
+  req: PayloadRequest
+}
+
+/** The plugin's `invoicePdf` option. */
+export interface InvoicePdfConfig {
+  /** Colours of the default template, as CSS hex values. */
+  colors?: {
+    /** The title, the table header's line and the total. Default `#0f172a`. */
+    accent?: string
+    /** Rules between table rows. Default `#e2e8f0`. */
+    line?: string
+    /** Labels and the footer. Default `#64748b`. */
+    muted?: string
+    /** Body text. Default `#1e293b`. */
+    text?: string
+  }
+  /**
+   * `GET /api/<invoices slug>/:id/pdf`, which answers with the PDF for whoever may read the
+   * invoice. Default `true`; `false` leaves only `renderInvoicePdf`.
+   */
+  endpoint?: boolean
+  /**
+   * The download's file name, without `.pdf`. Default: `invoice-<number>`. Characters that
+   * cannot be in a file name are replaced.
+   */
+  filename?: (context: InvoicePdfContext) => string
+  /**
+   * The font family of the document. Default `Roboto`, which pdfmake ships: Latin, Greek and
+   * Cyrillic. For another script, add a family to `fonts` and name it here.
+   */
+  font?: string
+  /**
+   * Font families besides Roboto, in pdfmake's form: per family the absolute paths of the
+   * TTF files for `normal`, `bold`, `italics` and `bolditalics`.
+   */
+  fonts?: TFontDictionary
+  /** Text at the bottom of every page, next to the page number. */
+  footer?: ((context: InvoicePdfContext) => Promise<string> | string) | string
+  hooks?: {
+    /**
+     * Called in order with the document definition, after the template built it and before it
+     * is rendered. See {@link InvoicePdfBeforeRenderHook}.
+     */
+    beforeRender?: InvoicePdfBeforeRenderHook[]
+  }
+  /** Texts of the default template, merged over the English defaults. */
+  labels?: { statuses?: Partial<InvoicePdfLabels['statuses']> } & Partial<Omit<InvoicePdfLabels, 'statuses'>>
+  /** BCP 47 locale for amounts, numbers and dates. Default `en`. */
+  locale?: string
+  /**
+   * Text printed under the totals: payment terms, a thank-you. The invoice's own `notes` field
+   * holds internal notes and is not printed; return it from here if yours are meant for the
+   * customer.
+   */
+  notes?: ((context: InvoicePdfContext) => null | Promise<null | string | undefined> | string | undefined) | string
+  /** Default `A4`. */
+  pageSize?: 'A4' | 'LETTER'
+  /**
+   * Who issues the invoices. An object, or a function for details kept elsewhere (a Payload
+   * global, a tenant document). Without it the invoice has no seller block.
+   */
+  seller?: ((context: InvoicePdfContext) => InvoiceSeller | Promise<InvoiceSeller>) | InvoiceSeller
+  /**
+   * Replaces the default template. Receives the invoice view and returns a pdfmake document
+   * definition. `labels`, `colors`, `pageSize` and `footer` are passed along for the template
+   * to use or ignore; the `beforeRender` hooks still run on the result.
+   */
+  template?: InvoicePdfTemplate
+  /** IANA time zone for the dates. Default: `invoiceNumbers.timeZone`, or `UTC`. */
+  timeZone?: string
+}

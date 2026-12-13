@@ -225,7 +225,7 @@ billingPlugin({
 |---|---|
 | `rate` | Percent, from 0 to 100, with at most four decimals: `21`, `5.5`, `9.975` |
 | `label` | What the invoice prints for the rate. Optional; without it the percentage is printed |
-| `reason` | Why no tax is charged, for a category at 0%: reverse charge, export, exemption. Optional. It is stored with the invoice, for your invoice layout to print |
+| `reason` | Why no tax is charged, for a category at 0%: reverse charge, export, exemption. Optional. It is stored with the invoice and printed on the [PDF](./invoice-pdf.md) |
 
 The keys (`high`, `reverse`) are examples. A line names a category by its key:
 

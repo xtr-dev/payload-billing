@@ -156,8 +156,9 @@ What changed in behaviour:
   to recalculate only when `items` was sent too, which left `amount` at the old total. If you
   relied on correcting `amount` yourself after such an update, remove that code.
 - **An invoice created without `taxAmount` and without rates is stored with `taxAmount: 0`**, as
-  before, but the field no longer has a default value in the schema. A `beforeValidate` hook of
-  your own that runs before the plugin's sees `undefined` where it saw `0`.
+  before, and the field keeps its default of 0 in the schema. The plugin sets the 0 itself, in
+  its `beforeValidate` hook: a `beforeValidate` hook of your own that runs before the plugin's
+  sees `null` where it saw `0`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
   the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate.
 - **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates, in the

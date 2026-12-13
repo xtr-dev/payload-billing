@@ -62,6 +62,11 @@ export const resolveLineTax = (
   categories: Record<string, TaxCategoryConfig>,
 ): InvoiceLine[] =>
   items.map((item, index) => {
+    // A category that is not text (a number, an object) is a mistake in the request. Dropping
+    // it would store the line without tax and answer as if all were well.
+    if (item.taxCategory !== null && item.taxCategory !== undefined && typeof item.taxCategory !== 'string') {
+      throw refusal('Tax category must be the key of a tax category, as text', { path: `items.${index}.taxCategory` })
+    }
     const taxCategory = typeof item.taxCategory === 'string' && item.taxCategory.trim() !== '' ? item.taxCategory.trim() : null
 
     if (taxCategory !== null) {

@@ -254,6 +254,11 @@ one server process that creates invoices one after another.
   `transactionLifetimeLimitSeconds` has passed, 60 seconds by default, and until then every
   request for a number of the same series is refused with a 503. A request that was still
   waiting in the queue when its server stopped costs the others 2 seconds.
+- **MongoDB, a transaction that is never ended.** A request that keeps the turn for more than
+  65 seconds is passed in the same way. MongoDB has ended its transaction by then (after
+  `transactionLifetimeLimitSeconds`), so this is code that opened a transaction, created an
+  invoice in it and never committed or rolled back. Until it is passed, other requests wait and
+  are refused with a 503 after 30 seconds.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself

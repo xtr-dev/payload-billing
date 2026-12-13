@@ -456,6 +456,15 @@ const TURN_BEAT_MS = 1_000
  */
 const TURN_LEASE_MS = 10_000
 /**
+ * How long a request reports that it still has the turn, in milliseconds. After that it falls
+ * silent and is passed like a server that stopped. MongoDB ends a transaction that is older
+ * than `transactionLifetimeLimitSeconds`, 60 seconds by default, without telling the server
+ * that opened it, so a request that still has the turn after this long is one whose
+ * transaction is gone (host code that never ended it, for example). Without this limit such a
+ * request would keep every other one waiting for as long as its server runs.
+ */
+const TURN_HOLD_LIMIT_MS = 65_000
+/**
  * How long the queue waits for the request with the next ticket to take its turn before it is
  * skipped, in milliseconds. A waiting request looks every {@link TURN_POLL_MS}, so only one
  * that is gone (timed out, or its server stopped) or whose server is blocked for seconds
@@ -537,7 +546,7 @@ const heldTurns = new WeakMap<Payload, Set<number | string>>()
  *
  * A request waits until `serving` is its ticket, claims it, and on the end of its transaction
  * sets `serving` to the next ticket. While it has the turn it renews `since` every
- * {@link TURN_BEAT_MS}. Two things keep the queue moving when a ticket's owner is gone: a
+ * {@link TURN_BEAT_MS}, for at most {@link TURN_HOLD_LIMIT_MS}. Two things keep the queue moving when a ticket's owner is gone: a
  * ticket that is not claimed within {@link TURN_CLAIM_MS} is skipped, and so is a claimed one
  * whose `since` is older than {@link TURN_LEASE_MS}. Both ages are measured by the database's
  * own clock (`$$NOW`), so servers whose clocks differ agree on them.
@@ -675,7 +684,12 @@ export async function holdSequenceTurn(req: PayloadRequest, collection: string, 
   const heldTicket = ticket
   // Tells waiting requests that this server is still there. Not kept alive for: a process
   // that is shutting down does not wait for this timer.
+  const claimedAt = Date.now()
   const beat = setInterval(() => {
+    if (Date.now() - claimedAt > TURN_HOLD_LIMIT_MS) {
+      clearInterval(beat)
+      return
+    }
     void queue
       .updateOne({ _id, claimed: true, serving: heldTicket }, [{ $set: { since: '$$NOW' } }])
       .catch(() => undefined)

@@ -22,6 +22,8 @@ import {
   resolveInvoiceNumbering,
 } from '../utils/invoiceNumber'
 import { holdSequenceTurn } from '../utils/sequence'
+import { calculateInvoiceTotals, hasTaxInfo } from '../utils/tax'
+import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxFields'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
@@ -40,6 +42,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
   const sequencesSlug = pluginConfig.collections?.sequences ?? defaults.sequencesCollection
+
+  const taxCategories = validateTaxCategories(pluginConfig)
 
   // `null` for `invoiceNumbers: 'timestamp'`, the numbers that need no counter.
   const numbering = resolveInvoiceNumbering(pluginConfig.invoiceNumbers)
@@ -280,9 +284,51 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             width: '20%',
           },
         },
+        {
+          name: 'taxCategory',
+          type: 'text',
+          admin: {
+            description: 'Key of a tax category from the plugin options. Sets the rate, label and reason of this line',
+            width: '25%',
+          },
+        },
+        {
+          name: 'taxRate',
+          type: 'number',
+          admin: {
+            description: 'Tax rate in percent, for a line without a category. With a category: the rate that was applied',
+            width: '25%',
+          },
+          max: 100,
+          min: 0,
+        },
+        {
+          name: 'taxLabel',
+          type: 'text',
+          admin: {
+            description: 'What the invoice prints for this rate',
+            width: '25%',
+          },
+        },
+        {
+          name: 'taxReason',
+          type: 'text',
+          admin: {
+            description: 'Why no tax is charged (reverse charge, export, exempt)',
+            width: '25%',
+          },
+        },
       ],
       minRows: 1,
       required: true,
+    },
+    {
+      name: 'pricesIncludeTax',
+      type: 'checkbox',
+      admin: {
+        description: 'The unit amounts and the discount include tax. The net amounts are then derived from them',
+      },
+      defaultValue: false,
     },
     {
       name: 'subtotal',
@@ -305,15 +351,26 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'taxAmount',
       type: 'number',
       admin: {
-        description: 'Tax amount in cents',
+        description: 'Tax amount in cents. Calculated when lines have a tax rate; a figure filled in here replaces the calculated tax',
       },
-      defaultValue: 0,
+      // No `defaultValue`: with one, the hook could not tell an invoice that leaves the tax to
+      // the plugin from one whose host says the tax is 0. The hook stores 0 for an invoice
+      // without rates and without a figure.
     },
+    {
+      name: 'taxOverridden',
+      type: 'checkbox',
+      admin: {
+        description: 'The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again',
+      },
+      defaultValue: false,
+    },
+    taxBreakdownField('Net and tax per tax category or rate, after discount. Calculated from the lines; empty when no line has a rate or the tax amount was filled in by hand'),
     {
       name: 'amount',
       type: 'number',
       admin: {
-        description: 'Total amount (subtotal − discount + tax)',
+        description: 'Total amount: subtotal − discount + tax, or subtotal − discount when the prices include tax',
         readOnly: true,
       },
     },
@@ -579,7 +636,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         },
       ] satisfies CollectionBeforeOperationHook[],
       beforeValidate: [
-        ({ data }) => {
+        ({ data, operation, originalDoc }) => {
           if (!data) {return}
 
           // With a customer collection an invoice is billed either to a customer record or to a
@@ -596,32 +653,87 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('Customer name and email are required')
           }
 
-          if (data && data.items && Array.isArray(data.items)) {
-            // Calculate totals for each line item
-            data.items = data.items.map((item) => ({
-              ...item,
-              totalAmount: (item.quantity || 0) * (item.unitAmount || 0),
-            }))
-
-            // Calculate subtotal
-            data.subtotal = data.items.reduce(
-              (sum: number, item) => sum + (item.totalAmount || 0),
-              0
-            )
-
-            // A discount is one invoice-level figure, like the tax, so the lines keep showing the
-            // undiscounted prices and the invoice can print the discount as its own row. It may
-            // not exceed the subtotal: a larger discount would turn the invoice into a credit,
-            // which no payment provider can collect. A negative value is left to the field's
-            // `min: 0` validation, which reports it as a field error.
-            const discountAmount = data.discountAmount || 0
-            if (discountAmount > (data.subtotal || 0)) {
-              throw refusal('Discount cannot exceed the invoice subtotal', { path: 'discountAmount' })
-            }
-
-            // Calculate total amount
-            data.amount = (data.subtotal || 0) - discountAmount + (data.taxAmount || 0)
+          // The totals are calculated again whenever the write touches something they depend
+          // on. An update that sends only some of those fields (a new discount, say) is
+          // completed from the stored invoice, so the stored totals always agree with the
+          // stored lines.
+          const totalsFields = ['items', 'discountAmount', 'taxAmount', 'pricesIncludeTax', 'taxOverridden', 'taxBreakdown'] as const
+          if (!totalsFields.some((field) => data[field] !== undefined)) {
+            return
           }
+          const storedItems = originalDoc?.items
+          const sentItems = Array.isArray(data.items) ? data.items : undefined
+          if (!sentItems && !Array.isArray(storedItems)) {
+            // No lines at all: the `items` field's own `required` validation reports it.
+            return
+          }
+
+          // Lines that are sent get their line total and their tax fields settled. Stored
+          // lines that are not sent are used as they are.
+          const items = sentItems
+            ? resolveLineTax(
+                sentItems.map((item) => ({ ...item, totalAmount: (item.quantity || 0) * (item.unitAmount || 0) })),
+                storedItems,
+                taxCategories,
+              )
+            : (storedItems ?? [])
+          if (sentItems) {
+            data.items = items
+          }
+
+          const subtotal = items.reduce((sum: number, item) => sum + (item.totalAmount || 0), 0)
+
+          // A discount is one invoice-level figure, so the lines keep showing the undiscounted
+          // prices and the invoice can print the discount as its own row. It may not exceed the
+          // subtotal: a larger discount would turn the invoice into a credit, which no payment
+          // provider can collect. A negative value is left to the field's `min: 0` validation,
+          // which reports it as a field error.
+          const discountAmount = (data.discountAmount !== undefined ? data.discountAmount : originalDoc?.discountAmount) || 0
+          if (discountAmount > subtotal) {
+            throw refusal('Discount cannot exceed the invoice subtotal', { path: 'discountAmount' })
+          }
+
+          // Whose figure the tax is. Without a rate on any line it is the host's, as it always
+          // was. With rates the plugin calculates it, unless the host supplies a figure:
+          // - on create, a `taxAmount` in the data is the host's figure;
+          // - on update, a `taxAmount` that differs from the stored one is, and so is a stored
+          //   figure that was the host's already. The admin panel sends every field back, so a
+          //   `taxAmount` equal to the stored one says nothing.
+          // Sending `taxAmount: null`, or unticking `taxOverridden`, returns to the calculated tax.
+          const rated = items.some(hasTaxInfo)
+          const storedTax = originalDoc?.taxAmount ?? null
+          const sentTax = data.taxAmount
+          let overridden: boolean
+          if (operation === 'create') {
+            overridden = typeof sentTax === 'number'
+          } else if (sentTax === null || (data.taxOverridden === false && originalDoc?.taxOverridden === true)) {
+            overridden = false
+          } else if (typeof sentTax === 'number' && sentTax !== storedTax) {
+            overridden = true
+          } else {
+            overridden = (data.taxOverridden ?? originalDoc?.taxOverridden) === true
+          }
+          const hostTax = typeof sentTax === 'number' ? sentTax : (storedTax ?? 0)
+
+          const totals = calculateInvoiceTotals({
+            discountAmount,
+            lines: items.map((item) => ({
+              amount: item.totalAmount || 0,
+              taxCategory: item.taxCategory,
+              taxLabel: item.taxLabel,
+              taxRate: item.taxRate,
+              taxReason: item.taxReason,
+            })),
+            pricesIncludeTax: (data.pricesIncludeTax !== undefined ? data.pricesIncludeTax : originalDoc?.pricesIncludeTax) === true,
+            // Without rates the host's figure is the only tax there is.
+            taxAmountOverride: !rated || overridden ? hostTax : undefined,
+          })
+
+          data.subtotal = totals.subtotal
+          data.taxAmount = totals.taxAmount
+          data.taxOverridden = rated && overridden
+          data.taxBreakdown = totals.taxBreakdown
+          data.amount = totals.amount
         },
       ] satisfies CollectionBeforeValidateHook<Invoice>[],
     },

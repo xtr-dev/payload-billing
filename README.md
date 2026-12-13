@@ -34,7 +34,8 @@ The three providers do not support the same things:
 | Refund documents for refunds made at the provider | Not applicable | Yes | No, only the payment's status changes |
 
 It does not do subscriptions or recurring billing, Stripe Checkout sessions, refunds through
-Stripe, partial payments of an invoice, tax calculation, invoice PDFs or emails. It ships no React
+Stripe, partial payments of an invoice, invoice PDFs or emails. It calculates tax from the rates you
+put on the lines, and does not decide which rate applies or check tax ids. It ships no React
 components and no frontend apart from the test provider's checkout page.
 
 ```typescript
@@ -506,13 +507,20 @@ const invoice = await payload.create({
   collection: 'invoices',
   data: {
     // status, currency, customerInfo and billingAddress as in the quick start
-    items: [{ description: 'Website development', quantity: 40, unitAmount: 15000 }],
+    items: [{ description: 'Website development', quantity: 40, unitAmount: 15000, taxRate: 21 }],
     discountAmount: 50000, // at most the subtotal
-    taxAmount: 115500, // the plugin does not calculate tax
   },
 })
-// invoice.subtotal is 600000, invoice.amount is 600000 - 50000 + 115500 = 665500
+// invoice.subtotal is 600000
+// invoice.taxAmount is 115500: 21% of 600000 - 50000
+// invoice.amount is 600000 - 50000 + 115500 = 665500
 ```
+
+- **The plugin calculates tax from the rates on the lines.** A line takes a `taxRate` in percent,
+  or a `taxCategory` that you named once in the plugin's `tax` option. Prices can include tax
+  (`pricesIncludeTax`), and the invoice stores net and tax per rate in `taxBreakdown`. An invoice
+  without rates keeps the `taxAmount` you pass. See
+  [Tax](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#tax).
 
 - **A payment marks its invoice paid only when it covers it.** Set `payment.invoice`. When that
   payment becomes `succeeded`, the invoice becomes `paid` and gets a `paidAt`, provided the
@@ -675,7 +683,8 @@ The `docs` folder is not in the npm package. The links go to GitHub.
 - [Providers](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md): options,
   endpoints and scenarios of each provider, the server URL, custom providers.
 - [Invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md): invoice
-  numbers, the date of issue, drafts, and what a series without gaps needs.
+  numbers, the date of issue, drafts, what a series without gaps needs, and tax: categories,
+  prices including or excluding tax, rounding and the breakdown per rate.
 - [Refunds](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md): issuing,
   recording and following refunds, refund hooks and jobs.
 - [Configuration](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md): all

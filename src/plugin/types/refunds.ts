@@ -1,4 +1,5 @@
 import type { Id } from './id'
+import type { InvoiceTaxBreakdownRow } from './invoices'
 import type { Payment } from './payments'
 
 export interface Refund {
@@ -29,6 +30,14 @@ export interface Refund {
    * ISO 4217 currency code (e.g., USD, EUR)
    */
   currency: string;
+  /**
+   * How much of `amount` is tax, in cents. In proportion to the refunded invoice unless supplied
+   */
+  taxAmount?: number | null;
+  /**
+   * The refunded amount per tax category or rate: net and tax
+   */
+  taxBreakdown?: InvoiceTaxBreakdownRow[] | null;
   /**
    * Reason for the refund
    */

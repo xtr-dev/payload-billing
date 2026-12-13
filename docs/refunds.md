@@ -135,6 +135,34 @@ Clearing `manual` on a pending refund releases it to be sent. Anyone who can upd
 that, so if not all staff may pay out refunds, restrict `manual` and `providerId` with field
 access through `collections.refunds.extend`.
 
+## The tax in a refund
+
+A refund stores how much of its `amount` is tax:
+
+- `taxAmount`: the tax part in cents.
+- `taxBreakdown`: the refunded amount per tax rate, as rows of `netAmount` and `taxAmount`, in the
+  form of the invoice's [breakdown](./invoices.md#the-stored-breakdown).
+
+The plugin fills both when the refund is created, from the invoice that the refunded payment is
+linked to:
+
+- **The invoice has a breakdown.** The refund is spread over the invoice's rates in proportion to
+  each rate's amount including tax, in whole cents that add up to the refund. Within a rate, the
+  tax part is that rate's share of tax. A refund of the whole invoice gets exactly the invoice's
+  breakdown.
+- **The invoice has one tax figure** (no rates on its lines, or a `taxAmount` you supplied). The
+  refund's `taxAmount` is the same share of that figure, and `taxBreakdown` is empty.
+- **The payment has no invoice.** Both stay empty.
+
+A refund of 94.52 for an invoice of 189.04 with rows of 114.09 at 21%, 51.38 at 9% and 23.57 at
+0% is split 57.05 / 25.69 / 11.78, of which 9.90 and 2.12 are tax: `taxAmount` is 1202.
+
+To record another split, pass `taxAmount` (and `taxBreakdown` if you have one) when you create the
+refund document. The plugin then calculates nothing. `refundPayment` takes no tax arguments; a
+refund it creates always follows the invoice.
+
+The split is settled when the refund is created and is not changed afterwards.
+
 ## Refund hooks
 
 The plugin's `hooks` option holds refund hooks only. They are separate from Payload's collection

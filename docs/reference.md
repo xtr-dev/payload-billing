@@ -38,11 +38,14 @@ units for currencies without decimals such as JPY.
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |
 | `status` | `draft` (default), `open`, `paid`, `void`, `uncollectible` |
 | `currency` | ISO 4217 code. Defaults to `USD` |
-| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is at least 1, `unitAmount` at least 0. `totalAmount` is calculated |
+| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is at least 1, `unitAmount` at least 0. `totalAmount` is calculated. Optional per line: `taxCategory` (a key of the `tax.categories` option) or `taxRate` (percent), with `taxLabel` and `taxReason`. See [Tax](./invoices.md#tax) |
+| `pricesIncludeTax` | Whether `unitAmount` and `discountAmount` include tax. Defaults to `false` |
 | `subtotal` | Sum of the items' `totalAmount`. Calculated |
 | `discountAmount` | From 0 up to `subtotal`. Defaults to 0 |
-| `taxAmount` | Defaults to 0 |
-| `amount` | `subtotal` - `discountAmount` + `taxAmount`. Calculated |
+| `taxAmount` | Calculated when lines have a tax rate. Otherwise the figure you pass, or 0 |
+| `taxOverridden` | `true` when lines have a rate and you supplied `taxAmount` yourself. See [Your own tax amount](./invoices.md#your-own-tax-amount) |
+| `taxBreakdown` | Rows of `{ taxCategory, rate, label, reason, netAmount, taxAmount }`, one per tax rate, after discount. Calculated. Empty without rates and with your own `taxAmount` |
+| `amount` | `subtotal` - `discountAmount` + `taxAmount`, or `subtotal` - `discountAmount` with `pricesIncludeTax`. Calculated |
 | `dueDate` | Defaults to 30 days after creation |
 | `paidAt` | Set when the status becomes `paid`, or when a payment arrives for a `void` or `uncollectible` invoice. Shown in the admin panel when the invoice is paid or has a value here |
 | `payment` | The payment that paid the invoice. Set when a payment that covers the invoice becomes `succeeded`, by whatever route: a provider webhook, `syncPaymentFromProvider`, the test provider, or your own update of the payment. Shown in the admin panel when the invoice is paid or has a payment |
@@ -97,6 +100,7 @@ GraphQL. See [What each database guarantees](./invoices.md#what-each-database-gu
 | `payment` | Required |
 | `amount`, `currency` | Required when recording. For a refund the plugin sends, they default to the refundable remainder and the payment's currency |
 | `status` | `pending` (default), `processing`, `succeeded`, `failed`, `canceled` |
+| `taxAmount`, `taxBreakdown` | How much of `amount` is tax, in total and per tax rate. Filled on create from the invoice of the refunded payment unless you pass them, see [The tax in a refund](./refunds.md#the-tax-in-a-refund) |
 | `reason` | `duplicate`, `fraudulent`, `requested_by_customer`, `other` |
 | `providerId` | The provider refund id. Unique. Set when the provider accepts the refund, or by you to record one |
 | `idempotencyKey` | Unique. Generated for a refund the plugin sends, unless given. Sent to the provider |
@@ -113,6 +117,8 @@ From `@xtr-dev/payload-billing`:
 | Function | Arguments | Returns | Throws when |
 |---|---|---|---|
 | `billingPlugin` | `config?: BillingPluginConfig` | A Payload plugin | |
+| `calculateInvoiceTotals` | `{ lines, discountAmount?, pricesIncludeTax?, taxAmountOverride? }`. A line is `{ amount, taxRate?, taxCategory?, taxLabel?, taxReason? }` | `{ subtotal, taxAmount, amount, taxBreakdown }`: what the invoices collection would store, see [The stored breakdown](./invoices.md#the-stored-breakdown). Reads no database | |
+| `calculateRefundTax` | `refundAmount`, `invoice: { amount, taxAmount, taxBreakdown }` | `{ taxAmount, taxBreakdown }`, or `null` for an invoice without an amount. See [The tax in a refund](./refunds.md#the-tax-in-a-refund) | |
 | `testProvider` | `config: TestProviderConfig` | A provider, or `undefined` when `enabled` is `false` | |
 | `refundPayment` | `payload`, `{ paymentId, amount?, description?, reason?, metadata?, idempotencyKey? }`. `paymentId` is the payment id | `Promise<Refund>`, see [Issue a refund](./refunds.md#issue-a-refund) | The payment does not exist or is not refundable, the amount is too high, the provider cannot issue refunds, or the key was used for a different refund |
 | `processRefund` | `payload`, `refundId`: the refund id | `Promise<Refund>`. Sends one `pending` refund. A refund that has a `providerId`, is not `pending` or is `manual` is returned unchanged | The refund is not found. That includes a refund created in a transaction that is still open: commit first |
@@ -150,7 +156,9 @@ From `@xtr-dev/payload-billing/mollie`: `mollieProvider(config)`.
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
 `CustomerInfoExtractor`, `BillingCollectionAccess`, `InvoiceNumberConfig`,
-`InvoiceNumberFormatArgs`, `InvoiceNumberSeriesArgs`, `RefundJobsConfig`, `RefundPaymentArgs`,
+`InvoiceNumberFormatArgs`, `InvoiceNumberSeriesArgs`, `TaxConfig`, `TaxCategoryConfig`,
+`InvoiceTaxBreakdownRow`, `TaxableLine`, `TaxBreakdownRow`, `InvoiceTotals`, `InvoiceTotalsInput`,
+`RefundTax`, `RefundTaxSource`, `RefundJobsConfig`, `RefundPaymentArgs`,
 `RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,

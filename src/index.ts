@@ -1,7 +1,9 @@
 
 export { billingPlugin } from './plugin/index'
-export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs } from './plugin/config'
-export type { Invoice, Payment, Refund } from './plugin/types/index'
+export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, TaxCategoryConfig, TaxConfig } from './plugin/config'
+export type { Invoice, InvoiceTaxBreakdownRow, Payment, Refund } from './plugin/types/index'
+export { calculateInvoiceTotals, calculateRefundTax } from './utils/tax'
+export type { InvoiceTotals, InvoiceTotalsInput, RefundTax, RefundTaxSource, TaxableLine, TaxBreakdownRow } from './utils/tax'
 export type { BillingCollectionAccess } from './collections/access'
 export type { PaymentProvider, ProviderData, InitPayment, ProviderRefund, ProviderRefundRequest } from './providers/types'
 export { refundPayment, processRefund, processPendingRefunds, syncPaymentRefunds, syncOpenRefunds } from './refunds'

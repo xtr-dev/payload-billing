@@ -150,6 +150,27 @@ What changed in behaviour:
   proportions of the invoice. See
   [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
 
+### Breaking: `MollieProviderConfig` is exported from `/mollie` only
+
+The main entry no longer exports the type `MollieProviderConfig`. Change the import:
+
+```typescript
+// before
+import type { MollieProviderConfig } from '@xtr-dev/payload-billing'
+// after
+import type { MollieProviderConfig } from '@xtr-dev/payload-billing/mollie'
+```
+
+To find it, search your project for `MollieProviderConfig`, or run `tsc`: an import that was
+not changed fails with
+`Module '"@xtr-dev/payload-billing"' has no exported member 'MollieProviderConfig'`.
+`mollieProvider` was already imported from `/mollie` and does not change.
+
+The type is defined by `@mollie/api-client`, an optional peer dependency. With it gone, the main
+entry's type declarations import no optional package, so a project without the Mollie client
+that type-checks with `skipLibCheck: false` no longer gets `Cannot find module
+'@mollie/api-client'` from the plugin.
+
 ### New: invoice PDFs, with `pdfmake` as an optional peer dependency
 
 Nothing changes until you set the new `invoicePdf` option. The one schema change that belongs

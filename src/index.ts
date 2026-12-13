@@ -48,5 +48,11 @@ export { TEST_REFUND_SCENARIOS } from './providers/test'
 // Mollie and Stripe providers are optional - import from separate entry points:
 // import { mollieProvider } from '@xtr-dev/payload-billing/mollie'
 // import { stripeProvider } from '@xtr-dev/payload-billing/stripe'
+//
+// `MollieProviderConfig` is exported from the /mollie entry point only. It is defined in terms
+// of a type of `@mollie/api-client`, an optional peer dependency, and the declarations of
+// this entry point must import no optional package: a host without it that type-checks with
+// `skipLibCheck: false` would get "Cannot find module" from the plugin's `.d.ts` files.
+// `StripeProviderConfig` is made of plain strings and needs nothing from the `stripe` package.
+// `pnpm test:pack` holds both.
 export type { StripeProviderConfig } from './providers/stripe'
-export type { MollieProviderConfig } from './providers/mollie'

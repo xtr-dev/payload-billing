@@ -141,36 +141,47 @@ node --input-type=module --eval '
   }
 '
 
-# The types of the main entry must not need pdfmake's types. A host that renders no PDFs has
-# neither pdfmake nor @types/pdfmake, and with `skipLibCheck: false` TypeScript checks the
-# declaration files of its dependencies: one import of "pdfmake/interfaces" reachable from the
-# main entry would be an error in that host. So a host file that imports the main entry is
-# type-checked here with skipLibCheck off, and two things are required: TypeScript loaded no
+# The types of the main entry must not need any optional package: not pdfmake's types, and not
+# a payment provider's SDK. A host that renders no PDFs and uses, say, only the test provider
+# has none of them, and with `skipLibCheck: false` TypeScript checks the declaration files of
+# its dependencies: one import of "pdfmake/interfaces", "stripe" or "@mollie/api-client"
+# reachable from the main entry would be a "Cannot find module" error in that host. So a host
+# file that imports the main entry is type-checked here with skipLibCheck off, in a project
+# that has none of those packages, and two things are required: TypeScript loaded no
 # declaration file of the PDF code, and it reported no error in the plugin's files.
 #
 # Errors in other packages are not counted: Payload's own declarations do not pass a check
-# with skipLibCheck off in a bare project, with or without this plugin. Node's types and the
-# two provider SDKs are borrowed from the repository, because the main entry's types refer to
-# them and this check is about pdfmake alone.
-mkdir -p node_modules/@types node_modules/@mollie
+# with skipLibCheck off in a bare project, with or without this plugin. Node's types are
+# borrowed from the repository, because every Payload project has them.
+mkdir -p node_modules/@types
 ln -s "$repository_directory/node_modules/@types/node" node_modules/@types/node
-ln -s "$repository_directory/node_modules/stripe" node_modules/stripe
-ln -s "$repository_directory/node_modules/@mollie/api-client" node_modules/@mollie/api-client
 
-cat > host-without-pdf.ts <<'HOST'
-import type { BillingPluginConfig } from "@xtr-dev/payload-billing"
-import { billingPlugin } from "@xtr-dev/payload-billing"
+for optional_package in pdfmake @types/pdfmake stripe @mollie/api-client; do
+  if [ -e "node_modules/$optional_package" ]; then
+    echo "The consumer project must not have $optional_package for this check" >&2
+    exit 1
+  fi
+done
 
-export const config: BillingPluginConfig = { invoicePdf: true }
+cat > host-main-entry.ts <<'HOST'
+import type { BillingPluginConfig, StripeProviderConfig } from "@xtr-dev/payload-billing"
+import { billingPlugin, testProvider } from "@xtr-dev/payload-billing"
+
+export const stripeConfig: StripeProviderConfig = { secretKey: "sk_test_not_used" }
+export const config: BillingPluginConfig = { invoicePdf: true, providers: [testProvider({ enabled: true })] }
 export const plugin = billingPlugin(config)
 HOST
 
-type_check_output="$("$repository_directory/node_modules/.bin/tsc" --noEmit --strict --module esnext \
-  --moduleResolution bundler --target es2022 --types node --skipLibCheck false --listFiles \
-  host-without-pdf.ts || true)"
+type_check() {
+  "$repository_directory/node_modules/.bin/tsc" --noEmit --strict --module esnext \
+    --moduleResolution bundler --target es2022 --types node --skipLibCheck false --listFiles \
+    "$1" || true
+}
+
+type_check_output="$(type_check host-main-entry.ts)"
 
 if ! printf '%s\n' "$type_check_output" | grep -q "payload-billing/dist/index.d.ts"; then
-  echo "The type check of the host without PDFs did not load the plugin's main entry:" >&2
+  echo "The type check of the host did not load the plugin's main entry:" >&2
   printf '%s\n' "$type_check_output" | head -n 20 >&2
   exit 1
 fi
@@ -178,8 +189,36 @@ if printf '%s\n' "$type_check_output" | grep -E "payload-billing/dist/(pdf|expor
   echo "The main entry's types reach the PDF code or pdfmake (lines above)" >&2
   exit 1
 fi
-if printf '%s\n' "$type_check_output" | grep -E "(payload-billing/dist/|^host-without-pdf\.ts).*error TS"; then
-  echo "A host without pdfmake's types gets type errors from the plugin (lines above)" >&2
+if printf '%s\n' "$type_check_output" | grep -E "(payload-billing/dist/|^host-main-entry\.ts).*error TS"; then
+  echo "A host without pdfmake and without a provider SDK gets type errors from the plugin (lines above)" >&2
   exit 1
 fi
-echo "Type check of a host without pdfmake, skipLibCheck off: no errors from the plugin, PDF types not loaded"
+echo "Type check of a host without pdfmake, stripe and @mollie/api-client, skipLibCheck off: no errors from the plugin, PDF types not loaded"
+
+# The /mollie entry point is where `MollieProviderConfig` lives, and its types do need the
+# Mollie client. With the client installed, a host that imports the provider and the type
+# from there has to type-check, again with skipLibCheck off.
+mkdir -p node_modules/@mollie
+ln -s "$repository_directory/node_modules/@mollie/api-client" node_modules/@mollie/api-client
+
+cat > host-mollie-entry.ts <<'HOST'
+import type { MollieProviderConfig } from "@xtr-dev/payload-billing/mollie"
+import { billingPlugin } from "@xtr-dev/payload-billing"
+import { mollieProvider } from "@xtr-dev/payload-billing/mollie"
+
+export const mollieConfig: MollieProviderConfig = { apiKey: "test_not_used" }
+export const plugin = billingPlugin({ providers: [mollieProvider(mollieConfig)] })
+HOST
+
+mollie_type_check_output="$(type_check host-mollie-entry.ts)"
+
+if ! printf '%s\n' "$mollie_type_check_output" | grep -q "payload-billing/dist/exports/mollie.d.ts"; then
+  echo "The type check of the Mollie host did not load the plugin's /mollie entry:" >&2
+  printf '%s\n' "$mollie_type_check_output" | head -n 20 >&2
+  exit 1
+fi
+if printf '%s\n' "$mollie_type_check_output" | grep -E "(payload-billing/dist/|^host-mollie-entry\.ts).*error TS"; then
+  echo "A host with @mollie/api-client gets type errors from the /mollie entry (lines above)" >&2
+  exit 1
+fi
+echo "Type check of a host with @mollie/api-client that imports /mollie, skipLibCheck off: no errors from the plugin"

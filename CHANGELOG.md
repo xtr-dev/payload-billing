@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0](https://github.com/xtr-dev/payload-billing/compare/v0.15.1...v0.16.0) - 2026-12-13
+
+### Breaking
+- require @mollie/api-client 4 ([#175](https://github.com/xtr-dev/payload-billing/issues/175)) ([b9af661](https://github.com/xtr-dev/payload-billing/commit/b9af661d614d6fcfadcf0f0253aead22f44c8614))
+
+### Fixes
+- draw the test provider's payment id from the system's random source ([#173](https://github.com/xtr-dev/payload-billing/issues/173)) ([205b85a](https://github.com/xtr-dev/payload-billing/commit/205b85afc82cd116a08b8da8c6cfa6b1f0fa1525))
+
+### Other
+- name the 0.16.0 section in the upgrade guide ([#181](https://github.com/xtr-dev/payload-billing/issues/181)) ([72c1099](https://github.com/xtr-dev/payload-billing/commit/72c10991e59d9f58d307da5e044e2e1461be4aaf))
+- **deps:** clear the open Dependabot alerts on development dependencies ([#172](https://github.com/xtr-dev/payload-billing/issues/172)) ([702768e](https://github.com/xtr-dev/payload-billing/commit/702768e689da79e8bb92af4f5ec2884264b7818b))
+- limit the PR workflow's token permissions and add a Dependabot configuration ([#171](https://github.com/xtr-dev/payload-billing/issues/171)) ([1684d02](https://github.com/xtr-dev/payload-billing/commit/1684d02459b08218be203838bef1b167a714820c))
+
 ## [0.15.1](https://github.com/xtr-dev/payload-billing/compare/v0.15.0...v0.15.1) - 2026-12-13
 
 ### Fixes

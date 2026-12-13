@@ -90,6 +90,13 @@ that were just sent. When that scenario is not applied because the payment had a
 applied last. Both are left out when the server has no record of them: before any scenario was
 applied, and after a restart.
 
+On the built-in checkout page the methods and scenarios are two groups of radio buttons in a
+form, so the page works with the keyboard: Tab moves between the groups and the button, the arrow
+keys or Space choose, and Enter submits once both are chosen. A browser test can click
+`.method[data-method="ideal"]` and `.scenario[data-scenario="instant-success"]`, the labels of the
+radio buttons, or check `input[name="method"][value="ideal"]` and
+`input[name="scenario"][value="instant-success"]`.
+
 A page of your own behind `customUiRoute` receives the provider payment id as the last path
 segment and uses the `config`, `process` and `status` endpoints. The demo app has one in
 [dev/app/test-payment](https://github.com/xtr-dev/payload-billing/tree/main/dev/app/test-payment).

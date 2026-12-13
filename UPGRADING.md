@@ -74,8 +74,9 @@ What you have to do:
    ```
 
    If you passed numbers of the form `INV-2026-0042` yourself, the counter steps over those that
-   exist, up to 50 in a row. With more than that the create fails with an error naming `startAt`:
-   set it to the first free number.
+   exist. With more than about a thousand of them in a row, set `startAt` to the first free
+   number: without it, the first creates are refused with a 409 that says to send the request
+   again, each of which moves the series a thousand numbers ahead.
 
 4. **Set the time zone of your bookkeeping**, `invoiceNumbers: { timeZone: 'Europe/Amsterdam' }`.
    The year of an invoice is read in UTC by default, so an invoice created in the first hour of
@@ -89,8 +90,15 @@ Other things that changed with it:
   or `createdAt`.
 - On a database with transactions, a create that fails gives its number back. On SQLite without
   `transactionOptions` and on MongoDB without a replica set it uses the number up.
-- On MongoDB as a replica set, invoices created at the same moment are stored one after another:
-  each waits for the one before it to commit.
+- On Postgres and on MongoDB as a replica set, invoices created at the same moment are stored one
+  after another: each waits for the one before it to commit, hooks included.
+- The number of an invoice can no longer be changed through REST, GraphQL or the admin panel once
+  the invoice has one (400 on `number`). Your own code can still change it with the Local API.
+  With `invoiceNumbers: 'timestamp'` the field stays editable.
+- Through REST, GraphQL and the admin panel, `issuedAt` has to lie in the current calendar year
+  and at most 24 hours ahead. The Local API takes any date.
+- A copy made with Payload's duplicate used to get the original's number with ` - Copy` added,
+  and its status, `paidAt` and `payment`. It is now a draft with a number of its own.
 
 [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
 describes every option, numbering drafts on finalizing (`assign: 'finalize'`), and what each

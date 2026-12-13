@@ -3,7 +3,10 @@ import type { PayloadRequest } from 'payload'
 import type { BillingPluginConfig, InvoiceNumberConfig, InvoiceNumberSeriesArgs } from '../plugin/config'
 import type { Invoice } from '../plugin/types/index'
 
-import { nextSequenceValue } from './sequence'
+import { getTransactionID, runAfterCommit } from '@xtr-dev/payload-tx'
+
+import { refusal } from './refusal'
+import { nextSequenceValue, raiseSequenceValue } from './sequence'
 
 /**
  * How many numbers the invoices hook tries before it stores the invoice with the last one it
@@ -61,6 +64,9 @@ export const generateInvoiceNumber = (): string => {
  * Tells whether a stored invoice already has this number. It reads inside the request's
  * transaction when there is one, so it sees what that transaction wrote, and it cannot see an
  * invoice that another transaction has not committed yet.
+ *
+ * Invoices in the trash count (a host can turn on Payload's `trash` for the collection): they
+ * keep their number, and the unique index on `number` covers them like any other invoice.
  */
 export const isInvoiceNumberTaken = async (
   req: PayloadRequest,
@@ -74,6 +80,7 @@ export const isInvoiceNumberTaken = async (
     overrideAccess: true,
     pagination: false,
     req,
+    trash: true,
     where: { number: { equals: number } },
   })
 
@@ -112,14 +119,35 @@ export interface InvoiceNumbering {
  * Fills in the defaults of the `invoiceNumbers` option. Returns `null` for `'timestamp'`: the
  * numbers of 0.16 and older, which use no counter.
  *
- * Throws on a time zone the runtime does not know, so that a typing error stops Payload at
- * startup and not the first invoice of the new year.
+ * Throws on a value that cannot work (an unknown time zone, a misspelled `assign` or `reset`,
+ * a `startAt` that is not a whole number), so that a typing error stops Payload at startup. A
+ * misspelled choice would otherwise be read as the default, and a wrong time zone would only
+ * show on the first invoice of the new year.
  */
 export const resolveInvoiceNumbering = (option: BillingPluginConfig['invoiceNumbers']): InvoiceNumbering | null => {
   if (option === 'timestamp') {
     return null
   }
+  if (option !== undefined && (option === null || typeof option !== 'object' || Array.isArray(option))) {
+    throw new Error(`invoiceNumbers: expected 'timestamp' or an object of options, got ${JSON.stringify(option)}`)
+  }
   const { assign = 'create', format, reset = 'yearly', series = 'invoice', startAt = 1, timeZone = 'UTC' } = option ?? {}
+  const shown = (value: unknown) => (typeof value === 'function' ? 'a function' : JSON.stringify(value))
+  if (assign !== 'create' && assign !== 'finalize') {
+    throw new Error(`invoiceNumbers.assign: expected 'create' or 'finalize', got ${shown(assign)}`)
+  }
+  if (reset !== 'yearly' && reset !== 'never') {
+    throw new Error(`invoiceNumbers.reset: expected 'yearly' or 'never', got ${shown(reset)}`)
+  }
+  if (format !== undefined && typeof format !== 'function') {
+    throw new Error(`invoiceNumbers.format: expected a function, got ${shown(format)}`)
+  }
+  if (typeof series !== 'function' && (typeof series !== 'string' || series.trim() === '')) {
+    throw new Error(`invoiceNumbers.series: expected a name or a function, got ${shown(series)}`)
+  }
+  if (typeof startAt !== 'function' && (!Number.isSafeInteger(startAt) || startAt < 0)) {
+    throw new Error(`invoiceNumbers.startAt: expected a whole number of 0 or more, or a function, got ${shown(startAt)}`)
+  }
   try {
     new Intl.DateTimeFormat('en', { timeZone })
   } catch {
@@ -151,14 +179,49 @@ export const yearInTimeZone = (date: Date, timeZone: string): number =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }).format(date))
 
 /**
- * How many numbers in a row may turn out to be in use before the create is refused. A number
- * from the series can only be taken by an invoice that was given it explicitly (or that an older
- * system left behind), and the counter steps over those. A long run of them means the series
- * starts inside a range that is already used, which `startAt` is for.
+ * How far ahead of the clock a date of issue from a caller may lie, in milliseconds. A day,
+ * because the admin panel's date field stores the chosen day at noon in the browser's time
+ * zone: "today", picked in the morning or from a time zone ahead of the server, lies hours in
+ * the future. Anything later is an invoice issued on a day that has not come.
+ */
+const ISSUED_AT_TOLERANCE_MS = 24 * 60 * 60_000
+
+/**
+ * Checks a date of issue that came from a caller of the API (not from the host's own code)
+ * against what such a caller may choose, and throws a 400 on `issuedAt` otherwise.
+ *
+ * The date of issue decides which series an invoice joins. Without a limit, anyone who may
+ * create invoices could take next year's first number today, and a typing error in a year
+ * would start a series of its own. So a caller's date has to lie in the current calendar year
+ * (when the series start again each year) and not after today. The host's own code, which
+ * calls the Local API with `overrideAccess` on, is not limited: that is how invoices of
+ * earlier years are imported.
+ */
+export const assertIssuableDate = (date: Date, numbering: InvoiceNumbering, now = new Date()): void => {
+  if (date.getTime() > now.getTime() + ISSUED_AT_TOLERANCE_MS) {
+    throw refusal('The date of issue cannot be later than today', { path: 'issuedAt' })
+  }
+  if (numbering.reset === 'yearly' && yearInTimeZone(date, numbering.timeZone) !== yearInTimeZone(now, numbering.timeZone)) {
+    throw refusal(
+      `The date of issue must be in the current year (${yearInTimeZone(now, numbering.timeZone)}): it decides which number series the invoice joins`,
+      { path: 'issuedAt' },
+    )
+  }
+}
+
+/**
+ * How many numbers in a row one request steps over when they turn out to be in use, before it
+ * stops. A number from the series can only be taken by an invoice that was given it explicitly
+ * (or that an older system left behind), and the counter steps over those. Stepping costs
+ * lookups, so a request does not go on forever: once it has passed this many it is refused,
+ * the steps it took are kept, and the next request continues from there.
  *
  * @internal Exported for dev/invoice-number-series.spec.ts; not part of the package's API.
  */
-export const INVOICE_NUMBER_SKIP_LIMIT = 50
+export const INVOICE_NUMBER_SKIP_LIMIT = 1000
+
+/** How many of the following numbers are looked up at once after one was found in use. */
+const SKIP_LOOKAHEAD = 100
 
 interface DrawInvoiceNumberArgs {
   /** The invoice's date of issue; decides the year and with it the series. */
@@ -175,38 +238,116 @@ interface DrawInvoiceNumberArgs {
  * one (see `nextSequenceValue` for what that means per database).
  *
  * A number that a stored invoice already has is stepped over: the counter moves on and the next
- * one is tried, at most {@link INVOICE_NUMBER_SKIP_LIMIT} times. That is how an invoice created
- * with an explicit number in the series' own format stays out of the counter's way.
+ * one is tried. That is how an invoice created with an explicit number in the series' own
+ * format stays out of the counter's way. The steps are stored with the invoice, so the next
+ * create starts after them.
+ *
+ * After {@link INVOICE_NUMBER_SKIP_LIMIT} steps or more the request is refused with a 409. Its
+ * transaction is rolled back, and the counter with it, so the steps are written again on their
+ * own afterwards: every create makes progress, and a series that starts inside a long range of
+ * used numbers is passed in a few requests instead of blocking for good.
  */
 export async function drawInvoiceNumber(
   req: PayloadRequest,
   { date, invoice, invoicesSlug, numbering, sequencesSlug }: DrawInvoiceNumberArgs,
 ): Promise<string> {
+  const { payload } = req
   const year = yearInTimeZone(date, numbering.timeZone)
   const seriesArgs = { date, invoice, year }
   const series = numbering.series(seriesArgs)
+  if (typeof series !== 'string' || series.trim() === '') {
+    throw new Error('invoiceNumbers.series returned no name')
+  }
   const key = numbering.reset === 'yearly' ? `${series}:${year}` : series
   const startAt = numbering.startAt({ ...seriesArgs, series })
 
-  let previous: string | undefined
-  for (let attempt = 0; attempt < INVOICE_NUMBER_SKIP_LIMIT; attempt += 1) {
-    const sequence = await nextSequenceValue(req, { collection: sequencesSlug, key, startAt })
+  const numberOf = async (sequence: number): Promise<string> => {
     const number = await numbering.format({ ...seriesArgs, sequence, series })
     if (typeof number !== 'string' || number.trim() === '') {
       throw new Error('invoiceNumbers.format returned no number')
     }
-    if (number === previous) {
+    return number
+  }
+
+  const inUse: string[] = []
+  // The lowest sequence the next draw may return: `startAt`, and later the first sequence
+  // after the numbers found in use.
+  let floor = startAt
+  let lastSequence = startAt
+  while (inUse.length < INVOICE_NUMBER_SKIP_LIMIT) {
+    const sequence = await nextSequenceValue(req, { collection: sequencesSlug, key, startAt: floor })
+    const number = await numberOf(sequence)
+    if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {
+      return number
+    }
+
+    // The number is in use. Explicit numbers tend to come in runs (an import), so the numbers
+    // that follow are looked up together, and the counter then jumps over the whole run in
+    // one step instead of asking the database twice per number.
+    const ahead: string[] = []
+    for (let offset = 1; offset <= SKIP_LOOKAHEAD; offset += 1) {
+      ahead.push(await numberOf(sequence + offset))
+    }
+    if (ahead[0] === number) {
       throw new Error(
         `invoiceNumbers.format returned "${number}" for two different sequence numbers; the number must contain the sequence`,
       )
     }
-    if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {
-      return number
+    const { docs } = await payload.find({
+      collection: invoicesSlug as never,
+      depth: 0,
+      limit: SKIP_LOOKAHEAD,
+      overrideAccess: true,
+      pagination: false,
+      req,
+      select: { number: true } as never,
+      trash: true,
+      where: { number: { in: ahead } },
+    })
+    const stored = new Set((docs as { number?: unknown }[]).map((doc) => doc.number))
+    let run = 0
+    while (run < ahead.length && stored.has(ahead[run])) {
+      run += 1
     }
-    previous = number
+    inUse.push(number, ...ahead.slice(0, run))
+    lastSequence = sequence + run
+    floor = lastSequence + 1
   }
-  throw new Error(
-    `The last ${INVOICE_NUMBER_SKIP_LIMIT} numbers of invoice number series "${key}" (up to "${previous}") are all in use by ` +
-      'existing invoices. Set invoiceNumbers.startAt to the first free sequence number of the series.',
+
+  /**
+   * Stores the steps outside of the request's transaction. The numbers are looked up once more
+   * there: the request saw them inside its transaction, which also shows invoices that the
+   * same transaction created and that are gone with it. Only when every one of them is still
+   * stored does the counter move, so no number that is free is ever stepped over.
+   */
+  const keepSteps = async () => {
+    try {
+      const { totalDocs } = await payload.count({
+        collection: invoicesSlug as never,
+        overrideAccess: true,
+        trash: true,
+        where: { number: { in: inUse } },
+      })
+      if (totalDocs === inUse.length) {
+        await raiseSequenceValue(payload, { collection: sequencesSlug, key, value: lastSequence })
+      }
+    } catch (error) {
+      payload.logger.error(`Could not move number series "${key}" past ${inUse.length} numbers in use: ${String(error)}`)
+    }
+  }
+  const transactionID = await getTransactionID(payload, req)
+  if (transactionID !== undefined) {
+    // Never runs after a commit: this request is refused below, which rolls it back.
+    runAfterCommit(payload, transactionID, () => Promise.resolve(), () => void keepSteps())
+  } else {
+    // Without a transaction the draws above are stored already. What is missing is the run
+    // that the last lookup found, which only the next draw would have stepped over.
+    await keepSteps()
+  }
+  throw refusal(
+    `The next ${inUse.length} numbers of invoice number series "${key}" (up to "${inUse[inUse.length - 1]}") are in use by ` +
+      'existing invoices. The series has been moved past them; send the request again. To move a series further at once, ' +
+      'raise invoiceNumbers.startAt to its first free sequence number.',
+    { status: 409 },
   )
 }

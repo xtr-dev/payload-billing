@@ -14,6 +14,7 @@ import { resolveAccess } from './access'
 import { invoicePdfEndpoint } from '../pdf/endpoint'
 import { extractSlug } from '../plugin/utils'
 import {
+  assertIssuableDate,
   drawInvoiceNumber,
   generateDraftPlaceholder,
   generateInvoiceNumber,
@@ -21,8 +22,10 @@ import {
   isDraftPlaceholder,
   isInvoiceNumberTaken,
   resolveInvoiceNumbering,
+  yearInTimeZone,
 } from '../utils/invoiceNumber'
-import { holdSequenceTurn } from '../utils/sequence'
+import { ensureUniqueIndex, holdSequenceTurn, replaceUniqueText } from '../utils/sequence'
+import { wait } from '../utils/transientError'
 import { calculateInvoiceTotals, hasTaxInfo } from '../utils/tax'
 import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxFields'
 import { createContextLogger } from '../utils/logger'
@@ -30,6 +33,28 @@ import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
+
+/**
+ * A field hook for Payload's duplicate: the copy starts without the original's value. It
+ * returns `null` because Payload keeps the original's value when the hook returns `undefined`.
+ */
+const clearOnDuplicate = () => null
+
+/**
+ * Where `beforeOperation` notes on the request whether the operation came from a caller of the
+ * API (REST, GraphQL, the admin panel, or the Local API with `overrideAccess: false`) and not
+ * from the host's own code. Later hooks do not get the operation's arguments, and the rules on
+ * `number` and `issuedAt` differ for the two: the host's code may import invoices with any
+ * number and date, a user may not renumber or backdate.
+ */
+const API_CALLER = 'billingInvoiceApiCaller'
+
+/**
+ * How long a request that wants to finalize a draft waits for another request that is
+ * finalizing the same draft, in milliseconds, before it is refused. The other request needs
+ * one number and one write; on a database without transactions that takes milliseconds.
+ */
+const FINALIZE_WAIT_MS = 5_000
 
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
@@ -67,6 +92,68 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     return number
   }
 
+  /**
+   * Gives an invoice its date of issue and the next number of its series, in that order: the
+   * date decides the year, and with it the series. `issuedAt` is the date the caller sent or
+   * the invoice already had; without one the invoice is issued now.
+   */
+  const issue = async (
+    req: PayloadRequest,
+    invoice: Partial<Invoice>,
+    issuedAt: null | string | undefined,
+  ): Promise<{ issuedAt: string; number: string }> => {
+    if (!numbering) {
+      throw new Error('Invoice numbers are not drawn from a series when invoiceNumbers is "timestamp"')
+    }
+    const date = issuedAt ? new Date(issuedAt) : new Date()
+    if (req.context[API_CALLER] === true) {
+      // Also for a date that was stored earlier: a draft that was given a date last year and
+      // is finalized now would otherwise still join last year's series.
+      assertIssuableDate(date, numbering)
+    }
+    const number = await drawInvoiceNumber(req, { date, invoice, invoicesSlug, numbering, sequencesSlug })
+    if (issuedAt) {
+      return { issuedAt, number }
+    }
+    // The request may have waited for its number behind other requests. Dating the invoice
+    // after the wait keeps the dates of a series in the order of its numbers. Across midnight
+    // on 31 December the earlier moment is kept, so the date stays in the year of the number.
+    const now = new Date()
+    const sameYear = yearInTimeZone(now, numbering.timeZone) === yearInTimeZone(date, numbering.timeZone)
+    return { issuedAt: (sameYear ? now : date).toISOString(), number }
+  }
+
+  /**
+   * The number and date of issue that another request gave invoice `id` while this request
+   * wanted to finalize it too. On a database with transactions the other request has committed
+   * by the time this is called (this request waited for its write), so the first read has the
+   * number. Without transactions the other request may still be between its claim and its
+   * write, so this reads again for a short while. A draft that still has a placeholder after
+   * that is refused with a 409: the other request failed or is slow, and the caller can send
+   * the request again.
+   */
+  const numberAfterFinalize = async (req: PayloadRequest, id: unknown): Promise<{ issuedAt?: null | string; number: string }> => {
+    const deadline = Date.now() + FINALIZE_WAIT_MS
+    for (;;) {
+      const current = (await req.payload.findByID({
+        id: id as number | string,
+        collection: invoicesSlug as never,
+        depth: 0,
+        disableErrors: true,
+        overrideAccess: true,
+        req,
+        trash: true,
+      })) as null | Partial<Invoice>
+      if (typeof current?.number === 'string' && !isDraftPlaceholder(current.number)) {
+        return { issuedAt: current.issuedAt, number: current.number }
+      }
+      if (!current || Date.now() > deadline) {
+        throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
+      }
+      await wait(50)
+    }
+  }
+
   const fields: Field[] = [
     {
       name: 'number',
@@ -83,6 +170,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       // (for example when an admin clears the field on update).
       validate: (value: null | string | undefined) =>
         typeof value === 'string' && value.trim() !== '' ? true : 'Invoice number is required',
+      hooks: {
+        // A copy made with Payload's duplicate is a new invoice and gets a number of its own
+        // on create. Without this hook Payload appends " - Copy" to the original's number,
+        // which puts an invoice outside of the series.
+        beforeDuplicate: [clearOnDuplicate],
+      },
       unique: true,
     },
     // Optional customer relationship
@@ -222,6 +315,11 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         position: 'sidebar',
       },
       defaultValue: 'draft',
+      hooks: {
+        // A copy starts as a draft: it has not been sent to anyone and nothing was paid on
+        // it, whatever the state of the invoice it was copied from.
+        beforeDuplicate: [() => 'draft'],
+      },
       options: [
         { label: 'Draft', value: 'draft' },
         { label: 'Open', value: 'open' },
@@ -386,6 +484,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           ? 'Date of issue. Set when the invoice leaves the draft status and gets its number, unless filled in'
           : 'Date of issue. Set when the invoice is created, unless filled in',
       },
+      hooks: {
+        // A copy is issued when it is created (or finalized), not when its original was.
+        beforeDuplicate: [clearOnDuplicate],
+      },
     },
     {
       name: 'dueDate',
@@ -394,6 +496,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         date: {
           pickerAppearance: 'dayOnly',
         },
+      },
+      hooks: {
+        // A copy gets the default term counted from its own creation.
+        beforeDuplicate: [clearOnDuplicate],
       },
     },
     {
@@ -406,6 +512,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         description: 'When the invoice was paid, or when a payment arrived for an invoice that was already void or uncollectible',
         readOnly: true,
       },
+      hooks: {
+        // The payment was made on the original, not on its copy.
+        beforeDuplicate: [clearOnDuplicate],
+      },
     },
     {
       name: 'payment',
@@ -415,6 +525,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         condition: (data) => data.status === 'paid' || !!data.payment,
         description: 'The payment that paid the invoice. On a void or uncollectible invoice: a payment that arrived after the invoice was closed',
         position: 'sidebar',
+      },
+      hooks: {
+        // The payment paid the original; a copy linked to it would look paid.
+        beforeDuplicate: [clearOnDuplicate],
       },
       relationTo: paymentsSlug,
     },
@@ -551,6 +665,48 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             }
           }
 
+          // A date that cannot be read is refused here: the hooks below use it to find the
+          // year, and Payload validates fields only after this hook has run.
+          if (data.issuedAt !== undefined && data.issuedAt !== null &&
+              (typeof data.issuedAt !== 'string' || Number.isNaN(new Date(data.issuedAt).getTime()))) {
+            throw refusal('The date of issue is not a valid date', { path: 'issuedAt' })
+          }
+
+          // An update that gives an invoice another number relies on the database to refuse a
+          // number that is in use. Where that cannot be made sure of (MongoDB whose unique
+          // index cannot be built because two invoices already share a number), the number is
+          // looked up instead, so that such a pair can still be repaired through the API.
+          if (operation === 'update' && typeof data.number === 'string' && data.number !== originalDoc?.number) {
+            try {
+              await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
+            } catch (error) {
+              if (await isInvoiceNumberTaken(req, invoicesSlug, data.number)) {
+                throw refusal('Another invoice has this number', { path: 'number', status: 409 })
+              }
+              req.payload.logger.error(String(error))
+            }
+          }
+
+          if (numbering && req.context[API_CALLER] === true) {
+            const storedNumber = operation === 'update' ? originalDoc?.number : undefined
+            const numberChanges = typeof data.number === 'string' && data.number !== storedNumber
+            // A number that has the form of a draft's placeholder would be replaced by a number
+            // from the series on the next save of a non-draft invoice, so a caller could make
+            // an invoice draw numbers again and again.
+            if (numberChanges && numbering.assign === 'finalize' && isDraftPlaceholder(data.number)) {
+              throw refusal('An invoice number cannot have the form of a draft placeholder (DRAFT-<digits>-<three digits>)', { path: 'number' })
+            }
+            // An issued invoice keeps its number. A draft that still has its placeholder may
+            // be given a number by hand.
+            if (numberChanges && typeof storedNumber === 'string' && !isDraftPlaceholder(storedNumber)) {
+              throw refusal('The number of an issued invoice cannot be changed', { path: 'number' })
+            }
+            const storedDate = operation === 'update' ? originalDoc?.issuedAt : undefined
+            if (data.issuedAt && (!storedDate || new Date(storedDate).getTime() !== new Date(data.issuedAt).getTime())) {
+              assertIssuableDate(new Date(data.issuedAt), numbering)
+            }
+          }
+
           if (operation === 'create') {
             // Normalize and validate the ISO 4217 currency code
             if (data.currency) {
@@ -564,29 +720,25 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             // a placeholder now, and its number and date of issue when it leaves `draft`.
             const staysUnissued = numbering?.assign === 'finalize' && data.status === 'draft'
 
-            // The date of issue decides the year, and with it the series, so it is settled
-            // before the number is drawn. A date the caller passed is kept.
-            if (!staysUnissued && !data.issuedAt) {
-              data.issuedAt = new Date().toISOString()
-            }
-
             // Generate the invoice number if none was provided (a blank one counts as not
             // provided). The `number` field's validator relies on this running first: it rejects
             // an empty number. A number the caller passed is left alone and does not move the
             // counter: when it is in use, the unique index reports that on the field.
             if (!data.number?.trim()) {
               if (!numbering) {
+                data.issuedAt ??= new Date().toISOString()
                 data.number = await drawTimestampNumber(req, generateInvoiceNumber)
               } else if (staysUnissued) {
                 data.number = await drawTimestampNumber(req, generateDraftPlaceholder)
               } else {
-                data.number = await drawInvoiceNumber(req, {
-                  date: new Date(data.issuedAt as string),
-                  invoice: data,
-                  invoicesSlug,
-                  numbering,
-                  sequencesSlug,
-                })
+                Object.assign(data, await issue(req, data, data.issuedAt))
+              }
+            } else {
+              // Spaces around a number the caller passed are typing errors, and would make
+              // `INV-2026-0007 ` a different number from the `INV-2026-0007` of the series.
+              data.number = data.number.trim()
+              if (!staysUnissued) {
+                data.issuedAt ??= new Date().toISOString()
               }
             }
 
@@ -599,22 +751,40 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           }
 
           // With numbers assigned on finalizing, a draft that moves to another status is issued
-          // here: its placeholder is replaced by the next number of the series. The check is on
-          // the placeholder and not on the old status alone, so an invoice that already has a
-          // number (given by the caller, or from before the option was set) keeps it.
+          // here: its placeholder is replaced by the next number of the series. Three things
+          // have to hold, so that an invoice draws a number once and only when it is issued:
+          // the stored invoice is a draft, the update takes it out of draft, and the stored
+          // number is still a placeholder. An invoice that already has a number (given by the
+          // caller, or from before the option was set) keeps it, also when it was set back to
+          // draft in between, and so does one whose number the host later overwrote with
+          // something that merely looks like a placeholder.
           if (operation === 'update' && numbering?.assign === 'finalize') {
             const status = data.status ?? originalDoc?.status
             const number = data.number ?? originalDoc?.number
-            if (status && status !== 'draft' && isDraftPlaceholder(number)) {
-              const issuedAt = data.issuedAt ?? originalDoc?.issuedAt ?? new Date().toISOString()
-              data.issuedAt = issuedAt
-              data.number = await drawInvoiceNumber(req, {
-                date: new Date(issuedAt),
-                invoice: { ...originalDoc, ...data },
-                invoicesSlug,
-                numbering,
-                sequencesSlug,
+            const stored = originalDoc?.number
+            const leavesDraft = originalDoc?.status === 'draft' && !!status && status !== 'draft'
+            if (leavesDraft && isDraftPlaceholder(number) && typeof stored === 'string' && isDraftPlaceholder(stored)) {
+              // Two requests can finalize one draft at the same moment, and both have read it
+              // with its placeholder. Only one may draw a number, or the invoice would use up
+              // two. So before drawing, the request claims the draft by replacing the stored
+              // placeholder with a new one, in one statement that only applies while the old
+              // one is still there. The database lets one request win. If that request fails
+              // later, the draft is left with a placeholder and can be finalized again.
+              const claimed = await replaceUniqueText(req, {
+                collection: invoicesSlug,
+                expected: stored,
+                field: 'number',
+                value: generateDraftPlaceholder(),
               })
+              if (claimed) {
+                Object.assign(data, await issue(req, { ...originalDoc, ...data }, data.issuedAt ?? originalDoc?.issuedAt))
+              } else {
+                // Another request claimed the draft first. This one takes over the number that
+                // request stored, so both answer with the same invoice number.
+                const winner = await numberAfterFinalize(req, originalDoc?.id)
+                data.number = winner.number
+                data.issuedAt = winner.issuedAt
+              }
             }
           }
 
@@ -626,22 +796,37 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       ] satisfies CollectionBeforeChangeHook<Invoice>[],
       beforeOperation: [
         async ({ args, operation, req }) => {
+          if (operation !== 'create' && operation !== 'update') {
+            return args
+          }
+          const { data, overrideAccess } = args as { data?: Partial<Invoice>; overrideAccess?: boolean }
+          req.context[API_CALLER] = overrideAccess !== true
+
+          // The hooks below and Payload's unique check both treat `number` as text. A number
+          // or an object from a JSON body is refused here, as a fault in the request.
+          const sentNumber: unknown = data?.number
+          if (sentNumber !== undefined && sentNumber !== null && typeof sentNumber !== 'string') {
+            throw refusal('The invoice number must be text', { path: 'number' })
+          }
+
           // On MongoDB with transactions, requests that will draw a number from the series take
           // turns, and they have to line up before their transaction runs its first operation
           // (see `holdSequenceTurn`). This hook is the one place that early. It cannot see the
           // stored invoice yet, so an update that sets a status other than `draft` lines up
           // even when the invoice turns out to have its number already; that costs a short
           // wait and nothing else.
-          if (!numbering) {
-            return args
-          }
-          const data = (args as { data?: Partial<Invoice> }).data
           const drawsOnCreate =
+            !!numbering &&
             operation === 'create' &&
             !data?.number?.trim() &&
             (numbering.assign === 'create' || (data?.status ?? 'draft') !== 'draft')
           const drawsOnUpdate =
-            operation === 'update' && numbering.assign === 'finalize' && !!data?.status && data.status !== 'draft'
+            numbering?.assign === 'finalize' && operation === 'update' && !!data?.status && data.status !== 'draft'
+          // No invoice gets a number before the database refuses two invoices with one number
+          // (see `ensureUniqueIndex`: on MongoDB that index may still be missing after a start).
+          if (operation === 'create' || drawsOnUpdate) {
+            await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
+          }
           if (drawsOnCreate || drawsOnUpdate) {
             await holdSequenceTurn(req, sequencesSlug, 'invoice-numbers')
           }

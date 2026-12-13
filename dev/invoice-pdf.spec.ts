@@ -8,7 +8,7 @@ import type { Payload } from 'payload'
 import type { ContentTable } from 'pdfmake/interfaces'
 
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 import { buildConfig, getPayload, handleEndpoints } from 'payload'
@@ -684,6 +684,16 @@ describe('GET /api/invoices/:id/pdf', () => {
     expect(response.headers.get('Content-Disposition')).toBe(`attachment; filename="invoice-${mine.number}.pdf"`)
   })
 
+  test('?download=0 and ?download=false show the file; ?download alone saves it', async () => {
+    const disposition = async (query: string) => (await get(`/invoices/${mine.id}/pdf${query}`, adminToken)).headers.get('Content-Disposition')
+
+    expect(await disposition('?download=0')).toMatch(/^inline; /)
+    expect(await disposition('?download=false')).toMatch(/^inline; /)
+    expect(await disposition('?download=FALSE')).toMatch(/^inline; /)
+    expect(await disposition('?download')).toMatch(/^attachment; /)
+    expect(await disposition('?download=true')).toMatch(/^attachment; /)
+  })
+
   test('a customer gets their own invoice', async () => {
     const response = await get(`/invoices/${mine.id}/pdf`, zoeToken)
 
@@ -739,6 +749,356 @@ describe('GET /api/invoices/:id/pdf', () => {
   })
 })
 
+describe('what the status row says', () => {
+  test('a void or uncollectible invoice that still has a paidAt prints its status, never "Paid on"', async () => {
+    const paid = await createInvoice({ ...shortInvoice, paidAt: '2026-12-14T09:00:00.000Z', status: 'paid' })
+    expect((await read(await renderInvoicePdf({ invoice: paid, payload }))).text).toContain('Status Paid on Dec 14, 2026')
+
+    // The collection keeps `paidAt` when a paid invoice is closed.
+    const voided = (await payload.update({ id: paid.id, collection: 'invoices', data: { status: 'void' } as never })) as unknown as Invoice
+    expect(voided.paidAt).toBeTruthy()
+    const voidText = (await read(await renderInvoicePdf({ invoice: voided, payload }))).text
+    expect(voidText).toContain('Status Void')
+    expect(voidText).not.toContain('Paid on')
+
+    const uncollectibleText = (await read(await renderInvoicePdf({ invoice: { ...voided, status: 'uncollectible' }, payload }))).text
+    expect(uncollectibleText).toContain('Status Uncollectible')
+    expect(uncollectibleText).not.toContain('Paid on')
+  })
+})
+
+describe('tax on an invoice without a breakdown', () => {
+  test("a tax total of the host keeps the reason sentence of a zero-rate line", async () => {
+    const invoice = await createInvoice({
+      ...customerData,
+      items: [{ description: 'Service', quantity: 1, taxCategory: 'reverse', unitAmount: 10000 }],
+      taxAmount: 0,
+    })
+    // The host's figure replaces the calculation: no breakdown is stored, the line keeps its reason.
+    expect(invoice.taxOverridden).toBe(true)
+    expect(invoice.taxBreakdown ?? []).toEqual([])
+    const { text } = await read(await renderInvoicePdf({ invoice, payload }))
+
+    expect(text).toContain('VAT reverse-charged to the customer (article 196, Directive 2006/112/EC).')
+    // Once, however many lines carry it.
+    const twoLines = { ...invoice, items: [invoice.items[0]!, invoice.items[0]!] }
+    const twice = (await read(await renderInvoicePdf({ invoice: twoLines, payload }))).text
+    expect(twice.split('VAT reverse-charged to the customer').length - 1).toBe(1)
+  })
+
+  test('with prices that include tax the subtotal says so', async () => {
+    const inclusive = await createInvoice({
+      ...customerData,
+      items: [{ description: 'Workshop', quantity: 1, taxCategory: 'high', unitAmount: 12100 }],
+      pricesIncludeTax: true,
+    })
+    const inclusiveText = (await read(await renderInvoicePdf({ invoice: inclusive, payload }))).text
+    expect(inclusiveText).toContain('Subtotal incl. tax €121.00')
+
+    const translated = (await read(await renderInvoicePdf({ invoice: inclusive, overrides: { labels: { subtotalIncludingTax: 'Subtotaal incl. btw' } }, payload }))).text
+    expect(translated).toContain('Subtotaal incl. btw €121.00')
+
+    const exclusive = await createInvoice({ ...customerData, items: [{ description: 'Workshop', quantity: 1, taxCategory: 'high', unitAmount: 10000 }] })
+    const exclusiveText = (await read(await renderInvoicePdf({ invoice: exclusive, payload }))).text
+    expect(exclusiveText).toContain('Subtotal €100.00')
+    expect(exclusiveText).not.toContain('incl. tax')
+  })
+})
+
+describe('a document that cannot be rendered truthfully is refused', () => {
+  let complete: Invoice
+  // A seller function that records its calls: a refusal has to come before any option
+  // function, hook or template runs.
+  const sellerCalls: string[] = []
+  const watching = {
+    seller: () => {
+      sellerCalls.push('called')
+      return seller
+    },
+  }
+  const refusal = (invoice: unknown, overrides: Record<string, unknown> = {}) =>
+    renderInvoicePdf({ invoice: invoice as Invoice, overrides: { ...watching, ...overrides }, payload }).then(
+      () => 'rendered',
+      (error: { message: string; status?: number }) => `${error.status}: ${error.message}`,
+    )
+
+  beforeAll(async () => {
+    complete = await createInvoice(shortInvoice)
+  })
+
+  test.each(['number', 'items', 'subtotal', 'amount', 'taxAmount', 'currency'] as const)(
+    'without %s, the field a reader was not allowed to see, there is no PDF with a zero in its place',
+    async (field) => {
+      const { [field]: _hidden, ...incomplete } = complete
+
+      const answer = await refusal(incomplete)
+      expect(answer).toMatch(/^422: This invoice cannot be rendered as a PDF: /)
+      expect(answer).toContain(`"${field}"`)
+    },
+  )
+
+  test.each(['description', 'quantity', 'unitAmount'] as const)('without %s on a line', async (field) => {
+    const { [field]: _hidden, ...line } = complete.items[1]!
+
+    const answer = await refusal({ ...complete, items: [complete.items[0], line] })
+    expect(answer).toMatch(/^422: This invoice cannot be rendered as a PDF: /)
+    expect(answer).toContain(`"items.1.${field}"`)
+  })
+
+  test('figures that are not numbers are refused, in the totals, the lines and the breakdown', async () => {
+    expect(await refusal({ ...complete, amount: '129.63' })).toContain('"amount"')
+    expect(await refusal({ ...complete, subtotal: Number.NaN })).toContain('"subtotal"')
+    expect(await refusal({ ...complete, discountAmount: {} })).toContain('"discountAmount"')
+    expect(await refusal({ ...complete, items: [{ ...complete.items[0], totalAmount: 'x' }] })).toContain('"items.0.totalAmount"')
+    expect(await refusal({ ...complete, taxBreakdown: [{ ...complete.taxBreakdown![0], netAmount: null }] })).toContain('"taxBreakdown.0.netAmount"')
+  })
+
+  test('a line description that is not text never reaches the renderer as a structure', async () => {
+    // Each of these is a pdfmake node: handed on as it is, it would draw a QR code, a link or a table.
+    for (const description of [{ qr: 'https://example.com/pay-here' }, { link: 'https://example.com', text: 'click' }, { table: { body: [['x']] } }, ['a', 'b'], 5, null]) {
+      const answer = await refusal({ ...complete, items: [{ ...complete.items[0], description }] })
+      expect(answer).toMatch(/^422: .*"items.0.description"/)
+    }
+  })
+
+  test('other values of the document that are not text are left out, not handed to the renderer', async () => {
+    const pdf = await renderInvoicePdf({
+      invoice: {
+        ...complete,
+        billingAddress: { city: { qr: 'city' }, line1: '12 Rue de l’Église' },
+        customerInfo: { company: { text: 'INJECTED', link: 'https://example.com' }, name: 'Zoë' },
+        customerNotes: { qr: 'notes' },
+        items: [{ ...complete.items[0], taxLabel: { qr: 'label' } }],
+        status: { text: 'INJECTED' },
+      } as unknown as Invoice,
+      overrides: {
+        // What a seller function might build from stored data.
+        seller: () => ({ address: ['Keizersgracht 1', { qr: 'address' }], name: 'Voorbeeld', taxId: { text: 'INJECTED' } }) as never,
+      },
+      payload,
+    })
+    const { text } = await read(pdf)
+
+    expect(text).toContain('Zoë')
+    expect(text).toContain('Keizersgracht 1')
+    expect(text).not.toContain('INJECTED')
+    // No QR code was drawn: pdfmake draws one as a vector of filled squares.
+    expect(pdf.length).toBeLessThan((await renderInvoicePdf({ invoice: complete, payload })).length + 2000)
+  })
+
+  test('a currency Intl does not know', async () => {
+    for (const currency of ['ZZ', '12', '', 'EURO']) {
+      expect(await refusal({ ...complete, currency })).toMatch(/^422: This invoice cannot be rendered as a PDF: .*currency/)
+    }
+  })
+
+  test('more lines than limits.lines, 1000 by default', async () => {
+    const lines = (count: number) => ({ ...complete, items: Array.from({ length: count }, () => complete.items[1]!) })
+
+    expect(await refusal(lines(1001))).toBe(
+      '422: This invoice cannot be rendered as a PDF: it has 1001 lines, more than the 1000 that invoicePdf.limits.lines allows.',
+    )
+    expect(await refusal(lines(4), { limits: { lines: 3 } })).toContain('it has 4 lines, more than the 3 that')
+    expect(await refusal(lines(3), { limits: { lines: 3 } })).toBe('rendered')
+  })
+
+  test('more text than limits.characters, 200,000 by default', async () => {
+    // 11 lines of 19,000 characters: each within the limit for one text, together over the total.
+    const wordy = { ...complete, items: Array.from({ length: 11 }, () => ({ ...complete.items[1]!, description: 'lorem ipsum '.repeat(1583) })) }
+
+    expect(await refusal(wordy)).toMatch(/^422: This invoice cannot be rendered as a PDF: its texts have \d+ characters together, more than the 200000 that invoicePdf.limits.characters allows\.$/)
+    expect(await refusal(complete, { limits: { characters: 100 } })).toContain('more than the 100 that invoicePdf.limits.characters allows')
+  })
+
+  test('one text longer than limits.charactersPerText, 20,000 by default', async () => {
+    const answer = await refusal({ ...complete, items: [{ ...complete.items[0], description: 'A'.repeat(20_001) }] })
+    expect(answer).toBe(
+      '422: This invoice cannot be rendered as a PDF: "items.0.description" has 20001 characters, more than the 20000 that invoicePdf.limits.charactersPerText allows.',
+    )
+    // The short invoice without its one long description, which is over a limit of 50 itself.
+    const brief = { ...complete, items: complete.items.slice(1) }
+    expect(await refusal({ ...brief, customerNotes: 'N'.repeat(51) }, { limits: { charactersPerText: 50 } })).toContain('"customerNotes" has 51 characters')
+    // The `notes` option's text for this invoice is held to the same limit.
+    expect(await refusal(brief, { limits: { charactersPerText: 50 }, notes: () => 'N'.repeat(51) })).toContain('the notes option')
+    expect(await refusal({ ...complete, items: [] })).toContain('"items" is missing or is not a list of at least one line')
+  })
+
+  test('none of these refusals ran an option function first', () => {
+    // Only the one render that succeeded (three lines, within the limit) and the notes
+    // option's refusal, which can only be known after the options were resolved.
+    expect(sellerCalls.length).toBe(2)
+  })
+})
+
+describe('the logo', () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  let directory: string
+  let logoPath: string
+  let invoice: Invoice
+
+  beforeAll(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'payload-billing-pdf-logo-'))
+    logoPath = path.join(directory, 'logo.png')
+    await writeFile(logoPath, png)
+    await writeFile(path.join(directory, 'not-an-image.txt'), 'SECRET-FILE-CONTENT')
+    invoice = await createInvoice(shortInvoice)
+  })
+  afterAll(async () => {
+    await rm(directory, { force: true, recursive: true })
+  })
+
+  test('a path that is not absolute, a file: URL and a web URL are refused', async () => {
+    const relative = path.relative(process.cwd(), logoPath)
+    for (const logo of [relative, `file://${logoPath}`, 'https://example.com/logo.png', 'http://127.0.0.1:9/logo.png']) {
+      await expect(renderInvoicePdf({ invoice, overrides: { seller: { ...seller, logo } }, payload })).rejects.toThrow(
+        'invoicePdf.seller.logo has to be a data: URL or the absolute path of a PNG or JPEG file',
+      )
+    }
+  })
+
+  test('a data: URL that is not a base64-encoded PNG or JPEG is refused', async () => {
+    for (const logo of ['data:text/html,<b>x</b>', 'data:image/svg+xml;base64,PHN2Zy8+', 'data:/../../etc/passwd']) {
+      await expect(renderInvoicePdf({ invoice, overrides: { seller: { ...seller, logo } }, payload })).rejects.toThrow(
+        'invoicePdf.seller.logo: a data: URL has to be a base64-encoded PNG or JPEG',
+      )
+    }
+  })
+
+  test('a file that is not a PNG or JPEG is refused without showing what is in it', async () => {
+    const attempt = renderInvoicePdf({ invoice, overrides: { seller: { ...seller, logo: path.join(directory, 'not-an-image.txt') } }, payload })
+
+    await expect(attempt).rejects.toThrow('is not a PNG or JPEG file')
+    await expect(attempt).rejects.not.toThrow('SECRET-FILE-CONTENT')
+  })
+
+  test('the logo file of one render cannot be named by the document of another, nor by its own hooks', async () => {
+    const image = { image: logoPath, width: 10 }
+    const withLogo = await renderInvoicePdf({ invoice, overrides: { seller: { ...seller, logo: logoPath } }, payload })
+    expect(withLogo.includes(Buffer.from('/Subtype /Image'))).toBe(true)
+
+    // A later render that names the same path in a hook, without and with the logo configured.
+    for (const sellerWith of [seller, { ...seller, logo: logoPath }]) {
+      await expect(
+        renderInvoicePdf({
+          invoice,
+          overrides: { hooks: { beforeRender: [({ sections }) => void sections.remarks?.stack.push(image)] }, seller: sellerWith },
+          payload,
+        }),
+      ).rejects.toThrow()
+    }
+  })
+
+  test('templates and hooks get the logo as a data URL', async () => {
+    let seen: string | undefined
+    await renderInvoicePdf({
+      invoice,
+      overrides: { hooks: { beforeRender: [({ view }) => void (seen = view.seller.logo)] }, seller: { ...seller, logo: logoPath } },
+      payload,
+    })
+
+    expect(seen).toBe(`data:image/png;base64,${png.toString('base64')}`)
+  })
+})
+
+describe('locale and time zone', () => {
+  test('a locale with digits of its own prints Latin digits with the default font, which has no others', async () => {
+    const invoice = await createInvoice(shortInvoice)
+    for (const locale of ['ar-EG', 'fa-IR']) {
+      const { text } = await read(await renderInvoicePdf({ invoice, overrides: { locale }, payload }))
+      // The subtotal of the short invoice, 490.99, in digits the font can print.
+      expect(text.replace(/[^\d.,٫٬]/g, '')).toMatch(/490[.,٫]99/)
+      expect(text).toMatch(/2026/)
+    }
+  })
+
+  test('the dates are printed in invoicePdf.timeZone', async () => {
+    const invoice = await createInvoice({ ...shortInvoice, dueDate: '2027-01-31', issuedAt: '2026-12-31T23:30:00.000Z' })
+    const inZone = async (timeZone: string) => (await read(await renderInvoicePdf({ invoice, overrides: { timeZone }, payload }))).text
+
+    expect(await inZone('UTC')).toContain('Invoice date Dec 31, 2026 Due date Jan 31, 2027')
+    expect(await inZone('Europe/Amsterdam')).toContain('Invoice date Jan 1, 2027 Due date Jan 31, 2027')
+    // A date sent without a time is stored as midnight UTC, which is the evening before in the Americas.
+    expect(await inZone('America/New_York')).toContain('Invoice date Dec 31, 2026 Due date Jan 30, 2027')
+  })
+
+  test.each([
+    [{ timeZone: 'Mars/Olympus' }, 'invoicePdf.timeZone: "Mars/Olympus" is not a time zone this runtime knows'],
+    [{ locale: 'xx-invalid-locale-!!' }, 'invoicePdf.locale: "xx-invalid-locale-!!" is not a locale this runtime knows'],
+    [{ limits: { lines: 0 } }, 'invoicePdf.limits.lines has to be a whole number of 1 or more'],
+    [{ limits: { characters: '5' } }, 'invoicePdf.limits.characters has to be a whole number of 1 or more'],
+  ])('Payload does not start with %j', async (option, message) => {
+    await expect(start('pdf-invalid-option', option as InvoicePdfOption)).rejects.toThrow(message)
+  })
+
+  test('the same check applies to the overrides of one render', async () => {
+    const invoice = await createInvoice(shortInvoice)
+
+    await expect(renderInvoicePdf({ invoice, overrides: { timeZone: 'Mars/Olympus' }, payload })).rejects.toThrow('invoicePdf.timeZone: "Mars/Olympus"')
+    await expect(renderInvoicePdf({ invoice, overrides: { locale: 'xx-invalid-locale-!!' }, payload })).rejects.toThrow('invoicePdf.locale')
+  })
+})
+
+describe('the notes of one render', () => {
+  test("overrides.notes is printed in place of the invoice's customerNotes", async () => {
+    const invoice = await createInvoice({ ...shortInvoice, customerNotes: 'Delivery in week 2.' })
+    const { text } = await read(await renderInvoicePdf({ invoice, overrides: { notes: 'Copy for your accountant.' }, payload }))
+
+    expect(text).toContain('Copy for your accountant.')
+    expect(text).not.toContain('Delivery in week 2.')
+    expect(text).not.toContain('Please pay within 30 days')
+  })
+
+  test('an override that gives no text leaves the customerNotes', async () => {
+    const invoice = await createInvoice({ ...shortInvoice, customerNotes: 'Delivery in week 2.' })
+    const { text } = await read(await renderInvoicePdf({ invoice, overrides: { notes: () => null }, payload }))
+
+    expect(text).toContain('Delivery in week 2.')
+  })
+})
+
+describe('the examples in docs/invoice-pdf.md', () => {
+  // dev/invoice-pdf-docs-examples.ts holds the page's examples and is compiled by
+  // `pnpm typecheck` against the demo app's generated types. This test ties the two together:
+  // an example that is changed on the page without the compiled copy fails here.
+  //
+  // Two examples name things that only a host has, which the demo app cannot compile. The
+  // compiled copy has a stand-in for each, and these are the only differences allowed.
+  const hostSpecific: [onThePage: string, compiled: string][] = [
+    ["payload.findGlobal({ slug: 'company', req })", "findCompanyGlobal(payload, { slug: 'company', req })"],
+    ["collection: 'deposits', // a collection of your own", "collection: 'payments', // stands in for a collection of your own"],
+  ]
+
+  test('every typescript example is, character for character, in the file that the type check compiles', async () => {
+    const withoutWhiteSpace = (source: string) => source.replace(/\s+/g, '')
+    const page = await readFile(path.resolve(import.meta.dirname, '../docs/invoice-pdf.md'), 'utf8')
+    const compiledSource = await readFile(path.resolve(import.meta.dirname, 'invoice-pdf-docs-examples.ts'), 'utf8')
+    const compiled = withoutWhiteSpace(compiledSource)
+    const examples = [...page.matchAll(/```typescript\n([\s\S]*?)```/g)].map((match) => match[1]!)
+
+    expect(examples.length).toBeGreaterThanOrEqual(13)
+    for (const [onThePage] of hostSpecific) {
+      expect(page).toContain(onThePage)
+    }
+    for (const example of examples) {
+      const lines = example.split('\n')
+      // The compiled file merges the imports of all examples at its top and names the entry
+      // points by their source file, so an import line is checked name by name: the file has
+      // to import that name from the file behind that entry point.
+      for (const line of lines.filter((candidate) => candidate.startsWith('import '))) {
+        const [, names, module] = /^import \{ (.+) \} from '(.+)'$/.exec(line)!
+        const entryFile = { '@xtr-dev/payload-billing': '../src/index', '@xtr-dev/payload-billing/pdf': '../src/exports/pdf' }[module!]
+        const imported = new RegExp(`import \\{ ([^}]+) \\} from '${entryFile}'`).exec(compiledSource)?.[1]?.split(', ') ?? []
+        expect(imported, line).toEqual(expect.arrayContaining(names!.split(', ')))
+      }
+      const body = hostSpecific.reduce(
+        (source, [onThePage, inTheCompiledFile]) => source.replace(onThePage, inTheCompiledFile),
+        lines.filter((candidate) => !candidate.startsWith('import ')).join('\n'),
+      )
+      expect(compiled, body).toContain(withoutWhiteSpace(body))
+    }
+  })
+})
+
 describe('loading pdfmake', () => {
   // The case of a host without the package is checked by `pnpm test:pack`, in a project
   // that does not have pdfmake installed.
@@ -768,5 +1128,20 @@ describe('the file name of the download', () => {
 
   test('falls back to invoice.pdf when nothing usable is left', () => {
     expect(invoicePdfFilename({ filename: () => '///' }, context('x'))).toBe('invoice.pdf')
+  })
+
+  test('is cut to 100 characters before .pdf', () => {
+    const long = invoicePdfFilename({}, context('N'.repeat(3000)))
+    expect(long).toBe(`invoice-${'N'.repeat(92)}.pdf`)
+    // The cut leaves no dash at the end.
+    expect(invoicePdfFilename({ filename: () => `${'a'.repeat(99)}/b` }, context('x'))).toBe(`${'a'.repeat(99)}.pdf`)
+  })
+
+  test('a filename option that returns something else than text gives the default name', () => {
+    for (const result of [undefined, null, 42, {}]) {
+      expect(invoicePdfFilename({ filename: (() => result) as never }, context('INV-2026-0042'))).toBe('invoice-INV-2026-0042.pdf')
+    }
+    // An invoice without a number, which is never rendered, still gets a name without "undefined".
+    expect(invoicePdfFilename({}, context(undefined as never))).toBe('invoice.pdf')
   })
 })

@@ -120,9 +120,15 @@ node --input-type=module --eval '
     throw new Error(`The main entry must not export the PDF API, but exports ${pdfNamesInMainEntry.join(", ")}`)
   }
   const { loadPdfMake } = await import(`./${packageDirectory}/dist/pdf/render.js`)
-  const pdfMessage = await loadPdfMake().then(() => "no error", (error) => error.message)
-  if (!pdfMessage.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
-    throw new Error(`Rendering a PDF without pdfmake should name the package, but answered: ${pdfMessage}`)
+  const pdfError = await loadPdfMake().then(() => ({ message: "no error" }), (error) => error)
+  if (!pdfError.message.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
+    throw new Error(`Rendering a PDF without pdfmake should name the package, but answered: ${pdfError.message}`)
+  }
+  // The client of the PDF endpoint has to read that sentence too: Payload shows the message of
+  // an error that is marked public and answers "Something went wrong" for other server errors.
+  // (No apostrophes in this script: it is inside a single-quoted shell string.)
+  if (pdfError.status !== 501 || pdfError.isPublic !== true) {
+    throw new Error(`Rendering a PDF without pdfmake should be a public 501, but has status ${pdfError.status} and isPublic ${pdfError.isPublic}`)
   }
   // The comments that keep bundlers from following the import have to survive the build:
   // without them a Next.js host fails to build, or to find the fonts, as render.ts explains.

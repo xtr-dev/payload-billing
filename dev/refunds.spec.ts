@@ -129,6 +129,32 @@ describe('refunding through the provider', () => {
     expect(refund.failureReason).toMatch(/rejected/)
   })
 
+  // `testScenario` is free-form metadata, so a mistyped id reaches the provider. No later attempt
+  // can make the id known, so the refund has to end as failed, with a reason that names the ids
+  // that exist. Left pending it keeps its amount reserved on the payment and is sent again by
+  // every run of processPendingRefunds.
+  test.each([['a mistyped id', 'nope'], ['a value that is not a string', 5]])(
+    'a testScenario that is %s is refused: the refund fails and is not retried',
+    async (_label, testScenario) => {
+      const payment = await paidPayment()
+      const refund = await refundPayment(payload, { metadata: { testScenario }, paymentId: payment.id })
+
+      expect(refund.status).toBe('failed')
+      expect(refund.providerId).toBeFalsy()
+      expect(refund.failureReason).toContain(`Unknown test refund scenario ${JSON.stringify(testScenario)}`)
+      expect(refund.failureReason).toContain('refund-success, refund-processing, refund-failed, refund-rejected')
+      expect((await reload(payment.id)).status).toBe('succeeded')
+
+      // Nothing is left for the sweep to send again
+      const sweep = await processPendingRefunds(payload)
+      expect(sweep.map((swept) => swept.id)).not.toContain(refund.id)
+
+      // A failed refund reserves nothing: the whole payment can still be refunded
+      const again = await refundPayment(payload, { paymentId: payment.id })
+      expect(again.status).toBe('succeeded')
+    },
+  )
+
   test('a processing refund is settled later through the provider endpoint, firing the hooks once', async () => {
     const payment = await paidPayment()
     const refund = await refundPayment(payload, {

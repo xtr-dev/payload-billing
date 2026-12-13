@@ -51,6 +51,13 @@ const clearOnDuplicate = () => null
 const API_CALLER = 'billingInvoiceApiCaller'
 
 /**
+ * Whether the operation that is running came from a caller of the API. A request without a
+ * context (a hook called directly, outside of an operation) counts as the host's own code.
+ */
+const isApiCaller = (req: PayloadRequest): boolean =>
+  (req.context as Record<string, unknown> | undefined)?.[API_CALLER] === true
+
+/**
  * How long a request that wants to finalize a draft waits for another request that is
  * finalizing the same draft, in milliseconds, before it is refused. The other request needs
  * one number and one write; on a database without transactions that takes milliseconds.
@@ -111,7 +118,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       throw new Error('Invoice numbers are not drawn from a series when invoiceNumbers is "timestamp"')
     }
     const date = issuedAt ? new Date(issuedAt) : new Date()
-    if (req.context[API_CALLER] === true) {
+    if (isApiCaller(req)) {
       // Also for a date that was stored earlier: a draft that was given a date last year and
       // is finalized now would otherwise still join last year's series.
       assertIssuableDate(date, numbering)
@@ -711,7 +718,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             }
           }
 
-          if (numbering && req.context[API_CALLER] === true) {
+          if (numbering && isApiCaller(req)) {
             const storedNumber = operation === 'update' ? originalDoc?.number : undefined
             const numberChanges = typeof data.number === 'string' && data.number !== storedNumber
             // A number that has the form of a draft's placeholder would be replaced by a number
@@ -824,6 +831,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             return args
           }
           const { data, overrideAccess } = args as { data?: Partial<Invoice>; overrideAccess?: boolean }
+          // Written into the context Payload gave the request, which its hooks share.
+          req.context ??= {}
           req.context[API_CALLER] = overrideAccess !== true
 
           // The hooks below and Payload's unique check both treat `number` as text. A number

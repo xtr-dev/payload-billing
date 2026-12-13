@@ -38,11 +38,11 @@ units for currencies without decimals such as JPY.
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |
 | `status` | `draft` (default), `open`, `paid`, `void`, `uncollectible` |
 | `currency` | ISO 4217 code. Defaults to `USD` |
-| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is at least 1, `unitAmount` at least 0. `totalAmount` is calculated. Optional per line: `taxCategory` (a key of the `tax.categories` option) or `taxRate` (percent), with `taxLabel` and `taxReason`. See [Tax](./invoices.md#tax) |
+| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is a whole number of at least 1, `unitAmount` a whole number of at least 0, see [Amounts](./invoices.md#amounts). `totalAmount` is calculated. Optional per line: `taxCategory` (a key of the `tax.categories` option) or `taxRate` (percent), with `taxLabel` and `taxReason`. See [Tax](./invoices.md#tax) |
 | `pricesIncludeTax` | Whether `unitAmount` and `discountAmount` include tax. Defaults to `false` |
 | `subtotal` | Sum of the items' `totalAmount`. Calculated |
-| `discountAmount` | From 0 up to `subtotal`. Defaults to 0 |
-| `taxAmount` | Calculated when lines have a tax rate. Otherwise the figure you pass, or 0 |
+| `discountAmount` | A whole number from 0 up to `subtotal`. Defaults to 0 |
+| `taxAmount` | Calculated when lines have a tax rate. Otherwise the figure you pass (a whole number from 0), or 0 |
 | `taxOverridden` | `true` when lines have a rate and you supplied `taxAmount` yourself. See [Your own tax amount](./invoices.md#your-own-tax-amount) |
 | `taxBreakdown` | Rows of `{ taxCategory, rate, label, reason, netAmount, taxAmount }`, one per tax rate, after discount. Calculated. Empty without rates and with your own `taxAmount` |
 | `amount` | `subtotal` - `discountAmount` + `taxAmount`, or `subtotal` - `discountAmount` with `pricesIncludeTax`. Calculated |
@@ -118,8 +118,8 @@ From `@xtr-dev/payload-billing`:
 | Function | Arguments | Returns | Throws when |
 |---|---|---|---|
 | `billingPlugin` | `config?: BillingPluginConfig` | A Payload plugin | |
-| `calculateInvoiceTotals` | `{ lines, discountAmount?, pricesIncludeTax?, taxAmountOverride? }`. A line is `{ amount, taxRate?, taxCategory?, taxLabel?, taxReason? }` | `{ subtotal, taxAmount, amount, taxBreakdown }`: what the invoices collection would store, see [The stored breakdown](./invoices.md#the-stored-breakdown). Reads no database | |
-| `calculateRefundTax` | `refundAmount`, `invoice: { amount, taxAmount, taxBreakdown }` | `{ taxAmount, taxBreakdown }`, or `null` for an invoice without an amount. See [The tax in a refund](./refunds.md#the-tax-in-a-refund) | |
+| `calculateInvoiceTotals` | `{ lines, discountAmount?, pricesIncludeTax?, taxAmountOverride? }`. A line is `{ amount, taxRate?, taxCategory?, taxLabel?, taxReason? }` | `{ subtotal, taxAmount, amount, taxBreakdown }`: what the invoices collection would store, see [The stored breakdown](./invoices.md#the-stored-breakdown). Reads no database | `RangeError` for an amount that is not a whole number, a rate it cannot read, a discount below 0 or above the subtotal, or a total above the [maximum](./invoices.md#amounts) |
+| `calculateRefundTax` | `refundAmount`, `invoice: { amount, taxAmount, taxBreakdown }`, optional `{ paymentAmount?, earlierRefunds? }` | `{ taxAmount, taxBreakdown }`, or `null` for an invoice without an amount. See [The tax in a refund](./refunds.md#the-tax-in-a-refund) | `RangeError` for an amount that is not a whole number from 0 |
 | `testProvider` | `config: TestProviderConfig` | A provider, or `undefined` when `enabled` is `false` | |
 | `refundPayment` | `payload`, `{ paymentId, amount?, description?, reason?, metadata?, idempotencyKey? }`. `paymentId` is the payment id | `Promise<Refund>`, see [Issue a refund](./refunds.md#issue-a-refund) | The payment does not exist or is not refundable, the amount is too high, the provider cannot issue refunds, or the key was used for a different refund |
 | `processRefund` | `payload`, `refundId`: the refund id | `Promise<Refund>`. Sends one `pending` refund. A refund that has a `providerId`, is not `pending` or is `manual` is returned unchanged | The refund is not found. That includes a refund created in a transaction that is still open: commit first |

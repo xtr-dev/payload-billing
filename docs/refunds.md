@@ -127,6 +127,16 @@ A refund with a `providerId` is stored as given. The plugin does not check the i
 provider, the amount against the payment, or the payment's status, and `status` is `pending`
 unless you pass one. Pass `status: 'succeeded'` for a refund that has been paid out.
 
+The amount is not held to what the payment has left, because what the provider paid out is a
+fact to record and not a request to judge: the webhook and sync code store the refunds a provider
+reports in this same way, and refusing one would lose it. Such a refund is stored with the amount
+that was reported. Its [tax](#the-tax-in-a-refund) stops at what the payment has left.
+
+`amount` is a whole number of at least 1 and at most 9,007,199,254,740,991, for every kind of
+refund; anything else is refused with status 400. It cannot be changed after the refund is
+created: an update with another `amount` is refused with status 400. To correct a refund, cancel
+it or record a second one.
+
 For a refund without a provider refund id, or one you want to hold back, set `manual: true` (the
 **Manual** checkbox in the admin sidebar). The plugin never sends a manual refund and never asks
 the provider about it. Its amount and the payment's status are checked as for a reserved refund,
@@ -144,24 +154,72 @@ A refund stores how much of its `amount` is tax:
   form of the invoice's [breakdown](./invoices.md#the-stored-breakdown).
 
 The plugin fills both when the refund is created, from the invoice that the refunded payment is
-linked to:
+linked to. The refunds of a payment together return exactly the tax that the payment paid, per
+rate, in however many parts the payment is refunded.
 
 - **The invoice has a breakdown.** The refund is spread over the invoice's rates in proportion to
-  each rate's amount including tax, in whole cents that add up to the refund. Within a rate, the
-  tax part is that rate's share of tax. A refund of the whole invoice gets exactly the invoice's
-  breakdown.
+  what each rate has left after the earlier refunds of the payment, in whole cents that add up to
+  the refund. Within a rate, the tax part is in proportion to the tax that rate has left. The
+  first refund is therefore split in the proportions of the invoice, and the refund that returns
+  the last of the payment gets exactly what is left in every row.
 - **The invoice has one tax figure** (no rates on its lines, or a `taxAmount` you supplied). The
-  refund's `taxAmount` is the same share of that figure, and `taxBreakdown` is empty.
+  same is done with that one figure, and `taxBreakdown` is empty.
 - **The payment has no invoice.** Both stay empty.
 
 A refund of 94.52 for an invoice of 189.04 with rows of 114.09 at 21%, 51.38 at 9% and 23.57 at
-0% is split 57.05 / 25.69 / 11.78, of which 9.90 and 2.12 are tax: `taxAmount` is 1202.
+0% is split 57.05 / 25.69 / 11.78, of which 9.90 and 2.12 are tax: `taxAmount` is 1202. A second
+refund of the other 94.52 gets the rest, 57.04 / 25.69 / 11.79 with 9.90 and 2.12 tax, and the
+two together are the invoice's rows to the cent.
+
+What counts as an earlier refund: every refund of the same payment that is `pending`,
+`processing` or `succeeded` when the new one is created. A refund that failed or was canceled
+took nothing. If a refund fails after a later one was created, the later one keeps the split it
+got, and the sum over the remaining refunds can then be off by the failed refund's part. A
+refund from before refunds had a tax split (it has no `taxAmount`) counts as if it had been
+split by this rule at the time.
+
+**A payment that is not for the invoice's amount.** What a payment paid of the invoice's tax is
+its proportional part of every row. A payment of half the invoice paid half of each row, and its
+refunds return that half. What a payment paid above the invoice's amount carries no tax and is
+in no row: the rows of a refund of such a payment add up to less than its `amount`.
+
+**A refund above what the payment has left.** It is stored (see
+[Record a refund made elsewhere](#record-a-refund-made-elsewhere)), and it carries the tax that
+is left and no more. A refund after that carries no tax.
 
 To record another split, pass `taxAmount` (and `taxBreakdown` if you have one) when you create the
-refund document. The plugin then calculates nothing. `refundPayment` takes no tax arguments; a
-refund it creates always follows the invoice.
+refund document. The plugin then calculates nothing, and checks what you pass. It refuses, with
+status 400 and the field in the error:
 
-The split is settled when the refund is created and is not changed afterwards.
+- a `taxAmount`, or a row's `netAmount` or `taxAmount`, that is not a whole number from 0;
+- a row's `rate` that is not a percentage from 0 to 100 with at most four decimals;
+- rows whose `taxAmount` do not add up to the refund's `taxAmount` (with rows and no `taxAmount`,
+  the plugin fills in their sum);
+- a `taxAmount` above the refund's `amount`, or rows that add up to more than it.
+
+A later refund of the same payment counts yours with the split you gave it.
+`refundPayment` takes no tax arguments; a refund it creates always follows the invoice.
+
+The plugin settles the split when the refund is created and does not change it afterwards, and
+the `amount` it belongs to cannot be changed. You can still correct `taxAmount` and
+`taxBreakdown` in an update; they are checked in the same way.
+
+`calculateRefundTax`, exported from the main entry, is the same calculation without a database:
+
+```typescript
+import { calculateRefundTax } from '@xtr-dev/payload-billing'
+
+const split = calculateRefundTax(9452, invoice, {
+  // What the payment paid. Leave it out when the payment was for the invoice's amount.
+  paymentAmount: payment.amount,
+  // The refunds of the payment so far, oldest first, without failed and canceled ones.
+  earlierRefunds: [{ amount: 9452, taxAmount: 1202, taxBreakdown: firstRefund.taxBreakdown }],
+})
+// { taxAmount: 1202, taxBreakdown: [...] }, or null for an invoice without an amount
+```
+
+It throws a `RangeError` for a refund amount, payment amount or earlier refund amount that is
+not a whole number from 0.
 
 ## Refund hooks
 

@@ -191,6 +191,45 @@ request that stores the invoice.
   The key is the series name, followed by `:` and the year with `reset: 'yearly'`. On MongoDB the
   collection also holds the lock document (`lock:invoice-numbers`).
 
+## Amounts
+
+Every figure of an invoice is a whole number in the currency's smallest unit: cents for EUR and
+USD, whole units for a currency without decimals such as JPY.
+
+| Field | Accepted |
+|---|---|
+| `items[].quantity` | A whole number from 1 |
+| `items[].unitAmount` | A whole number from 0 |
+| `discountAmount` | A whole number from 0 up to `subtotal`. Empty counts as 0 |
+| `taxAmount` | A whole number from 0, or empty. With `pricesIncludeTax` it cannot exceed `amount` |
+
+No figure may exceed 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`): not the ones you send, and
+not a line total, `subtotal`, a calculated tax amount or `amount`. Above it JavaScript no longer
+keeps whole numbers apart, and SQLite cannot return such a value at all.
+
+Anything else is refused before the invoice is written, with status 400 and the field in the
+error (`items.0.quantity`, `discountAmount`, `amount`): a fraction such as `1.5`, text or an
+object where a number belongs, a negative amount, a figure above the maximum. Nothing is stored
+and nothing is rounded for you. The check is in the collection's hooks, so it holds on create and
+on update, for the Local API, REST and the admin panel alike.
+
+`subtotal`, `amount`, `taxBreakdown` and a line's `totalAmount` are calculated on every create and
+every update. A value you send for them is overwritten.
+
+Payments and refunds follow the same rule for their `amount`. A payment that goes through a
+provider has a lower maximum, see [Fields of a new payment](./payments.md#fields-of-a-new-payment).
+
+An invoice that an earlier version stored with a fraction or a negative tax amount stays as it
+is. It can be read, and an update that changes none of its figures (a status change, a note, a
+payment that marks it paid) succeeds and leaves its totals alone. The first update that changes
+a line, the discount or the tax is checked as a whole, and has to correct the old figure in the
+same request.
+
+Nothing locks an invoice once it is issued or paid: whoever has update access can still change
+its lines, discount, tax, number and date of issue, and the totals follow. A payment that paid
+the invoice keeps its own `amount`. To stop that, restrict updates with the `access` option of
+the collection or a hook of your own in `collections.invoices.extend`.
+
 ## Tax
 
 An invoice line can carry a tax rate. The plugin then calculates the invoice's tax and keeps a
@@ -251,8 +290,13 @@ printed:
 { description: 'Hosting', quantity: 1, unitAmount: 2900, taxRate: 21, taxLabel: 'VAT 21%' }
 ```
 
-A category that is not in the options, and a rate below 0, above 100 or with more than four
-decimals, is refused with status 400 and the line's field in the error (`items.1.taxCategory`).
+These are refused with status 400 and the line's field in the error (`items.1.taxCategory`,
+`items.1.taxRate`):
+
+- a category that is not in the options, or a `taxCategory` that is not text;
+- a rate below 0 or above 100;
+- a rate that is not exactly a number with at most four decimals. `0.1 + 0.2` in JavaScript is
+  0.30000000000000004 and is refused; send `0.3`.
 
 ### What a line stores
 
@@ -264,7 +308,17 @@ rate, remove the line and add it again.
 
 The plugin recognises a stored line by its row `id`. The admin panel sends the ids back. With the
 Local API or REST, an update that sends `items` without ids replaces the lines, and those get the
-rates of the current options.
+rates of the current options. If one of them names a category that has been removed from the
+options, the update is refused with status 400 and `Unknown tax category "low"`. Code that reads
+an invoice and sends its lines back has to send the row ids along to keep the lines as they are.
+
+On a line with a category, `taxRate`, `taxLabel` and `taxReason` cannot be set: a value you send
+is replaced by the category's, or by the line's stored copy. The admin panel shows them as
+editable fields all the same, and a change there is dropped without a message.
+
+A copy made with Payload's duplicate (the **Duplicate** button, `payload.duplicate`) is a new
+invoice with new rows: its category lines get the rates of the current options, and the copy is
+refused when one of them names a category that has been removed.
 
 `taxRate` is stored as a number in percent, not as basis points and not as text. Basis points
 would cut off rates such as 9.975%, and a number can be filtered, sorted and summed in queries
@@ -304,14 +358,21 @@ All amounts are whole cents.
    groups. When at least one line has a rate, the lines without one form a group at 0%.
 2. **The discount is spread over the groups** in proportion to their line totals. Each group's
    share is rounded down to the cent. The cents that are left go, one each, to the groups whose
-   share lost the largest fraction; between equal fractions the group that comes first on the
-   invoice gets the cent. The shares always add up to `discountAmount`.
+   share lost the largest fraction. Between equal fractions the group with the lowest rate gets
+   the cent; between groups of the same rate, the plain rate comes before a category, and
+   categories go by their key. The shares always add up to `discountAmount`.
 3. **Tax is calculated once per group**, on the group's total after discount, not per line.
    - Prices excluding tax: tax = net × rate.
    - Prices including tax: tax = gross × rate ÷ (100 + rate), and net = gross − tax.
 4. **Rounding is to the nearest cent, and half a cent rounds away from zero**: 10.5 cents become
-   11, and −10.5 become −11. A negative amount therefore gets exactly the tax of the positive one
-   with a minus sign.
+   11, and −10.5 become −11.
+
+The order of the lines does not change the totals. It only decides the order of the rows in the
+breakdown.
+
+No floating point arithmetic is involved: every amount is checked to be a whole number, a rate
+is turned into a whole number of ten-thousandths of a percent, and all sums, products and
+divisions are done on whole numbers of any size.
 
 Rounding per group and rounding per line can differ by a cent. Three lines of 1.01 at 21% carry
 0.2121 tax each: rounded per line that is 0.63, and on the group of 3.03 it is 0.64. The plugin
@@ -363,7 +424,9 @@ invoice.taxBreakdown
 ```
 
 Read it for reports and for your own invoice layout instead of calculating again. These always
-hold for an invoice with rates:
+hold for an invoice with rates whose tax the plugin calculated (`taxOverridden` is `false`). With
+a [tax amount of your own](#your-own-tax-amount) there are no rows, and only the `subtotal` and
+`amount` lines of the table hold:
 
 | | Prices excluding tax | Prices including tax |
 |---|---|---|
@@ -374,8 +437,8 @@ hold for an invoice with rates:
 | Sum of the rows' `netAmount + taxAmount` | `amount` | `amount` |
 | A row's `taxAmount` | `netAmount` × rate, rounded | (`netAmount + taxAmount`) × rate ÷ (100 + rate), rounded |
 
-The totals are calculated again on every write that sends `items`, `discountAmount`, `taxAmount`,
-`pricesIncludeTax` or `taxOverridden`. A field that is not sent is taken from the stored invoice.
+The totals are calculated again on every create and every update, whatever the request sends. A
+field that is not sent is taken from the stored invoice.
 
 `calculateInvoiceTotals`, exported from the main entry, is the same calculation without a
 database, for a cart that shows the tax before the invoice exists:
@@ -391,11 +454,27 @@ const totals = calculateInvoiceTotals({
 // { subtotal: 15000, taxAmount: 2380, amount: 16380, taxBreakdown: [...] }
 ```
 
-It takes the rate of each line, not a category key.
+It takes the rate of each line, not a category key. A `taxCategory` on a line only keeps lines
+of different categories with the same rate in separate rows.
+
+It throws a `RangeError` on input it cannot calculate with, so check what a visitor typed before
+you call it:
+
+- a line `amount`, `discountAmount` or `taxAmountOverride` that is not a whole number, or is
+  beyond 9,007,199,254,740,991 either way;
+- a `taxRate` that is not a number from 0 to 100 with at most four decimals (text such as `'21'`
+  included);
+- a `discountAmount` below 0 or above the sum of the lines;
+- a total above the maximum.
+
+Line amounts may be negative there, which invoice lines cannot be: each group's tax is then the
+tax of the positive amount with a minus sign. A discount cannot be combined with a group whose
+total is negative.
 
 ### Your own tax amount
 
-You can still pass `taxAmount` yourself, for tax that was calculated elsewhere.
+You can still pass `taxAmount` yourself, for tax that was calculated elsewhere. It is a whole
+number of cents from 0.
 
 - **Without rates on the lines** the figure is stored and added to the total. Nothing else
   happens, as in versions before tax rates existed.
@@ -404,11 +483,31 @@ You can still pass `taxAmount` yourself, for tax that was calculated elsewhere.
   over the rates, so the invoice shows it as one figure. The lines keep their rates.
 
 On an update, a `taxAmount` that differs from the stored one counts as your figure. The same
-value sent back, as the admin panel does with every field, changes nothing. To return to the
-calculated tax, send `taxAmount: null` or set `taxOverridden` to `false`.
+value sent back, as the admin panel does with every field, changes nothing.
+
+To withdraw your figure, send `taxAmount: null`. With rates on the lines the plugin calculates
+the tax again, and setting `taxOverridden` to `false` does the same. Without rates the tax
+becomes 0 and `amount` is `subtotal − discountAmount`.
 
 With `pricesIncludeTax`, your figure says how much of the total is tax. The total stays
-`subtotal − discountAmount`.
+`subtotal − discountAmount`, and the figure cannot exceed it.
+
+The plugin keeps apart whose figure the stored `taxAmount` is:
+
+- **A figure it calculated is never kept.** It is calculated again on every write. When the
+  last rate is taken off the lines, the tax becomes 0.
+- **Your figure on an invoice with rates** stays until you withdraw it, also when the lines
+  change, and also when the rates are taken off the lines.
+- **Your figure on an invoice without rates** stays for as long as the lines have no rates. Once
+  a line gets a rate or a category the plugin calculates the tax, unless the same update sends
+  a new `taxAmount`.
+
+One case cannot be told apart: an update that takes the last rate off the lines and sends a
+`taxAmount` equal to the tax that was calculated before. The figure counts as sent back
+unchanged, and the tax becomes 0. Send it once more in a second update.
+
+A copy made with Payload's duplicate carries your figure over, and not a calculated one: the
+copy's tax is calculated from its own lines.
 
 ### Refunds
 
@@ -422,4 +521,5 @@ A refund records how much of its amount is tax, in `taxAmount` and `taxBreakdown
   category of each line.
 - Payments carry no tax. A payment's `amount` is what was paid.
 - There are no credit notes yet. Invoice lines cannot be negative.
+- It does not lock issued or paid invoices, see [Amounts](#amounts).
 - The admin panel shows `taxCategory` as a text field, not as a list of your categories.

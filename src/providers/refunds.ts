@@ -30,8 +30,11 @@ const NOT_MANUAL: Where = {
   or: [{ manual: { equals: false } }, { manual: { exists: false } }],
 }
 
-/** Statuses that count against what can still be refunded. */
-const RESERVING_STATUSES: RefundStatus[] = ['pending', 'processing', 'succeeded']
+/**
+ * Statuses that count against what can still be refunded. The tax split of a new refund counts
+ * the refunds in these statuses as having taken their part of the invoice's tax.
+ */
+export const RESERVING_STATUSES: RefundStatus[] = ['pending', 'processing', 'succeeded']
 /** Payment statuses a refund can be issued against. */
 const REFUNDABLE_PAYMENT_STATUSES: Payment['status'][] = ['succeeded', 'partially_refunded']
 

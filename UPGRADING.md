@@ -140,8 +140,10 @@ What you have to do:
    `payload migrate`, SQLite once more with the schema push of development mode, and MongoDB
    without any step.
 
-2. **Nothing, if you keep passing `taxAmount` and set no rates.** Your invoices are stored with
-   the same `subtotal`, `taxAmount` and `amount` as before.
+2. **Check that the figures you send are whole numbers.** If you keep passing `taxAmount` and
+   set no rates, your invoices are stored with the same `subtotal`, `taxAmount` and `amount` as
+   before, with the exceptions listed under "Stricter figures" below: fractions, text and
+   negative tax amounts were stored by 0.16.0 and are refused now.
 
 What existing invoices look like afterwards: their lines have no rate, `taxBreakdown` is empty,
 `pricesIncludeTax` and `taxOverridden` are `false`, and `taxAmount` is the figure you stored.
@@ -150,20 +152,71 @@ The migration recalculates nothing, and saving such an invoice again keeps its `
 empty. Existing refunds have no `taxAmount`. (On MongoDB the two flags are missing from
 existing documents until the invoice is saved again, which reads the same as `false`.)
 
-What changed in behaviour:
+What changed in behaviour, for an invoice without rates. Each line was measured by sending the
+same requests to 0.16.0 and to this version on SQLite, Postgres and MongoDB, with Payload 3.96.0:
 
-- **An update that sends only `discountAmount` or `taxAmount` now recalculates `amount`.** It used
-  to recalculate only when `items` was sent too, which left `amount` at the old total. If you
-  relied on correcting `amount` yourself after such an update, remove that code.
+| Request | 0.16.0 | Now |
+|---|---|---|
+| Create with `taxAmount: null` | Stored `taxAmount: null` | Stored `taxAmount: 0`. `amount` is the same |
+| Update with `taxAmount: null` | Stored `taxAmount: null`, `amount` without tax | Stored `taxAmount: 0`, `amount` without tax |
+| Any update of an invoice stored with `taxAmount: null` | Stays `null` | Becomes `0`. `amount` is the same |
+| `taxAmount` or `discountAmount` that is text (`'abc'`) | Stored as an empty field on SQLite and Postgres (the tax or discount was dropped from `amount`), 500 on MongoDB | 400 on the field |
+| A fraction in `quantity`, `unitAmount`, `discountAmount` or `taxAmount` | Stored, with fractional totals | 400 on the field |
+| A negative `taxAmount` | Stored, subtracted from `amount` | 400 on `taxAmount` |
+| A `quantity` below 1, a negative `unitAmount` or `discountAmount` | 400, Payload's `ValidationError` ("The following field is invalid: Discount Amount") | 400, an `APIError` from the plugin ("discountAmount must be a whole number from 0 to 9007199254740991"). The field is in `data.errors[].path` as before |
+| An amount of 2^53 or more | Stored. SQLite then answered every list of invoices with 500 | 400 on the field |
+| An update that changes `currency` | Stored as sent, also `'XXQ'` or a number | 400 unless it is an ISO 4217 code in any capitalisation. A valid code is stored as sent, as before |
+
+**Stricter figures.** Every figure of an invoice, a payment's `amount` and a refund's `amount`
+must be a whole number of at most 9,007,199,254,740,991; `taxAmount` and the tax fields of a
+refund may not be negative. See
+[Amounts](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#amounts). What to
+do:
+
+- Round amounts in your own code before you send them (`Math.round(price * 100)`), and send
+  numbers, not text. A calculation that can yield `NaN` now fails the request with status 400
+  where it used to store an invoice without that figure.
+- If you used a negative `taxAmount` to lower a total, use `discountAmount`.
+- If you catch Payload's `ValidationError` for `quantity`, `unitAmount` or `discountAmount`, or
+  match on its text, use the status and `data.errors[].path` instead: the error is the plugin's
+  `APIError` now, raised before Payload's own validation runs.
+- Invoices that 0.16.0 stored with a fraction or a negative tax amount are not touched. They can
+  be read, paid and have their status changed. The first update that changes a line, the
+  discount or the tax is refused until the old figure is corrected in the same request. To find
+  them on Postgres or SQLite:
+
+  ```sql
+  SELECT id, number FROM invoices
+  WHERE tax_amount < 0 OR tax_amount <> round(tax_amount)
+     OR discount_amount <> round(discount_amount) OR amount <> round(amount)
+     OR id IN (SELECT _parent_id FROM invoices_items
+               WHERE quantity <> round(quantity) OR unit_amount <> round(unit_amount));
+  ```
+
+Other changes:
+
+- **The totals are calculated again on every update**, whatever it sends. With Payload 3.96.0
+  that is what 0.16.0 did too, because Payload completes an update from the stored invoice
+  before the plugin's hook runs: an update that sent only `discountAmount` or `taxAmount`
+  already moved `amount`. Whether an older Payload in the supported range left `amount` alone
+  for such an update was not checked. If you correct `amount` yourself after an update, remove
+  that code.
 - **An invoice created without `taxAmount` and without rates is stored with `taxAmount: 0`**, as
   before, and the field keeps its default of 0 in the schema. The plugin sets the 0 itself, in
   its `beforeValidate` hook: a `beforeValidate` hook of your own that runs before the plugin's
   sees `null` where it saw `0`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
-  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate.
-- **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates, in the
-  proportions of the invoice. See
+  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate. When you add
+  rates to an existing invoice without sending `taxAmount`, the plugin calculates the tax and
+  your earlier figure is replaced.
+- **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates. The
+  refunds of a payment together return exactly the tax the payment paid. A refund recorded
+  before the upgrade has no `taxAmount`; later refunds of the same payment count it as if it
+  had taken its proportional part. See
   [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
+- **The `amount` of a refund cannot be changed after the refund is created.** An update with
+  another amount is refused with status 400. Cancel the refund or record a second one.
+- **`calculateInvoiceTotals` and `calculateRefundTax` are new exports**; nothing to change.
 
 ### Breaking: `MollieProviderConfig` is exported from `/mollie` only
 

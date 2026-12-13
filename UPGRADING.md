@@ -149,6 +149,21 @@ What changed in behaviour:
   proportions of the invoice. See
   [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
 
+### New: invoice PDFs, with `pdfmake` as an optional peer dependency
+
+Nothing changes until you set the new `invoicePdf` option. There is no schema change and no
+migration for it.
+
+To use it, add `pdfmake` (0.3.14 or newer) to your project and set the option. That adds
+`GET /api/invoices/:id/pdf`, which answers whoever may read the invoice under the collection's
+`read` access, so check that access first. See
+[Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md).
+
+The plugin's type declarations now import types from `pdfmake/interfaces`. A TypeScript project
+with `skipLibCheck: false` that does not install `@types/pdfmake` gets an error about that
+module, whether or not it uses the PDFs. Install `@types/pdfmake` as a dev dependency, or keep
+`skipLibCheck: true`, which Payload's and Next.js's templates set.
+
 ## To 0.16.0
 
 ### Breaking: `@mollie/api-client` 3 is no longer supported

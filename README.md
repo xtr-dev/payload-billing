@@ -34,8 +34,8 @@ The three providers do not support the same things:
 | Refund documents for refunds made at the provider | Not applicable | Yes | No, only the payment's status changes |
 
 It does not do subscriptions or recurring billing, Stripe Checkout sessions, refunds through
-Stripe, partial payments of an invoice, invoice PDFs or emails. It calculates tax from the rates you
-put on the lines, and does not decide which rate applies or check tax ids. It ships no React
+Stripe, partial payments of an invoice, or emails. It calculates tax from the rates you put on
+the lines, and does not decide which rate applies or check tax ids. It ships no React
 components and no frontend apart from the test provider's checkout page.
 
 ```typescript
@@ -91,6 +91,7 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 - [React to a paid payment](#react-to-a-paid-payment)
 - [Create an invoice and charge it](#create-an-invoice-and-charge-it)
 - [Refund a payment](#refund-a-payment)
+- [Invoice PDFs](#invoice-pdfs)
 - [Limits and known caveats](#limits-and-known-caveats)
 - [Troubleshooting](#troubleshooting)
 - [More documentation](#more-documentation)
@@ -608,6 +609,39 @@ One sends each new refund document that has no `providerId`. The other runs
 full table, every outcome of `refundPayment`, idempotency keys, refund hooks, refund jobs and how
 concurrent refunds are kept below the payment's amount.
 
+## Invoice PDFs
+
+The plugin can render an invoice as a PDF. It is off until you set the `invoicePdf` option, and
+it needs [pdfmake](https://www.npmjs.com/package/pdfmake) in your project, which is an optional
+peer dependency:
+
+```bash
+pnpm add pdfmake
+```
+
+```typescript
+billingPlugin({
+  invoicePdf: {
+    seller: {
+      name: 'Example Studio B.V.',
+      address: ['Examplestreet 1', '1000 AA Amsterdam', 'Netherlands'],
+      taxId: 'NL000000000B01',
+    },
+  },
+})
+```
+
+- `GET /api/invoices/:id/pdf` answers with the PDF for whoever may read the invoice, and answers
+  everyone else what `GET /api/invoices/:id` answers them.
+- `renderInvoicePdf({ payload, id })` returns the PDF as a Buffer, for an email attachment or a
+  job.
+- The default template prints the seller, the customer, the lines, the totals with a row per tax
+  rate, and page numbers. Its texts are English and can each be replaced through `labels`.
+- A `beforeRender` hook changes the document, and `template` replaces it.
+
+[Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md) has the
+options, the hook with examples, fonts for other scripts and what was not tested.
+
 ## Limits and known caveats
 
 - The plugin sends the provider a payment's amount, currency and description. Mollie also gets
@@ -685,6 +719,9 @@ The `docs` folder is not in the npm package. The links go to GitHub.
 - [Invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md): invoice
   numbers, the date of issue, drafts, what a series without gaps needs, and tax: categories,
   prices including or excluding tax, rounding and the breakdown per rate.
+- [Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md): the
+  endpoint and `renderInvoicePdf`, the default template, labels, fonts, the `beforeRender` hook,
+  replacing the template, attaching the PDF to an email.
 - [Refunds](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md): issuing,
   recording and following refunds, refund hooks and jobs.
 - [Configuration](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md): all

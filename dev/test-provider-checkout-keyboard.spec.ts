@@ -112,7 +112,8 @@ describe('the script of the checkout page', () => {
    */
   const runScript = async () => {
     const { html, payment, processEndpoint } = await checkoutPage()
-    const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]
+    // The page has a single inline script block (dev/test-provider-ui-escape.spec.ts checks that)
+    const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.indexOf('</script>'))
 
     const element = () => {
       const listeners: Record<string, (event?: any) => any> = {}

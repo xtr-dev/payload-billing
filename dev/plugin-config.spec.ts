@@ -34,6 +34,7 @@ describe('billingPlugin', () => {
       'payments',
       'invoices',
       'refunds',
+      'billing-sequences',
     ])
   })
 

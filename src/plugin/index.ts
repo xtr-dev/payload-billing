@@ -1,4 +1,4 @@
-import { createInvoicesCollection, createPaymentsCollection, createRefundsCollection } from '../collections/index'
+import { createInvoicesCollection, createPaymentsCollection, createRefundsCollection, createSequencesCollection } from '../collections/index'
 import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
 import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
@@ -42,6 +42,9 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
     createPaymentsCollection(pluginConfig),
     createInvoicesCollection(pluginConfig),
     createRefundsCollection(pluginConfig),
+    // Registered whatever `invoiceNumbers` says, so that changing that option never changes the
+    // database schema.
+    createSequencesCollection(pluginConfig),
   ]
 
   config.collections = [

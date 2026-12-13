@@ -176,7 +176,7 @@ export async function POST(request: Request) {
       // make a calculated field optional, hence the `!`.
       amount: invoice.amount!,
       currency: invoice.currency,
-      description: `Invoice ${invoice.number}`, // the number was generated: INV-<timestamp>-<3 digits>
+      description: `Invoice ${invoice.number}`, // the number was generated: INV-2026-0001
       invoice: invoice.id,
       // Where the customer goes after paying. The plugin replaces {returnToken} with a random
       // token that it stores on the payment as payment.returnToken.
@@ -534,6 +534,10 @@ const invoice = await payload.create({
 - The plugin sets only `paid`. `draft` (the default) and `open` are labels for your own use.
   `void` and `uncollectible` are yours to set too, and keep a payment from marking the invoice
   paid.
+- **An invoice without a `number` gets the next one of the series**: `INV-2026-0001`,
+  `INV-2026-0002`, starting at 1 again each calendar year. The format, the time zone that decides
+  the year, the first number and whether drafts take a number are options, see
+  [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers).
 - `customerInfo` and `billingAddress` are required as long as the plugin's `customerRelationSlug`
   option is not set. With that option an invoice can point at a customer document instead, see
   [Customers](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#customers).
@@ -623,10 +627,10 @@ concurrent refunds are kept below the payment's amount.
   yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - At most 1000 refunds per payment are counted when a refund is checked against the payment's
   amount.
-- A generated invoice number is the clock's millisecond and three random digits. One server never
-  hands out the same number twice. Two servers that create an invoice in the same millisecond draw
-  the same digits once in a thousand times; the second create then fails on the unique `number`
-  and can be sent again.
+- Invoice numbers are consecutive, but a create that fails after its number was drawn uses the
+  number up on a database without transactions (SQLite by default, MongoDB without a replica
+  set). With transactions the number is given back. See
+  [What a series without gaps needs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-a-series-without-gaps-needs).
 - The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is
   served under `/api`. With another `routes.api`, pass Mollie's `webhookUrl` option yourself. The
   test provider's checkout page has no such option.
@@ -670,6 +674,8 @@ The `docs` folder is not in the npm package. The links go to GitHub.
   invoice, expiring pending payments.
 - [Providers](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md): options,
   endpoints and scenarios of each provider, the server URL, custom providers.
+- [Invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md): invoice
+  numbers, the date of issue, drafts, and what a series without gaps needs.
 - [Refunds](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md): issuing,
   recording and following refunds, refund hooks and jobs.
 - [Configuration](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md): all

@@ -13,7 +13,8 @@ billingPlugin({ providers: [/* ... */] })
 | Option | Type | Default | |
 |---|---|---|---|
 | `providers` | `PaymentProvider[]` | `[]` | See [providers.md](./providers.md). `undefined` and `null` entries are skipped, so `testProvider({ enabled: false })` can stay in the list |
-| `collections` | `{ payments?, invoices?, refunds? }` | slugs `payments`, `invoices`, `refunds` | Each a slug string or `{ slug?, access?, extend? }`, see [Collection slugs and extensions](#collection-slugs-and-extensions) |
+| `collections` | `{ payments?, invoices?, refunds?, sequences? }` | slugs `payments`, `invoices`, `refunds`, `billing-sequences` | Each a slug string or `{ slug?, access?, extend? }`, see [Collection slugs and extensions](#collection-slugs-and-extensions). `sequences` takes a slug only: it holds the counters of the invoice numbers and is hidden |
+| `invoiceNumbers` | `{ format?, reset?, timeZone?, assign?, startAt?, series? } \| 'timestamp'` | consecutive per calendar year: `INV-2026-0001` | See [Invoice numbers](./invoices.md#invoice-numbers). `'timestamp'` gives the numbers of 0.16 and older |
 | `customerRelationSlug` | `string` | none | Slug of your customers collection. Adds a `customer` relationship to invoices |
 | `customerInfoExtractor` | `(customer) => CustomerInfo \| Promise<CustomerInfo>` | none | Fills the invoice's customer fields from the customer document, see [Customers](#customers) |
 | `hooks` | `{ onRefundStatusChange?, onRefundSucceeded?, onRefundFailed?, onDuplicatePayment? }` | none | The refund hooks, see [refunds.md](./refunds.md#refund-hooks), and `onDuplicatePayment`, called when a second payment succeeds for an invoice that is already paid, see [payments.md](./payments.md#two-payments-for-one-invoice). For anything else on payments and invoices, add Payload collection hooks with `extend` |

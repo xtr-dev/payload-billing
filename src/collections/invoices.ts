@@ -738,13 +738,17 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           const settleTotals = () => {
             // Lines that are sent get their line total and their tax fields settled. Stored
             // lines that are not sent are used as they are. A missing quantity or unit amount
-            // is left to the field's own `required` validation, which runs after this hook.
+            // is left to the field's own `required` validation, which runs after this hook and
+            // refuses the write. No totals are calculated for such a request: a line counted
+            // as 0 would otherwise be reported as a discount above the subtotal.
+            let incomplete = false
             const items = sentItems
               ? resolveLineTax(
                   sentItems.map((raw, index) => {
                     const item = (typeof raw === 'object' && raw !== null ? raw : {}) as Invoice['items'][number]
                     const quantity: unknown = item.quantity ?? null
                     const unitAmount: unknown = item.unitAmount ?? null
+                    incomplete ||= quantity === null || unitAmount === null
                     const total =
                       BigInt(quantity === null ? 0 : requireWholeAmount(quantity, `items.${index}.quantity`, 1)) *
                       BigInt(unitAmount === null ? 0 : requireWholeAmount(unitAmount, `items.${index}.unitAmount`))
@@ -759,6 +763,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                   taxCategories,
                 )
               : (storedItems ?? [])
+            if (incomplete) {
+              return
+            }
 
             const subtotal = items.reduce((sum, item, index) => sum + BigInt(requireWholeAmount(item.totalAmount ?? 0, `items.${index}.totalAmount`)), 0n)
             if (subtotal > BigInt(MAX_AMOUNT)) {

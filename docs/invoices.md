@@ -210,7 +210,8 @@ keeps whole numbers apart, and SQLite cannot return such a value at all.
 Anything else is refused before the invoice is written, with status 400 and the field in the
 error (`items.0.quantity`, `discountAmount`, `amount`): a fraction such as `1.5`, text or an
 object where a number belongs, a negative amount, a figure above the maximum. Nothing is stored
-and nothing is rounded for you. The check is in the collection's hooks, so it holds on create and
+and nothing is rounded for you. Text that is a number, such as `"12"`, is the exception: Payload
+turns it into the number 12 before the check. The check is in the collection's hooks, so it holds on create and
 on update, for the Local API, REST and the admin panel alike.
 
 `subtotal`, `amount`, `taxBreakdown` and a line's `totalAmount` are calculated on every create and

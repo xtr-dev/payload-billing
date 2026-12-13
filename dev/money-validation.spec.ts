@@ -166,6 +166,15 @@ describe('updating an invoice', () => {
     expect((await rest('GET', `/invoices/${String(id)}`)).body).toEqual(before)
   }
 
+  test('a line without a unit amount is reported on that line, not as a discount above the subtotal', async () => {
+    const discounted = (await rest('POST', '/invoices', invoiceWith([line()], { discountAmount: 100 }))).body.doc as Record<string, any>
+
+    const response = await rest('PATCH', `/invoices/${String(discounted.id)}`, { items: [{ description: 'No price' }] })
+
+    expect(response.status, JSON.stringify(response.body)).toBe(400)
+    expect(errorPaths(response)).toEqual(['items.0.unitAmount'])
+  })
+
   test.each([
     ['a discount that is text', { discountAmount: 'abc' }, 'discountAmount'],
     ['a discount that is an object', { discountAmount: {} }, 'discountAmount'],

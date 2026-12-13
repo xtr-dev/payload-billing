@@ -8,8 +8,10 @@ invoice are listed in the
 ## Invoice numbers
 
 An invoice created without a `number` gets the next one of its series: `INV-2026-0001`,
-`INV-2026-0002` and so on, starting at 1 again each calendar year. The numbers are consecutive,
-also when several servers create invoices at the same moment.
+`INV-2026-0002` and so on, starting at 1 again each calendar year. No two invoices get the same
+number, also when several servers create invoices at the same moment. Whether the numbers also
+run without gaps depends on your database, see
+[What each database guarantees](#what-each-database-guarantees).
 
 ```typescript
 billingPlugin({
@@ -25,8 +27,12 @@ billingPlugin({
 | `reset` | `'yearly' \| 'never'` | `'yearly'` | `'yearly'` starts each calendar year at `startAt`. `'never'` keeps counting |
 | `timeZone` | IANA time zone name | `'UTC'` | The zone in which the date of issue is read to find its year |
 | `assign` | `'create' \| 'finalize'` | `'create'` | When the number is assigned, see [Drafts](#drafts) |
-| `startAt` | `number \| ({ series, year, date, invoice }) => number` | `1` | The first sequence of a series, see [Start where another system stopped](#start-where-another-system-stopped) |
+| `startAt` | `number \| ({ series, year, date, invoice }) => number` | `1` | The lowest sequence of a series, see [Start where another system stopped](#start-where-another-system-stopped) |
 | `series` | `string \| ({ year, date, invoice }) => string` | `'invoice'` | Which series an invoice draws from, see [Several series](#several-series) |
+
+A value that cannot work stops Payload at startup with an error that names the option: an
+unknown time zone, an `assign` or `reset` that is not one of the two choices, a `startAt` that is
+not a whole number of 0 or more.
 
 Pass `invoiceNumbers: 'timestamp'` for the numbers the plugin generated up to 0.16:
 `INV-<unix time in ms>-<three random digits>`. Those are unique but not consecutive, and they need
@@ -52,35 +58,70 @@ invoiceNumbers: {
 ### The year and the date of issue
 
 Every invoice has a date of issue, `issuedAt`. The plugin sets it to the current time when it
-assigns the number. You can pass your own on create, for example to date an invoice on the last
-day of the month.
+assigns the number.
 
 The series of an invoice is the year of `issuedAt` in `timeZone`. An invoice created at 23:30 UTC
 on 31 December is `INV-2027-0001` with `timeZone: 'Europe/Amsterdam'`, where it is already 00:30
 on 1 January, and the last invoice of 2026 with the default `'UTC'`. Set `timeZone` to the zone
 your bookkeeping uses.
 
-An invoice you date in another year draws from that year's series: on 3 January 2027, an invoice
-with `issuedAt: '2026-12-31T12:00:00.000Z'` gets the next number of 2026. Its number is then
-higher than those of invoices dated later in 2026 only if you issued none in between, so decide
-with your bookkeeper whether you date invoices back at all.
+Who may choose the date depends on how the invoice is written:
+
+- **Through REST, GraphQL or the admin panel** (and the Local API with `overrideAccess: false`)
+  a date of issue has to lie in the current calendar year, read in `timeZone`, and at most 24
+  hours ahead. Anything else is refused with a 400 on `issuedAt`. Otherwise everyone who may
+  create invoices could take `INV-2027-0001` today, and a typing error in a year would start a
+  series. With `reset: 'never'` only the 24 hours apply. The 24 hours are there because the
+  admin panel stores a chosen day at noon in the browser's time zone, which for "today" can be
+  some hours ahead.
+- **From your own code**, with the Local API as it is by default (`overrideAccess: true`), any
+  date is accepted. That is how you import invoices of earlier years: on 3 January 2027, an
+  invoice created with `issuedAt: '2026-12-31T12:00:00.000Z'` gets the next number of 2026. Its
+  number is then higher than those of invoices dated later in 2026 only if you issued none in
+  between, so decide with your bookkeeper whether you date invoices back at all.
+
+The same limit applies when a draft is finalized: a draft that carries a date from last year
+cannot be finalized through the API until it is given a date in this year. A value that is not a
+date is refused with a 400 for every caller.
+
+`issuedAt` can be changed afterwards, within the same limits. The number does not follow: an
+invoice that was numbered in 2026 keeps `INV-2026-…` whatever its date says later.
+
+The plugin dates an invoice after it has drawn the number, so within a series a higher number
+has the same or a later `issuedAt`. Two cases differ: dates you pass yourself, and a request that
+was waiting for its number when the year ended. That one keeps the moment it arrived, so that its
+date stays in the year of its number.
 
 ### An explicit number
 
 A `number` you pass on create is stored as it is and does not move the counter. It has to be
-unique: a number that is in use is refused with a validation error on the field.
+unique: a number that is in use is refused with a validation error on the field. Spaces around it
+are removed. Apart from that, numbers are compared as text, exactly: `inv-2026-0007` is another
+number than `INV-2026-0007`. A `number` that is not text is refused with a 400.
 
 When your number has the form of the series (you create `INV-2026-0007` yourself while the
 counter is at 5), the counter steps over it when it gets there: the invoices after
-`INV-2026-0006` are `INV-2026-0008` and so on. It steps over at most 50 taken numbers in a row.
-After that the create fails with an error that names `invoiceNumbers.startAt`: set it to the first
-free number.
+`INV-2026-0006` are `INV-2026-0008` and so on. Invoices in the trash count too. The steps are
+stored with the invoice that is created, so the next create starts after them.
+
+One request steps over about 1,000 numbers in a row. A longer run (an import of thousands of
+invoices numbered in the form of the series) refuses that one create with a 409 whose message
+says to send the request again. The series has then been moved past the numbers that request
+looked at, so each further request gets another thousand ahead. To pass such a run at once,
+raise `startAt`.
+
+Once an invoice has its number, a caller of the API cannot change it: an update through REST,
+GraphQL or the admin panel that sends another `number` is refused with a 400 on the field. A
+draft that still has its [placeholder](#drafts) may be given a number by hand. A number in the
+form of a placeholder (`DRAFT-<digits>-<three digits>`) is refused from such a caller, with
+`assign: 'finalize'`. Your own code can still write any number with the Local API. With
+`invoiceNumbers: 'timestamp'` the field stays editable as it was in 0.16.
 
 ### Start where another system stopped
 
-`startAt` is the first sequence of a series. It is read when the first number of that series is
-drawn. After that the stored counter decides, and changing the option has no effect on that
-series.
+`startAt` is the lowest sequence a series hands out. The first invoice of a series gets it. A
+series whose counter is below it jumps to it with the next invoice, so raising `startAt` later
+moves a series forward. Lowering it changes nothing: a series never counts back.
 
 ```typescript
 invoiceNumbers: {
@@ -116,12 +157,31 @@ With `assign: 'finalize'` an invoice gets its number when it is issued:
 
 - An invoice created as `draft` (the default status) gets the placeholder
   `DRAFT-<unix time in ms>-<three digits>` as its number and no `issuedAt`.
-- When its status changes to anything but `draft`, the placeholder is replaced by the next number
-  of the series and `issuedAt` is set. Later status changes keep both.
+- When its status changes from `draft` to anything else, the placeholder is replaced by the next
+  number of the series and `issuedAt` is set. Later status changes keep both.
 - An invoice created with another status gets its number at once.
 - A draft you gave a number of your own keeps it.
 
+Two requests that finalize the same draft at the same moment (a double click, a webhook next to
+a user) draw one number between them, and both answer with it. On a database without
+transactions the second request waits up to 5 seconds for the first to store the number. If the
+first is still busy then, the second is refused with a 409 and can be sent again.
+
 Nothing stops you from setting an issued invoice back to `draft`. It keeps its number.
+
+Do not turn on Payload's `versions` for the invoices collection together with
+`assign: 'finalize'`: restoring a version from before the invoice was issued puts the
+placeholder back, and the next status change draws a second number. (On Postgres,
+`versions: { drafts: true }` does not work with this collection at all: Payload's own `_status`
+and the invoice's `status` get the same enum name.)
+
+### Copies
+
+Payload's duplicate (the admin panel's "Duplicate", `payload.duplicate`,
+`POST /api/invoices/:id/duplicate`) makes a new invoice from the lines and the customer of the
+original. The copy does not take over the original's number, status, `issuedAt`, `dueDate`,
+`paidAt` or `payment`: it is a draft with the next number of the series (or a placeholder with
+`assign: 'finalize'`), dated when it is created.
 
 ### What a series without gaps needs
 
@@ -148,40 +208,70 @@ project:
    }
    ```
 
-4. **Do not change a number afterwards.** The `number` field can be edited in the admin panel.
-   Make it read-only with `extend` if your users should not.
+4. **Do not change a number afterwards from your own code.** Callers of the API cannot change
+   the number of an issued invoice; the Local API can.
 5. **Do not pass explicit numbers** in the form of the series, or accept that they are yours to
    keep in order.
+6. **Keep hooks on invoices short** on Postgres and on MongoDB as a replica set. A request holds
+   the series from the moment it draws its number until its transaction ends, hooks included, so
+   a hook that takes ten seconds holds up every other invoice of that series for ten seconds.
 
 ### What each database guarantees
 
 The counter of a series is one document in the `billing-sequences` collection
-(`collections.sequences` renames it). The plugin raises it with a single statement inside the
-request that stores the invoice.
+(`collections.sequences` renames it). The plugin raises it with a single statement, which the
+database applies to one request at a time. That alone keeps two requests from getting the same
+number, on every database, with or without transactions. The `number` field is unique as well,
+which covers the numbers you pass yourself.
 
-| Database | Concurrent creates | A create that fails after its number was drawn |
-|---|---|---|
-| Postgres | Consecutive. A second request waits for the first to commit | The number is given back |
-| MongoDB as a replica set | Consecutive. Requests that draw a number take turns | The number is given back |
-| SQLite with `transactionOptions` | Consecutive | The number is given back |
-| SQLite without transactions (Payload's default) | Consecutive | The number is used up: a gap |
-| MongoDB without a replica set | Consecutive | The number is used up: a gap |
+Whether a number can go unused is another matter, and that depends on transactions:
+
+| Database | Two invoices with one number | Creates at the same moment | A create that fails after its number was drawn |
+|---|---|---|---|
+| Postgres | Never | All succeed, numbered in a row. A request waits for the one before it to commit | The number is given back |
+| MongoDB as a replica set | Never | All succeed, numbered in a row. Requests wait in a queue | The number is given back |
+| SQLite with `transactionOptions` | Never | SQLite allows one write transaction at a time and Payload does not wait for it: most of several creates at once fail with `SQLITE_BUSY`, also with `'timestamp'` numbers. Those that succeed are numbered in a row | The number is given back |
+| SQLite without transactions (Payload's default) | Never | One server process: all succeed, numbered in a row. Several processes on one file: creates can fail with `SQLITE_BUSY`, and each failure after the draw is a gap | The number is used up: a gap |
+| MongoDB without a replica set | Never | All succeed, numbered in a row | The number is used up: a gap |
+
+So for a series without gaps under load, use Postgres or MongoDB as a replica set. SQLite fits
+one server process that creates invoices one after another.
 
 - **Postgres** runs the counter in the request's transaction at the default isolation level,
   `read committed`. With `transactionOptions: { isolationLevel: 'repeatable read' }` or
-  `'serializable'`, a request that waited for another one's number fails with a serialization
-  error and has to be sent again.
-- **MongoDB** aborts one of two transactions that write the same document instead of making one
-  wait. So a request that is going to draw a number first takes a turn: a lock document in the
-  sequences collection, held until the request's transaction ends. A request waits at most 20
-  seconds for its turn and is then refused with status 503. A server that stops while it holds
-  the turn blocks the series for up to 60 seconds.
+  `'serializable'`, most requests that had to wait for another one's number fail with a
+  serialization error and have to be sent again; do not use those levels with a counter.
+- **MongoDB as a replica set** aborts one of two transactions that write the same document
+  instead of making one wait. So requests that are going to draw a number wait in a queue first:
+  a document in the sequences collection (`lock:invoice-numbers`) hands out tickets, and requests
+  are served in the order they arrived. A request waits at most 30 seconds and is then refused
+  with a 503 that says to try again. If two requests draw at the same moment after all, MongoDB
+  ends one of them and the caller gets the same 503. Neither case can give a number twice.
+- **MongoDB, a server that stops while it has the turn.** The server whose turn it is reports to
+  the queue every second. When it has been silent for 10 seconds, measured on the database's
+  clock (the clocks of your servers do not have to agree), the queue moves on. If the server
+  died in the middle of its transaction, MongoDB keeps that transaction open until
+  `transactionLifetimeLimitSeconds` has passed, 60 seconds by default, and until then every
+  request for a number of the same series is refused with a 503. A request that was still
+  waiting in the queue when its server stopped costs the others 2 seconds.
+- **MongoDB, a transaction that is never ended.** A request that keeps the turn for more than
+  65 seconds is passed in the same way. MongoDB has ended its transaction by then (after
+  `transactionLifetimeLimitSeconds`), so this is code that opened a transaction, created an
+  invoice in it and never committed or rolled back. Until it is passed, other requests wait and
+  are refused with a 503 after 30 seconds.
+- **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
+  started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
+  them. The unique index on an invoice's `number` is what refuses a number you pass yourself
+  when it is in use, so the plugin looks for that index before the first invoice of a server
+  process is written and builds it if it is missing. If MongoDB cannot build it, because two
+  stored invoices already have the same number, creating invoices fails with an error that says
+  so until one of the two has another number.
 - **MongoDB, your own transaction.** When you create an invoice with a `req` whose transaction
   has already read or written something, and another request commits a number before yours draws
-  one, MongoDB refuses yours with a write conflict (`TransientTransactionError`). Run the
-  transaction again, as for any write conflict.
+  one, MongoDB refuses yours with a write conflict, which the plugin reports as a 503. Run the
+  transaction again.
 - The collection is hidden in the admin panel and closed to REST and GraphQL. To look at a
-  counter, or to move one, use the Local API:
+  counter, use the Local API:
 
   ```typescript
   const { docs } = await payload.find({ collection: 'billing-sequences' })
@@ -189,7 +279,8 @@ request that stores the invoice.
   ```
 
   The key is the series name, followed by `:` and the year with `reset: 'yearly'`. On MongoDB the
-  collection also holds the lock document (`lock:invoice-numbers`).
+  result also has the queue's document (`key: 'lock:invoice-numbers'`, no `value`). To move a
+  series forward, raise `startAt`.
 
 ## Amounts
 

@@ -13,7 +13,7 @@ import { afterAll, describe, expect, test } from 'vitest'
 import type { BillingPluginConfig } from '../src/plugin/config'
 
 import { billingPlugin } from '../src/plugin'
-import { INVOICE_NUMBER_SKIP_LIMIT, resolveInvoiceNumbering, yearInTimeZone } from '../src/utils/invoiceNumber'
+import { resolveInvoiceNumbering, yearInTimeZone } from '../src/utils/invoiceNumber'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -178,14 +178,16 @@ describe('consecutive invoice numbers (default options)', () => {
     expect(stored.sort((a, b) => a - b)).toEqual(Array.from({ length: 15 }, (_, index) => index + 35))
   })
 
-  test('refuses the create when the next numbers of the series are all taken, and names startAt', async () => {
+  test('steps over 60 numbers in a row that explicit invoices took, and keeps the steps', async () => {
     const { docs } = await payload.find({ collection: 'invoices', limit: 1, sort: '-createdAt' })
     const last = sequenceOf((docs[0] as unknown as { number: string }).number)
-    for (let offset = 1; offset <= INVOICE_NUMBER_SKIP_LIMIT; offset += 1) {
+    for (let offset = 1; offset <= 60; offset += 1) {
       await create(payload, { number: `INV-${year}-${String(last + offset).padStart(4, '0')}` })
     }
 
-    await expect(create(payload)).rejects.toThrow(/invoiceNumbers\.startAt/)
+    expect(sequenceOf((await create(payload)).number)).toBe(last + 61)
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: last + 61 })
+    expect(sequenceOf((await create(second)).number)).toBe(last + 62)
   })
 })
 

@@ -28,12 +28,11 @@
     "!dist/**/*.tsbuildinfo"
   ],
   "scripts": {
-    "build": "pnpm copyfiles && pnpm build:types && pnpm build:swc && pnpm build:aliases",
+    "build": "pnpm build:types && pnpm build:swc && pnpm build:aliases",
     "build:aliases": "tsc-alias --project tsconfig.build.json --resolve-full-paths --resolve-full-extension .js",
-    "build:swc": "swc ./src -d ./dist --config-file .swcrc --strip-leading-paths",
+    "build:swc": "swc ./src -d ./dist --config-file .swcrc --strip-leading-paths --copy-files",
     "build:types": "tsc --project tsconfig.build.json",
-    "clean": "rimraf {dist,*.tsbuildinfo}",
-    "copyfiles": "copyfiles -u 1 \"src/**/*.{html,css,scss,ttf,woff,woff2,eot,svg,jpg,png,json}\" dist/",
+    "clean": "rimraf --glob \"{dist,*.tsbuildinfo}\"",
     "dev": "next dev dev --turbo",
     "dev:generate-importmap": "pnpm dev:payload generate:importmap",
     "dev:generate-types": "pnpm dev:payload generate:types",
@@ -75,39 +74,38 @@
     "@xtr-dev/payload-tx": "^0.2.0"
   },
   "devDependencies": {
-    "@mollie/api-client": "^3.7.0",
-    "@payloadcms/db-mongodb": "3.90.0",
-    "@payloadcms/db-postgres": "3.90.0",
-    "@payloadcms/db-sqlite": "3.90.0",
+    "@mollie/api-client": "^4.7.0",
+    "@payloadcms/db-mongodb": "3.96.0",
+    "@payloadcms/db-postgres": "3.96.0",
+    "@payloadcms/db-sqlite": "3.96.0",
     "@payloadcms/eslint-config": "3.9.0",
-    "@payloadcms/next": "3.90.0",
-    "@payloadcms/richtext-lexical": "3.90.0",
-    "@swc/cli": "0.6.0",
+    "@payloadcms/next": "3.96.0",
+    "@payloadcms/richtext-lexical": "3.96.0",
+    "@swc/cli": "0.8.2",
     "@tailwindcss/postcss": "^4.1.17",
     "@types/node": "^22.5.4",
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",
-    "copyfiles": "2.4.1",
     "cross-env": "^7.0.3",
     "eslint": "^9.23.0",
     "graphql": "^16.8.1",
     "knip": "6.55.0",
     "mongodb-memory-server": "10.1.4",
     "next": "16.4.6",
-    "payload": "3.90.0",
+    "payload": "3.96.0",
     "pino": "^9.5.0",
     "postcss": "^8.5.6",
     "prettier": "^3.4.2",
     "react": "19.1.10",
     "react-dom": "19.1.10",
-    "rimraf": "3.0.2",
+    "rimraf": "6.1.5",
     "sharp": "0.35.5",
     "stripe": "^22.5.0",
     "tailwindcss": "^4.1.17",
     "tsc-alias": "^1.8.16",
     "typescript": "5.7.3",
     "vite-tsconfig-paths": "^5.1.4",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "@mollie/api-client": "^3.7.0 || ^4.0.0",
@@ -152,7 +150,14 @@
     "onlyBuiltDependencies": [
       "sharp",
       "esbuild"
-    ]
+    ],
+    "overrides": {
+      "@eslint/plugin-kit@<0.3.4": "0.3.4",
+      "esbuild@<0.25.0": "^0.25.0",
+      "happy-dom@<21.0.4": "21.0.4",
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10",
+      "mongodb@>=6.11.0 <6.22.0": "6.22.0"
+    }
   },
   "packageManager": "pnpm@10.12.4+sha512.5ea8b0deed94ed68691c9bad4c955492705c5eeb8a87ef86bc62c74a26b037b08ff9570f108b2e4dbd1dd1a9186fea925e527f141c648e85af45631074680184"
 }

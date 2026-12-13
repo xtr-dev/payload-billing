@@ -6,8 +6,8 @@
 //
 // The first half drives the provider directly and needs no database. The second half boots a
 // real Payload instance through `billingPlugin`, each with a database of its own, to show that
-// the refusal reaches `getPayload`, what is left of the provider when Payload is started again
-// after that failure, and that the option lifts the refusal.
+// the refusal reaches `getPayload` and every request after it, that the endpoints refuse on an
+// instance Payload started without onInit, and that the option lifts the refusal.
 import type { Payload } from 'payload'
 
 import { rm } from 'node:fs/promises'
@@ -169,15 +169,8 @@ describe('booting Payload with the test provider in production', () => {
     )
   })
 
-  test('getPayload rejects with the refusal, and the endpoints stay closed on the requests after it', async () => {
-    const config = await configFor('refused', { enabled: true })
-    vi.stubEnv('NODE_ENV', 'production')
-    // No key: Payload's router below gets its instance the same way, as a Next.js server does
-    await expect(getPayload({ config })).rejects.toThrow(REFUSAL)
-
-    // Every request calls getPayload again, and Payload skips onInit on a start after a failed
-    // one. So Payload does come up for the requests that follow, without the refusal having run
-    // again, and the endpoints have to refuse by themselves.
+  /** Sends one request to each of the provider's endpoints through Payload's own router. */
+  const requestEveryEndpoint = async (config: Awaited<ReturnType<typeof configFor>>) => {
     const request = (path: string, init?: RequestInit) =>
       handleEndpoints({ config, request: new Request(`http://localhost/api/payload-billing/test/${path}`, init) })
     const post = (body: unknown): RequestInit => ({
@@ -185,18 +178,45 @@ describe('booting Payload with the test provider in production', () => {
       headers: { 'Content-Type': 'application/json' },
       method: 'POST',
     })
-
-    for (const response of [
+    return [
       await request('config'),
       await request('payment/test_pay_1'),
       await request('status/test_pay_1'),
       await request('process', post({ method: 'ideal', paymentId: 'test_pay_1', scenarioId: 'instant-success' })),
       await request('refund', post({ outcome: 'succeeded', refundId: 'test_re_1' })),
-    ]) {
+    ]
+  }
+
+  test('getPayload rejects with the refusal, again on every request after it', async () => {
+    const config = await configFor('refused', { enabled: true })
+    vi.stubEnv('NODE_ENV', 'production')
+    // No key: Payload's router below gets its instance the same way, as a Next.js server does
+    await expect(getPayload({ config })).rejects.toThrow(REFUSAL)
+
+    // Every request calls getPayload again. Since Payload 3.94.0 a start after a failed one
+    // runs onInit again, so the refusal is repeated and no request reaches an endpoint: the
+    // router answers 500 with Payload's own error body. (Up to 3.93 that second start
+    // skipped onInit and Payload came up; the next test covers an instance in that state.)
+    for (const response of await requestEveryEndpoint(config)) {
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ message: 'There was an error initializing Payload' })
+    }
+    await expect(getPayload({ config })).rejects.toThrow(REFUSAL)
+  })
+
+  test('the endpoints refuse by themselves on an instance that came up without onInit', async () => {
+    const config = await configFor('without-on-init', { enabled: true })
+    vi.stubEnv('NODE_ENV', 'production')
+    // `disableOnInit` is how Payload's own scripts start an instance, and the state Payload
+    // 3.93 and older leave a server in after a refused start (these are in the plugin's peer
+    // range). The refusal in onInit has not run here. The router finds this instance, because
+    // it asks for the same config without a key.
+    booted.push(await getPayload({ config, disableOnInit: true }))
+
+    for (const response of await requestEveryEndpoint(config)) {
       expect(response.status).toBe(403)
       expect(await response.json()).toEqual({ error: expect.stringMatching(REFUSAL) })
     }
-    booted.push(await getPayload({ config }))
   })
 
   test('getPayload resolves with allowInProduction', async () => {

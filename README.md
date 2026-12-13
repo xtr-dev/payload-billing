@@ -99,7 +99,7 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 | | |
 |---|---|
 | Payload | `^3.37.0`. The test suite runs on 3.96 |
-| Node.js | `^18.20.2` or `>=20.9.0` |
+| Node.js | `^22.23.5`, `^24.22.3` or `>=26.13.1` |
 | Database | SQLite, Postgres or MongoDB. Use one with transactions in production: Postgres, MongoDB as a replica set, or SQLite with `transactionOptions`. [Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions) explains what changes without them |
 | `stripe` | `>=18.5.0 <23`, only if you use Stripe |
 | `@mollie/api-client` | `^4.0.0`, only if you use Mollie |

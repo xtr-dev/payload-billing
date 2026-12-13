@@ -81,8 +81,14 @@ unknown id.
 | `GET /payload-billing/test/payment/:id` | `:id` is the provider payment id (`test_pay_...`) | The checkout page (HTML) |
 | `GET /payload-billing/test/config` | | `{ enabled, scenarios, methods, testModeIndicators, defaultDelay, customUiRoute }` (type `TestProviderConfigResponse`) |
 | `POST /payload-billing/test/process` | `{ providerId, scenarioId, method }`. `providerId` is the provider payment id (`test_pay_...`, the payment's `providerId`), not the payment id. `paymentId` is accepted as an older name for the same field; when both are sent they must be equal. `method` is `ideal`, `creditcard`, `paypal`, `applepay` or `banktransfer` | `{ success, status: 'processing', scenario, delay }`. The payment is updated after `delay` ms |
-| `GET /payload-billing/test/status/:id` | `:id` is the provider payment id | `{ status, scenario?, method? }`. `status` is the scenario outcome, not `Payment.status` |
+| `GET /payload-billing/test/status/:id` | `:id` is the provider payment id | `{ status, scenario?, method? }`. `status` is the scenario outcome, not `Payment.status`. `scenario` and `method` are the names of the scenario and the payment method that gave the payment that outcome |
 | `POST /payload-billing/test/refund` | `{ refundId, outcome }`. `refundId` takes the provider refund id (`test_re_...`, the refund's `providerId`). `outcome` is `succeeded` or `failed` | `{ status }` of the refund |
+
+From `process` until the delay has passed, `status` answers `pending` with the scenario and method
+that were just sent. When that scenario is not applied because the payment had already settled,
+`status` answers with the outcome the payment has, and with the scenario and method that were
+applied last. Both are left out when the server has no record of them: before any scenario was
+applied, and after a restart.
 
 A page of your own behind `customUiRoute` receives the provider payment id as the last path
 segment and uses the `config`, `process` and `status` endpoints. The demo app has one in
@@ -99,7 +105,9 @@ Pick the outcome per refund with `metadata: { testScenario }`:
 | `refund-failed` | The provider accepts the refund and reports it `failed` |
 | `refund-rejected` | The provider refuses the request. The refund is `failed` |
 
-The ids and descriptions are exported as `TEST_REFUND_SCENARIOS`.
+The ids and descriptions are exported as `TEST_REFUND_SCENARIOS`. Any other value of `testScenario`
+is refused like a request the provider rejects: the refund is `failed`, and its `failureReason`
+names the value and lists the four ids.
 
 ## Mollie
 

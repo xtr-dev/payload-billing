@@ -49,6 +49,15 @@ const sessionStatus = async (payment: Payment) => {
   return ((await response.json()) as { status: string }).status
 }
 
+/** The whole answer of the status endpoint: the outcome with the scenario and method it names. */
+const sessionReport = async (payment: Payment) => {
+  const response = await handler('/payload-billing/test/status/:id')({
+    payload,
+    url: `http://localhost/api/payload-billing/test/status/${payment.providerId}`,
+  })
+  return (await response.json()) as { method?: string; scenario?: string; status: string }
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -56,9 +65,9 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  * session reports `pending` from the moment the scenario is picked until it is processed, so
  * for scenarios that end as `pending` the wait is the scenario's delay plus a margin instead.
  */
-const processScenario = async (payment: Payment, scenarioId: string) => {
+const processScenario = async (payment: Payment, scenarioId: string, method = 'ideal') => {
   const response = await handler('/payload-billing/test/process')({
-    json: () => Promise.resolve({ method: 'ideal', providerId: payment.providerId, scenarioId }),
+    json: () => Promise.resolve({ method, providerId: payment.providerId, scenarioId }),
     payload,
   })
   expect(response.status).toBe(200)
@@ -156,6 +165,69 @@ describe('replaying the process endpoint on a settled payment', () => {
     await processScenario(payment, 'instant-success')
     await processScenario(payment, 'instant-success')
     expect((await reload(payment.id)).status).toBe('succeeded')
+  })
+})
+
+// The status endpoint answers with an outcome, a scenario name and a method. They have to belong
+// together: the scenario and method named are the ones that gave the payment the outcome
+// reported, not whatever was picked last on a checkout page that keeps working after the payment
+// has settled.
+describe('what the status endpoint names as scenario and method', () => {
+  test('a scenario that is not applied leaves the scenario and method that settled the payment', async () => {
+    const payment = await newPayment()
+    await processScenario(payment, 'instant-success', 'ideal')
+    expect(await sessionReport(payment)).toEqual({ method: 'iDEAL', scenario: 'Instant Success', status: 'paid' })
+
+    await processScenario(payment, 'declined-payment', 'creditcard')
+
+    expect((await reload(payment.id)).status).toBe('succeeded')
+    expect(await sessionReport(payment)).toEqual({ method: 'iDEAL', scenario: 'Instant Success', status: 'paid' })
+  })
+
+  test('a scenario that is applied replaces them', async () => {
+    const payment = await newPayment()
+    await processScenario(payment, 'declined-payment', 'creditcard')
+    expect(await sessionReport(payment)).toEqual({ method: 'Credit Card', scenario: 'Declined Payment', status: 'failed' })
+
+    await processScenario(payment, 'instant-success', 'paypal')
+    expect(await sessionReport(payment)).toEqual({ method: 'PayPal', scenario: 'Instant Success', status: 'paid' })
+  })
+
+  test('while a scenario waits for its delay, the answer is pending with that scenario', async () => {
+    const payment = await newPayment()
+    await processScenario(payment, 'instant-success', 'ideal')
+
+    const response = await handler('/payload-billing/test/process')({
+      json: () => Promise.resolve({ method: 'paypal', providerId: payment.providerId, scenarioId: 'declined-payment' }),
+      payload,
+    })
+    expect(response.status).toBe(200)
+    expect(await sessionReport(payment)).toEqual({ method: 'PayPal', scenario: 'Declined Payment', status: 'pending' })
+  })
+
+  // Each call to the process endpoint starts a timer of its own. A scenario with a long delay
+  // that is followed by one with a short delay must still apply its own outcome when its timer
+  // fires, not the outcome of the scenario picked after it.
+  test('two scenarios picked shortly after each other each apply their own outcome', async () => {
+    const payment = await newPayment()
+    const pick = (scenarioId: string, method: string) =>
+      handler('/payload-billing/test/process')({
+        json: () => Promise.resolve({ method, providerId: payment.providerId, scenarioId }),
+        payload,
+      })
+    // Delayed Success takes 3000 ms and Cancelled Payment 1000 ms, so the cancellation is
+    // written first and the success two seconds later
+    await pick('delayed-success', 'ideal')
+    await pick('cancelled-payment', 'creditcard')
+
+    const deadline = Date.now() + 20_000
+    while ((await reload(payment.id)).status !== 'succeeded') {
+      if (Date.now() > deadline) {throw new Error('Delayed Success was not applied in time')}
+      await wait(100)
+    }
+    // The session is updated right after the payment is written
+    await wait(500)
+    expect(await sessionReport(payment)).toEqual({ method: 'iDEAL', scenario: 'Delayed Success', status: 'paid' })
   })
 })
 

@@ -292,12 +292,31 @@ export interface TestProviderConfigResponse {
   customUiRoute: string
 }
 
-// Properly typed session interface
+/** A scenario picked on the checkout page together with the payment method picked with it. */
+interface ScenarioChoice {
+  scenario: PaymentScenario
+  method: PaymentMethod
+}
+
+/**
+ * What the provider remembers of one test payment's checkout. `GET /test/status/:id` answers
+ * from it, so `status`, `scenario` and `method` always describe the same thing: while a scenario
+ * waits for its delay they are `pending` and that choice, and afterwards the outcome the payment
+ * has and the choice that gave it that outcome.
+ */
 interface TestPaymentSession {
   id: string
   payment: Partial<Payment>
   scenario?: PaymentScenario
   method?: PaymentMethod
+  /**
+   * The choice whose outcome was last written to the payment. A later choice that is not
+   * written, because the payment had settled into a status it may not replace, is answered with
+   * the payment's status, and the session then names this choice again rather than the refused
+   * one. Undefined until a scenario has been written, and after a restart, when the session is
+   * rebuilt from the stored payment.
+   */
+  applied?: ScenarioChoice
   createdAt: Date
   status: PaymentOutcome
   redirectUrl?: string
@@ -520,7 +539,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                 })
               }
 
-              // Update session with selected scenario and method
+              // Until the timer below fires, the session reports this choice as pending
               session.scenario = scenario
               session.method = method
               session.status = 'pending'
@@ -528,9 +547,11 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               // A scenario's own delay wins, including 0 (Instant Success), so `??` rather than `||`
               const delay = scenario.delay ?? testConfig.defaultDelay ?? 1000
 
-              // Process payment after delay
+              // The timer gets the choice of this request and does not read it from the session:
+              // a second request for the same payment replaces the session's scenario before
+              // this timer fires, and the timer would then write that scenario's outcome.
               setTimeout(() => {
-                processTestPayment(payload, session, pluginConfig).catch(async (error) => {
+                processTestPayment(payload, session, { method, scenario }, pluginConfig).catch(async (error) => {
                   const logger = createContextLogger(payload, 'Test Provider')
                   const errorMessage = error instanceof Error ? error.message : String(error)
                   logger.error(`Failed to process payment: ${errorMessage}`)
@@ -561,7 +582,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                     logWebhookEvent('Test Provider', `Payment ${session.id} marked as failed after processing error`, undefined, req.payload)
                   } else if (dbResult.payment) {
                     // The payment settled before the error; the session keeps showing that
-                    session.status = outcomeOfStatus(dbResult.payment.status)
+                    reportStoredPayment(session, dbResult.payment)
                   } else {
                     session.status = 'failed'
                     logger.error('Database error during failure handling:', dbResult.error)
@@ -691,9 +712,19 @@ export const testProvider = (testConfig: TestProviderConfig) => {
     },
     // eslint-disable-next-line @typescript-eslint/require-await -- the provider contract is async
     refundPayment: async (payload, request) => {
-      const scenario = ((request.metadata as Record<string, unknown> | null | undefined)?.testScenario ?? 'refund-success') as string
+      const scenario = (request.metadata as Record<string, unknown> | null | undefined)?.testScenario ?? 'refund-success'
       if (!TEST_REFUND_SCENARIOS.some((candidate) => candidate.id === scenario)) {
-        throw new Error(`Unknown test refund scenario "${scenario}"`)
+        // Refused like a request the provider cannot accept (a 4xx), so the refund ends as
+        // `failed` with this message as its reason. A plain error would count as "provider
+        // unreachable": the refund would stay `pending`, keep its amount reserved on the payment
+        // and be sent again by every sweep, although no later attempt can make the id known.
+        throw Object.assign(
+          new Error(
+            `Unknown test refund scenario ${JSON.stringify(scenario)}. ` +
+              `metadata.testScenario must be one of: ${TEST_REFUND_SCENARIOS.map((candidate) => candidate.id).join(', ')}`,
+          ),
+          { statusCode: 400 },
+        )
       }
       if (scenario === 'refund-rejected') {
         throw Object.assign(new Error('Test provider rejected the refund'), { statusCode: 422 })
@@ -826,18 +857,32 @@ export const testProvider = (testConfig: TestProviderConfig) => {
   } satisfies PaymentProvider
 }
 
-// Helper function to process test payment based on scenario
+/**
+ * Makes the session report the payment as it is stored, after a choice that was not written to
+ * it. The scenario and method go back to the choice that was written last, so the status
+ * endpoint does not name a scenario next to an outcome that scenario did not produce.
+ */
+function reportStoredPayment(session: TestPaymentSession, payment: Payment): void {
+  session.status = outcomeOfStatus(payment.status)
+  session.scenario = session.applied?.scenario
+  session.method = session.applied?.method
+}
+
+/**
+ * Writes the outcome of `choice` to the session's payment and makes the session report the
+ * result. Runs when the scenario's delay has passed.
+ */
 async function processTestPayment(
   payload: Payload,
   session: TestPaymentSession,
+  choice: ScenarioChoice,
   pluginConfig: BillingPluginConfig
 ): Promise<void> {
+  const { method, scenario } = choice
   try {
-    if (!session.scenario) {return}
-
     // Map scenario outcome to payment status
     let finalStatus: Payment['status'] = 'pending'
-    switch (session.scenario.outcome) {
+    switch (scenario.outcome) {
       case 'paid':
         finalStatus = 'succeeded'
         break
@@ -864,9 +909,9 @@ async function processTestPayment(
         currency: session.payment.currency,
         description: session.payment.description,
         id: session.id,
-        status: session.scenario.outcome,
-        scenario: session.scenario.name,
-        method: session.method,
+        status: scenario.outcome,
+        scenario: scenario.name,
+        method,
         processedAt: new Date().toISOString(),
         testMode: true
       },
@@ -886,16 +931,19 @@ async function processTestPayment(
     if (dbResult.success) {
       // Only now, after the write: the checkout page polls the session and sends the customer
       // back to the site as soon as it reports an outcome, and the return page reads the payment.
-      session.status = session.scenario.outcome
-      logWebhookEvent('Test Provider', `Payment ${session.id} processed with outcome: ${session.scenario.outcome}`, undefined, payload)
+      session.status = scenario.outcome
+      session.scenario = scenario
+      session.method = method
+      session.applied = choice
+      logWebhookEvent('Test Provider', `Payment ${session.id} processed with outcome: ${scenario.outcome}`, undefined, payload)
     } else if (dbResult.payment) {
       // Not written: the payment had already settled into a status this outcome may not
       // replace (or another writer changed it meanwhile). That is an answer, not an error, and
       // the checkout page is shown the status the payment has.
-      session.status = outcomeOfStatus(dbResult.payment.status)
+      reportStoredPayment(session, dbResult.payment)
       logWebhookEvent(
         'Test Provider',
-        `Payment ${session.id} is ${dbResult.payment.status}; outcome ${session.scenario.outcome} was not applied`,
+        `Payment ${session.id} is ${dbResult.payment.status}; outcome ${scenario.outcome} was not applied`,
         undefined,
         payload,
       )

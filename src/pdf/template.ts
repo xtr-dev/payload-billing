@@ -53,7 +53,10 @@ export const defaultInvoicePdfTemplate = ({
   }
 
   const { customer } = view
-  const paid = view.paidAt ? format.label(labels.paidOn, { date: format.date(view.paidAt) }) : labels.statuses[view.status]
+  // "Paid on" is for a paid invoice only. A void or uncollectible invoice can have a `paidAt`
+  // too (the collection keeps it when a paid invoice is closed), and must print its status.
+  const status: unknown =
+    view.status === 'paid' && view.paidAt ? format.label(labels.paidOn, { date: format.date(view.paidAt) }) : labels.statuses[view.status]
   const details: ContentColumns = {
     columns: [
       {
@@ -73,7 +76,8 @@ export const defaultInvoicePdfTemplate = ({
             [muted(labels.number), right(view.number, { bold: true })],
             [muted(labels.issueDate), right(format.date(view.issueDate))],
             ...(view.dueDate ? [[muted(labels.dueDate), right(format.date(view.dueDate))]] : []),
-            [muted(labels.status), right(paid)],
+            // Left out for a status without a label: one a reader may not see, or one that is not a status.
+            ...(typeof status === 'string' ? [[muted(labels.status), right(status)]] : []),
           ],
           widths: ['auto', 'auto'],
         },
@@ -145,7 +149,8 @@ export const defaultInvoicePdfTemplate = ({
     margin: [0, 12, 0, 0],
     table: {
       body: [
-        [muted(labels.subtotal), right(format.money(view.subtotal))],
+        // With prices that include tax the subtotal is a sum of such prices, and its label says so.
+        [muted(view.pricesIncludeTax ? labels.subtotalIncludingTax : labels.subtotal), right(format.money(view.subtotal))],
         ...(view.discountAmount > 0 ? [[muted(labels.discount), right(format.money(-view.discountAmount))]] : []),
         // Tax on top of the prices comes before the total; tax inside the prices is stated after it.
         ...(view.pricesIncludeTax ? [totalRow, ...taxRows, ...singleTaxRow] : [...taxRows, ...singleTaxRow, totalRow]),

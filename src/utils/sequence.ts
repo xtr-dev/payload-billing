@@ -70,6 +70,7 @@ interface AdapterInternals {
 /** The part of the MongoDB driver's collection this file uses. */
 interface MongoCollection {
   createIndex: (keys: Record<string, 1>, options: Record<string, unknown>) => Promise<unknown>
+  deleteOne: (filter: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>
   findOne: (filter: Record<string, unknown>, options?: Record<string, unknown>) => Promise<null | Record<string, unknown>>
   findOneAndUpdate: (
     filter: Record<string, unknown>,
@@ -209,8 +210,8 @@ const sqlSequencesTable = (payload: Payload, collection: string, key: string): s
 }
 
 /**
- * The Payload instances on SQLite that were refused a write because the file was locked, while
- * the adapter was not told to wait for locks. See {@link refuseAfterLockedSqliteFile}.
+ * The Payload instances on SQLite that were refused a write because the file was locked. See
+ * {@link noteLockedSqliteFile}.
  */
 const sqliteFilesSeenLocked = new WeakSet<Payload>()
 
@@ -232,34 +233,41 @@ const isSqliteBusy = (error: unknown): boolean => {
 }
 
 const SQLITE_LOCKED_MESSAGE =
-  'This server process was refused a write because the SQLite file was locked by another process, and the ' +
-  "database adapter is not set to wait for locks (busyTimeout). After such an error Payload's SQLite adapter can " +
-  'answer writes that never reach the file, so this process issues no further invoice numbers. Restart it, and ' +
-  'either run a single server process on the file or set busyTimeout (for example 20000) on sqliteAdapter.'
+  'This server process was refused a write because the SQLite file was locked by another process. After such an ' +
+  "error Payload's SQLite adapter can answer writes that never reach the file, so this process issues no further " +
+  'invoice numbers. Restart it, and run a single server process on the file (or use Postgres). A busyTimeout on ' +
+  'sqliteAdapter (for example 20000) makes the error rarer, not impossible.'
 
 /**
- * Stops a server process on SQLite from numbering invoices once it has seen the file locked
- * with `busyTimeout` at 0, and says why.
+ * Looks at an error of a write, and when it says that the SQLite file was locked, stops this
+ * server process from numbering invoices (see {@link refuseIfSqliteFileWasLocked}) and logs why,
+ * once.
  *
  * One process never locks itself out without transactions, so that error means a second
- * process writes to the same file. In that state Payload's SQLite adapter was measured to go
- * on answering creates with documents that are not in the file afterwards, counter included:
- * the numbers such a process hands out are issued again after its restart. Nothing in the
- * plugin can repair that, so it refuses, with a 503 that names the cause. The error can only
- * be seen where the plugin runs a statement itself, which is the draw of a number: the first
- * write of every create. Requests in a transaction (`transactionOptions`) are left alone: there
- * the adapter reports a busy file for requests of one process too, and rolls back what failed.
+ * process writes to the same file. After it, Payload's SQLite adapter was measured to go on
+ * answering creates with documents that are not in the file afterwards, counter included:
+ * the numbers such a process hands out are issued again after its restart. That was seen
+ * with `busyTimeout` at 0 and, under load, with 20 seconds. Nothing in the plugin can repair
+ * it. Requests in a transaction (`transactionOptions`) are left alone: there the adapter
+ * reports a busy file for requests of one process too, and rolls back what failed.
+ *
+ * The plugin sees the error in two places only: at its own statement that draws a number, and
+ * in an invoice request over REST or GraphQL that failed with it (the collection's
+ * `afterError` hook). A write of the Local API that Payload itself runs is not seen.
  */
-const refuseAfterLockedSqliteFile = (payload: Payload, error?: unknown, inTransaction = false): void => {
-  if (error !== undefined) {
-    if (inTransaction || !sqliteDoesNotWait(payload) || !isSqliteBusy(error)) {
-      return
-    }
-    if (!sqliteFilesSeenLocked.has(payload)) {
-      sqliteFilesSeenLocked.add(payload)
-      payload.logger.error(`[@xtr-dev/payload-billing] ${SQLITE_LOCKED_MESSAGE}`)
-    }
+export const noteLockedSqliteFile = (payload: Payload, error: unknown, inTransaction: boolean): void => {
+  if (inTransaction || internals(payload).name !== 'sqlite' || !isSqliteBusy(error) || sqliteFilesSeenLocked.has(payload)) {
+    return
   }
+  sqliteFilesSeenLocked.add(payload)
+  payload.logger.error(`[@xtr-dev/payload-billing] ${SQLITE_LOCKED_MESSAGE}`)
+}
+
+/**
+ * Refuses to draw a number in a server process that has seen its SQLite file locked, with a
+ * 503 that names the cause: a number drawn now could be one that never reaches the file.
+ */
+const refuseIfSqliteFileWasLocked = (payload: Payload): void => {
   if (sqliteFilesSeenLocked.has(payload)) {
     throw refusal(SQLITE_LOCKED_MESSAGE, { status: 503 })
   }
@@ -268,7 +276,7 @@ const refuseAfterLockedSqliteFile = (payload: Payload, error?: unknown, inTransa
 /**
  * Tells the host at start, once, that its SQLite adapter does not wait for a locked file. With
  * one server process that is harmless; with several on one file it loses writes (see
- * {@link refuseAfterLockedSqliteFile}), and the number of processes cannot be seen from inside
+ * {@link noteLockedSqliteFile}), and the number of processes cannot be seen from inside
  * one of them, so the setting is what is reported.
  */
 export const warnIfSqliteDoesNotWait = (payload: Payload): void => {
@@ -445,7 +453,7 @@ export async function nextSequenceValue(
   // The larger of two values is `GREATEST` on Postgres and the two-argument `MAX` on SQLite.
   const larger = db.name === 'sqlite' ? 'MAX' : 'GREATEST'
   const session = await getTransactionSession<{ db?: unknown }>(payload, req)
-  refuseAfterLockedSqliteFile(payload)
+  refuseIfSqliteFileWasLocked(payload)
   // One statement that creates the counter or raises it, so no two callers can both create it
   // or both read the same value. `s` names the stored row in the update.
   const result = await withLockWaitLimit(payload, session, `a number from series "${key}"`, () =>
@@ -460,7 +468,8 @@ export async function nextSequenceValue(
         'RETURNING "value"',
     }),
   ).catch((error: unknown) => {
-    refuseAfterLockedSqliteFile(payload, error, session !== undefined)
+    noteLockedSqliteFile(payload, error, session !== undefined)
+    refuseIfSqliteFileWasLocked(payload)
     throw error
   })
   return readCounter(key, result?.rows?.[0])
@@ -507,6 +516,91 @@ export async function raiseSequenceValue(payload: Payload, { collection, key, va
       `VALUES (${withId ? `${sqlLiteral(payload, randomUUID())}, ` : ''}${sqlLiteral(payload, key)}, ` +
       `${sqlLiteral(payload, value)}, ${now}, ${now}) ` +
       `ON CONFLICT ("key") DO UPDATE SET "value" = ${larger}(s."value", ${sqlLiteral(payload, value)}), "updated_at" = ${now}`,
+  })
+}
+
+interface MarkerArgs {
+  /** Slug of the sequences collection. */
+  collection: string
+  /** Names what is being worked on, for example `finalizing:invoices:42`. */
+  key: string
+}
+
+/**
+ * Puts a marker called `key` in the sequences collection, and tells whether this caller got
+ * it: `false` when another request has put it there less than `staleAfterMs` ago and has not
+ * taken it away. One statement, so of two requests that try at the same moment exactly one
+ * gets it, with or without transactions. The write joins the request's transaction when it
+ * has one; a second request then waits in this statement until the first one's transaction
+ * has ended.
+ *
+ * A marker is a document like a counter, with the time it was put there (in milliseconds) as
+ * its `value`. One that is older than `staleAfterMs` belongs to a request that is gone (its
+ * server stopped before it could take the marker away) and is taken over.
+ */
+export async function takeMarker(req: PayloadRequest, { collection, key, staleAfterMs }: { staleAfterMs: number } & MarkerArgs): Promise<boolean> {
+  const { payload } = req
+  const now = Date.now()
+  if (isMongo(payload)) {
+    const session = await getTransactionSession(payload, req)
+    try {
+      // Matches a marker that is stale, or none. With a fresh marker in place the filter
+      // matches nothing, the upsert tries to insert a second document with the same `_id`,
+      // and MongoDB refuses that with a duplicate key error: the marker is taken.
+      await mongoCollection(payload, collection).findOneAndUpdate(
+        { _id: mongoSequenceId(payload, collection, key), value: { $lt: now - staleAfterMs } },
+        [{ $set: { createdAt: { $ifNull: ['$createdAt', '$$NOW'] }, key, updatedAt: '$$NOW', value: now } }],
+        { includeResultMetadata: false, upsert: true, ...(session ? { session } : {}) },
+      )
+      return true
+    } catch (error) {
+      if (mongoErrorCode(error) === MONGO_DUPLICATE_KEY) {
+        return false
+      }
+      if (isMongoRetryable(error)) {
+        // Another transaction is working on the same document, and MongoDB has ended this
+        // one. The request can be sent again.
+        throw refusal('Another request changed this document at the same moment. Try again.', { status: 503 })
+      }
+      throw error
+    }
+  }
+  const db = internals(payload)
+  const withId = typeof db.idType === 'string' && db.idType.startsWith('uuid')
+  const stamp = sqlLiteral(payload, new Date(now))
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `INSERT INTO ${sqlSequencesTable(payload, collection, key)} AS s (${withId ? '"id", ' : ''}"key", "value", "created_at", "updated_at") ` +
+        `VALUES (${withId ? `${sqlLiteral(payload, randomUUID())}, ` : ''}${sqlLiteral(payload, key)}, ` +
+        `${sqlLiteral(payload, now)}, ${stamp}, ${stamp}) ` +
+        `ON CONFLICT ("key") DO UPDATE SET "value" = ${sqlLiteral(payload, now)}, "updated_at" = ${stamp} ` +
+        `WHERE s."value" < ${sqlLiteral(payload, now - staleAfterMs)} RETURNING "value"`,
+    }),
+  )
+  return (result?.rows?.length ?? 0) === 1
+}
+
+/** Takes the marker `key` away again, see {@link takeMarker}. */
+export async function dropMarker(req: PayloadRequest, { collection, key }: MarkerArgs): Promise<void> {
+  const { payload } = req
+  if (isMongo(payload)) {
+    const session = await getTransactionSession(payload, req)
+    await mongoCollection(payload, collection).deleteOne(
+      { _id: mongoSequenceId(payload, collection, key) },
+      session ? { session } : {},
+    )
+    return
+  }
+  const db = internals(payload)
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  await db.execute!({
+    db: session,
+    drizzle: db.drizzle,
+    raw: `DELETE FROM ${sqlSequencesTable(payload, collection, key)} WHERE "key" = ${sqlLiteral(payload, key)}`,
   })
 }
 

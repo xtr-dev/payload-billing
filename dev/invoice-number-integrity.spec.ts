@@ -234,7 +234,7 @@ describe('what a caller of the API may do to a number and a date of issue', () =
   })
 
   test('a caller cannot choose the number of a new invoice: not next year\'s first, not a look-alike, not a placeholder', async () => {
-    for (const number of [`INV-${year + 1}-0001`, numbered(2), numbered(2).toLowerCase(), 'OWN-1', 'DRAFT-1-001', 'ISSUING-1-001']) {
+    for (const number of [`INV-${year + 1}-0001`, numbered(2), numbered(2).toLowerCase(), 'OWN-1', 'DRAFT-1-001']) {
       await expect(create(payload, { number, status: 'open' }, asUser)).rejects.toMatchObject({ status: 400 })
       await expect(create(payload, { number }, asUser)).rejects.toMatchObject({ status: 400 })
     }
@@ -348,6 +348,44 @@ describe('what a caller of the API may do to a number and a date of issue', () =
   test('a number that is not text is a 400', async () => {
     await expect(create(payload, { number: 123 })).rejects.toMatchObject({ status: 400 })
     await expect(create(payload, { number: { a: 1 } }, asUser)).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe.runIf(testAdapterName() === 'sqlite')('SQLite: a server process that finds its file locked by another process', () => {
+  test('refuses that create and every later one with a 503 that names the cause, and logs it once', async () => {
+    const payload = await start({ database: 'integrity-sqlite-locked' })
+    await create(payload)
+
+    // What the adapter reports when a second process holds the file: the statement that draws
+    // the number fails once.
+    const db = payload.db as unknown as { execute: (args: { raw?: string }) => Promise<unknown> }
+    const execute = db.execute
+    let failed = false
+    db.execute = (args) => {
+      if (!failed && args.raw?.includes('ON CONFLICT ("key")')) {
+        failed = true
+        return Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }) }))
+      }
+      return execute.call(db, args)
+    }
+    const logged: string[] = []
+    const error = payload.logger.error.bind(payload.logger)
+    payload.logger.error = ((...args: unknown[]) => {
+      logged.push(String(args[0]))
+      return (error as (...all: unknown[]) => void)(...args)
+    }) as typeof payload.logger.error
+    try {
+      await expect(create(payload)).rejects.toMatchObject({ message: expect.stringContaining('locked by another process'), status: 503 })
+      await expect(create(payload)).rejects.toMatchObject({ status: 503 })
+      await expect(create(payload, { status: 'open' })).rejects.toMatchObject({ status: 503 })
+    } finally {
+      db.execute = execute
+      payload.logger.error = error as typeof payload.logger.error
+    }
+
+    expect(logged.filter((line) => line.includes('locked by another process'))).toHaveLength(1)
+    // Other work is not refused: the process still reads and edits what is stored.
+    expect((await payload.find({ collection: 'invoices' })).totalDocs).toBe(1)
   })
 })
 

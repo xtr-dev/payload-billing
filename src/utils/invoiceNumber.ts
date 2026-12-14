@@ -91,36 +91,12 @@ export const isInvoiceNumberTaken = async (
 const DRAFT_PLACEHOLDER = /^DRAFT-\d+-\d{3}$/
 
 /**
- * The mark a draft carries in place of its placeholder while a request is giving it its
- * number: `ISSUING-<unix ms>-<three digits>`. The milliseconds say when the request started.
- */
-const FINALIZE_CLAIM = /^ISSUING-(\d+)-\d{3}$/
-
-/**
- * How long a finalize claim counts, in milliseconds. A request holds its claim for one draw
- * from the series, which takes milliseconds; only a server that stopped between its claim and
- * its number leaves one behind (on a database without transactions; with transactions the
- * claim is undone with the request). After this long the draft counts as unclaimed again.
- * Clocks of servers that differ by less than this do not matter.
- */
-const FINALIZE_CLAIM_LIFETIME_MS = 60_000
-
-/**
- * Tells whether `number` stands for "no number from the series yet": the placeholder of a
- * draft (`assign: 'finalize'`), or the claim of a request that is finalizing it right now. A
- * number a host wrote itself is never one, unless it has exactly one of these forms.
+ * Tells whether `number` is the placeholder of a draft that has no number from the series yet
+ * (`assign: 'finalize'`). A number a host wrote itself is never a placeholder, unless it has
+ * exactly this form.
  */
 export const isDraftPlaceholder = (number: unknown): boolean =>
-  typeof number === 'string' && (DRAFT_PLACEHOLDER.test(number) || FINALIZE_CLAIM.test(number))
-
-/**
- * Tells whether `number` is the claim of a request that is finalizing the invoice at this
- * moment. A claim older than {@link FINALIZE_CLAIM_LIFETIME_MS} is not: its request is gone.
- */
-export const isLiveFinalizeClaim = (number: unknown, now = Date.now()): boolean => {
-  const claimedAt = typeof number === 'string' ? FINALIZE_CLAIM.exec(number)?.[1] : undefined
-  return claimedAt !== undefined && now - Number(claimedAt) < FINALIZE_CLAIM_LIFETIME_MS
-}
+  typeof number === 'string' && DRAFT_PLACEHOLDER.test(number)
 
 /**
  * A placeholder for a draft. It is the timestamp number with another prefix: unique, so the
@@ -128,9 +104,6 @@ export const isLiveFinalizeClaim = (number: unknown, now = Date.now()): boolean 
  * recognisable, so finalizing can tell it from a real number.
  */
 export const generateDraftPlaceholder = (): string => generateInvoiceNumber().replace(/^INV-/, 'DRAFT-')
-
-/** The mark of a request that starts finalizing a draft now, see {@link isLiveFinalizeClaim}. */
-export const generateFinalizeClaim = (): string => generateInvoiceNumber().replace(/^INV-/, 'ISSUING-')
 
 /**
  * Prepares a request that is going to draw an invoice number, before its transaction has run

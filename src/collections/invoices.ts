@@ -19,17 +19,15 @@ import {
   assertIssuableDate,
   drawInvoiceNumber,
   generateDraftPlaceholder,
-  generateFinalizeClaim,
   generateInvoiceNumber,
   INVOICE_NUMBER_ATTEMPTS,
   isDraftPlaceholder,
   isInvoiceNumberTaken,
-  isLiveFinalizeClaim,
   lineUpForInvoiceNumber,
   resolveInvoiceNumbering,
   yearInTimeZone,
 } from '../utils/invoiceNumber'
-import { ensureUniqueIndex, isUniqueViolation, replaceUniqueText } from '../utils/sequence'
+import { dropMarker, ensureUniqueIndex, isUniqueViolation, noteLockedSqliteFile, replaceUniqueText, takeMarker } from '../utils/sequence'
 import { wait } from '../utils/transientError'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
@@ -117,6 +115,15 @@ const leaveUnchangedOut =
  */
 const FINALIZE_WAIT_MS = 5_000
 
+/**
+ * How long the marker of a request that is finalizing a draft counts, in milliseconds. A
+ * request holds it for one draw from the series and takes it away itself, also when it fails.
+ * Only a server that stopped in between leaves one behind, on a database without transactions
+ * (with them the marker is undone with the request). After this long another request takes it
+ * over. Longer than any draw can wait (30 seconds), so a request that is merely slow keeps it.
+ */
+const FINALIZE_MARKER_LIFETIME_MS = 60_000
+
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
 
@@ -195,20 +202,18 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
    *
    * Two requests can finalize one draft at the same moment, and both have read it with its
    * placeholder. Only one may draw a number, or the invoice would use up two. So a request
-   * first claims the draft: one statement that replaces the stored placeholder with a claim
-   * mark and only applies while the placeholder is still there. The database lets one request
-   * win. The winner draws the number and stores it in place of its mark at once, with a second
-   * statement, so the number is on the invoice before the hooks that follow this one run, and
-   * before Payload writes the rest of the update.
+   * first puts a marker for the invoice in the sequences collection, which the database gives
+   * to one request at a time (see `takeMarker`). The request that has it reads the invoice
+   * once more: if another request issued it in the meantime, it answers with that number.
+   * Otherwise it draws the number and stores it in place of the placeholder at once, with one
+   * statement, so the number is on the invoice before the hooks that follow this one run and
+   * before Payload writes the rest of the update. Then it takes the marker away.
    *
-   * A request that does not get the claim reads the invoice again until it has its number and
-   * answers with that one. With transactions it has waited for the winner's commit in its own
-   * claim statement, so the first read has the number. Without transactions it may see the
-   * winner's mark for the milliseconds the draw takes, and waits. If the winner fails, the
-   * placeholder is back (undone with its transaction, or put back by the code below) and this
-   * request claims it. A draft that is still claimed after {@link FINALIZE_WAIT_MS} is refused
-   * with a 409, and so is every request for a minute after a server stopped between its claim
-   * and its number on a database without transactions.
+   * A request that does not get the marker waits and tries again. With transactions it has
+   * already waited, inside its own attempt, for the other request's transaction to end.
+   * Without them it looks every 50 ms. A draft whose marker is still there after
+   * {@link FINALIZE_WAIT_MS} is refused with a 409. A marker left by a server that stopped
+   * (only possible without transactions) is taken over after {@link FINALIZE_MARKER_LIFETIME_MS}.
    */
   const finalize = async (
     req: PayloadRequest,
@@ -216,51 +221,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     data: Partial<Invoice>,
     apiCaller: boolean,
   ): Promise<{ issuedAt?: null | string; number: string }> => {
-    const claimDraft = (expected: string, value: string) =>
-      replaceUniqueText(req, { collection: invoicesSlug, expected, field: 'number', value })
-    // A date the request cleared in so many words means "issue it now", not the stored date.
-    const issuedAt = data.issuedAt === null ? undefined : (data.issuedAt ?? originalDoc.issuedAt)
-    const deadline = Date.now() + FINALIZE_WAIT_MS
-    let current: Partial<Invoice> = originalDoc
-    for (;;) {
-      const stored = current.number
-      if (typeof stored !== 'string') {
-        throw new Error(`Invoice ${String(originalDoc.id)} has no number to finalize`)
-      }
-      if (!isDraftPlaceholder(stored)) {
-        // Another request has issued the invoice. This one answers with the same number.
-        return { issuedAt: current.issuedAt, number: stored }
-      }
-      if (!isLiveFinalizeClaim(stored)) {
-        const claim = generateFinalizeClaim()
-        if (await claimDraft(stored, claim)) {
-          try {
-            const issued = await issue(req, { ...originalDoc, ...data }, issuedAt, apiCaller)
-            if (await claimDraft(claim, issued.number)) {
-              return issued
-            }
-          } catch (error) {
-            // Without transactions the claim is stored and nothing else undoes it. With them
-            // this statement is undone like the claim, or fails because the database has
-            // ended the transaction; both leave the draft as it was.
-            await claimDraft(claim, generateDraftPlaceholder()).catch(() => undefined)
-            if (isUniqueViolation(error)) {
-              // An invoice with an explicit number took this number while it was being drawn.
-              throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
-            }
-            throw error
-          }
-          // The claim was taken over as abandoned: this request was held up for longer than
-          // a claim counts.
-          throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
-        }
-      }
-      if (Date.now() > deadline) {
-        throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
-      }
-      if (current !== originalDoc) {
-        await wait(50)
-      }
+    const marker = { collection: sequencesSlug, key: `finalizing:${invoicesSlug}:${String(originalDoc.id)}` }
+    const stored = async (): Promise<Partial<Invoice>> => {
       const read = (await req.payload.findByID({
         id: originalDoc.id as number | string,
         collection: invoicesSlug as never,
@@ -270,10 +232,50 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         req,
         trash: true,
       })) as null | Partial<Invoice>
-      if (!read) {
+      if (!read || typeof read.number !== 'string') {
         throw refusal('The invoice was deleted while it was being finalized', { status: 409 })
       }
-      current = read
+      return read
+    }
+    // A date the request cleared in so many words means "issue it now", not the stored date.
+    const issuedAt = data.issuedAt === null ? undefined : (data.issuedAt ?? originalDoc.issuedAt)
+    const deadline = Date.now() + FINALIZE_WAIT_MS
+    for (;;) {
+      if (await takeMarker(req, { ...marker, staleAfterMs: FINALIZE_MARKER_LIFETIME_MS })) {
+        try {
+          const current = await stored()
+          if (!isDraftPlaceholder(current.number)) {
+            // Another request issued the invoice after this one had read it. Both answer
+            // with the same number.
+            return { issuedAt: current.issuedAt, number: current.number! }
+          }
+          const issued = await issue(req, { ...originalDoc, ...data }, issuedAt, apiCaller)
+          const written = await replaceUniqueText(req, {
+            collection: invoicesSlug,
+            expected: current.number!,
+            field: 'number',
+            value: issued.number,
+          })
+          if (!written) {
+            throw refusal('The invoice was changed while it was being finalized. Try again.', { status: 409 })
+          }
+          return issued
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            // An invoice with an explicit number took this number while it was being drawn.
+            throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
+          }
+          throw error
+        } finally {
+          // Fails when the database has ended the request's transaction; the marker is then
+          // undone with everything else the transaction wrote.
+          await dropMarker(req, marker).catch(() => undefined)
+        }
+      }
+      if (Date.now() > deadline) {
+        throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
+      }
+      await wait(50)
     }
   }
 
@@ -745,6 +747,15 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       : {}),
     fields,
     hooks: {
+      // An invoice request over REST or GraphQL that failed because the SQLite file was locked
+      // by another server process: this process stops numbering invoices, see the function.
+      afterError: [
+        ({ error, req }) => {
+          if (numbering) {
+            noteLockedSqliteFile(req.payload, error, req.transactionID !== undefined)
+          }
+        },
+      ],
       afterChange: [
         async ({ doc, operation, req }) => {
           const logger = createContextLogger(req.payload, 'Invoices Collection')

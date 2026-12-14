@@ -31,8 +31,8 @@ units for currencies without decimals such as JPY.
 
 | Field | Notes |
 |---|---|
-| `number` | Unique. When left blank, the next number of the series: `INV-2026-0001`, `INV-2026-0002`. See [Invoice numbers](./invoices.md#invoice-numbers) |
-| `issuedAt` | Date of issue. Set when the number is assigned, unless you pass one. Its year decides the series of the number |
+| `number` | Unique. The next number of the series: `INV-2026-0001`, `INV-2026-0002`. Only your own code (Local API) can set another one; a number sent through REST, GraphQL or the admin panel is refused. See [Invoice numbers](./invoices.md#invoice-numbers) |
+| `issuedAt` | Date of issue. Set when the number is assigned, unless you pass one. Its year decides the series of the number. An issued invoice keeps it: clearing it is refused |
 | `customer` | Relationship to your customers collection. Only with `customerRelationSlug` |
 | `customerInfo` | `{ name, email, phone?, company?, taxId? }`. What is required depends on the [customer options](./configuration.md#customers) |
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |

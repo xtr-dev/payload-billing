@@ -101,8 +101,15 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
       )
     }
     // Invoice numbers from a counter rely on every answered write being in the database.
-    if (resolveInvoiceNumbering(pluginConfig.invoiceNumbers)) {
-      warnIfSqliteDoesNotWait(payload)
+    // Like the check above, this one must not keep the application from starting.
+    try {
+      if (resolveInvoiceNumbering(pluginConfig.invoiceNumbers)) {
+        warnIfSqliteDoesNotWait(payload)
+      }
+    } catch (error) {
+      createContextLogger(payload, 'Init').debug(
+        `Could not check the SQLite adapter's busyTimeout: ${error instanceof Error ? error.message : String(error)}`,
+      )
     }
     await Promise.all((pluginConfig.providers || [])
       .filter(provider => provider?.onInit)

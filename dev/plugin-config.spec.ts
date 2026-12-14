@@ -152,22 +152,24 @@ describe('billingPlugin', () => {
     const SILENCE_ENV = 'PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING'
 
     // Enough of a Payload instance for the check: it asks the adapter to open a transaction
-    // and rolls it back when it got one.
-    const payloadWithDatabase = (beginTransaction: () => Promise<null | string>) => {
+    // and rolls it back when it got one. The adapter is a SQLite that waits for a locked file
+    // (`busyTimeout`), so that the start-up warning about a missing one, which has tests of
+    // its own below, stays out of these.
+    const payloadWithDatabase = (beginTransaction: () => Promise<null | string>, adapter: Record<string, unknown> = { busyTimeout: 20_000 }) => {
       const logger = { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() }
       const payload = {
-        db: { name: 'sqlite', beginTransaction, rollbackTransaction: vi.fn(async () => undefined) },
+        db: { name: 'sqlite', ...adapter, beginTransaction, rollbackTransaction: vi.fn(async () => undefined) },
         logger: { ...logger, child: () => logger },
       } as unknown as Payload
       return { logger, payload }
     }
 
-    const initWith = async (payload: Payload) => {
+    const initWith = async (payload: Payload, options: Partial<Parameters<typeof billingPlugin>[0]> = {}) => {
       const provider: PaymentProvider = { key: 'fake', initPayment: () => ({}), onInit: vi.fn() }
       const saved = process.env[SILENCE_ENV]
       delete process.env[SILENCE_ENV]
       try {
-        await billingPlugin({ providers: [provider] })(makeConfig()).onInit!(payload)
+        await billingPlugin({ providers: [provider], ...options })(makeConfig()).onInit!(payload)
       } finally {
         if (saved !== undefined) {process.env[SILENCE_ENV] = saved}
       }
@@ -203,6 +205,27 @@ describe('billingPlugin', () => {
       expect(useBillingPlugin(payload)).toBeDefined()
       expect(logger.warn).not.toHaveBeenCalled()
       expect(logger.error).not.toHaveBeenCalled()
+    })
+
+    test('warns when the SQLite adapter does not wait for a locked file, which loses writes with several server processes', async () => {
+      for (const adapter of [{}, { busyTimeout: 0 }]) {
+        const { logger, payload } = payloadWithDatabase(async () => 'tx-1', adapter)
+
+        await initWith(payload)
+
+        expect(logger.warn).toHaveBeenCalledTimes(1)
+        expect(logger.warn.mock.calls[0][0]).toContain('busyTimeout')
+      }
+    })
+
+    test('does not warn about busyTimeout on another database, or when invoice numbers use no counter', async () => {
+      const postgres = payloadWithDatabase(async () => 'tx-1', { name: 'postgres' })
+      await initWith(postgres.payload)
+      expect(postgres.logger.warn).not.toHaveBeenCalled()
+
+      const timestamps = payloadWithDatabase(async () => 'tx-1', {})
+      await initWith(timestamps.payload, { invoiceNumbers: 'timestamp' })
+      expect(timestamps.logger.warn).not.toHaveBeenCalled()
     })
   })
 

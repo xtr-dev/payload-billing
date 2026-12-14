@@ -178,13 +178,12 @@ With `assign: 'finalize'` an invoice gets its number when it is issued:
 - A draft your code gave a number of its own keeps it, and is dated when it leaves `draft`.
 
 Two requests that finalize the same draft at the same moment (a double click, a webhook next to
-a user) draw one number between them, and both answer with it. The first one marks the draft
-(its number reads `ISSUING-<unix time in ms>-<three digits>` for the milliseconds the draw
-takes; with transactions nobody else sees that), draws the number and stores it on the invoice
-at once, before the rest of its update. The second waits for that number: on Postgres for the
-first request's commit, on a database without transactions up to 5 seconds, after which it is
-refused with a 409 and can be sent again. On MongoDB as a replica set the second request can be
-ended by a write conflict instead, which it reports as a 503; nothing of it is stored.
+a user) draw one number between them, and both answer with it. The first one draws the number
+and stores it on the invoice at once, before the rest of its update; the second waits for that:
+on Postgres for the first request's commit, on a database without transactions up to 5
+seconds, after which it is refused with a 409 and can be sent again. On MongoDB as a replica set
+the second request can be ended by a write conflict instead, which it reports as a 503; nothing
+of it is stored.
 
 A request that only saves something else on the draft at that moment (a note, a line) does not
 undo the finalizing. An update writes `number`, `issuedAt` and `status` only when it changes
@@ -195,9 +194,10 @@ apply when you turn on `versions: { drafts: true }` for the collection.
 If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): with
 transactions the number goes back to the series with everything else. Without transactions the
 draft keeps the number it drew, stays a draft, and uses that number when it is finalized again,
-so no number is lost. A server that stops between marking the draft and storing the number, on
-a database without transactions, leaves the mark behind; for one minute finalizing that draft
-answers 409, after that the mark counts as a placeholder again.
+so no number is lost. While a request is finalizing a draft, the sequences collection holds a
+marker for it (`key: 'finalizing:invoices:<id>'`). A server that stops at that moment, on a
+database without transactions, leaves the marker behind; finalizing that draft answers 409 for
+one minute, after which the marker is taken over.
 
 Nothing stops you from setting an issued invoice back to `draft`. It keeps its number.
 
@@ -267,24 +267,28 @@ Whether a number can go unused is another matter, and that depends on transactio
 | Postgres | Never | All succeed, numbered in a row. A request waits for the one before it to commit | The number is given back |
 | MongoDB as a replica set | Never | All succeed, numbered in a row. Requests wait in a queue | The number is given back |
 | SQLite with `transactionOptions` | Never | SQLite allows one write transaction at a time and Payload does not wait for it: most of several creates at once fail with `SQLITE_BUSY`, also with `'timestamp'` numbers. Those that succeed are numbered in a row | The number is given back |
-| SQLite without transactions (Payload's default) | One server process: never. Several processes on one file with the adapter's default `busyTimeout`: not supported, see below | One server process: all succeed, numbered in a row | The number is used up: a gap. That includes a create that Payload's own validation refuses, because the number is drawn before the fields are checked |
+| SQLite without transactions (Payload's default) | One server process: never. Several processes on one file: not supported, answered invoices can be lost and their numbers issued again, see below | One server process: all succeed, numbered in a row | The number is used up: a gap. That includes a create that Payload's own validation refuses, because the number is drawn before the fields are checked |
 | MongoDB without a replica set | Never | All succeed, numbered in a row | The number is used up: a gap, also for a create that validation refuses |
 
 So for a series without gaps under load, use Postgres or MongoDB as a replica set. SQLite fits
 one server process.
 
-- **SQLite, several server processes on one file.** Do not run this with the adapter's default
-  `busyTimeout` (0). It is a fault of Payload's SQLite adapter, measured on Payload 3.96 without
-  this plugin too: after a process is refused a write once because the file was locked, it goes
-  on answering creates with documents that are not in the file afterwards (143 answered, 1
-  stored in one run). With the plugin's counter the counter is lost with them, so after a
-  restart the same numbers are issued again. What the plugin does about it: at start it logs a
-  warning when the SQLite adapter has no `busyTimeout` (it cannot see how many processes use the
-  file), and a process that is refused a number because the file was locked logs an error and
-  answers every later request for an invoice number with a 503 until it is restarted. With
-  `busyTimeout: 20000` on `sqliteAdapter`, four processes creating invoices at once stored all
-  of them, numbered in a row, in every run that was measured; a create that fails after its
-  number was drawn is still a gap.
+- **SQLite, several server processes on one file.** Not supported: use one server process, or
+  Postgres. It is a fault of Payload's SQLite adapter, measured on Payload 3.96 without this
+  plugin too: after a process is refused a write once because the file was locked (`database is
+  locked`), it goes on answering creates with documents that are not in the file afterwards
+  (143 answered, 1 stored in one run). With the plugin's counter the counter is lost with them,
+  so after a restart the same numbers are issued again. With the adapter's default
+  `busyTimeout` (0) that happens within the first requests. `busyTimeout: 20000` on
+  `sqliteAdapter` makes the error rare, and four processes creating invoices at once stored all
+  of them, numbered in a row, in four measured runs of 1,200; in two others one request
+  waited longer than the 20 seconds, and 51 and 115 answered invoices were lost.
+  What the plugin can detect, and does: at start it logs a warning when the SQLite adapter has
+  no `busyTimeout` (it cannot see how many processes use the file). A process that gets the
+  locked-file error where the plugin can see it logs an error and answers every later request
+  for an invoice number with a 503 until it is restarted. The plugin sees that error when
+  it draws a number, and in an invoice request over REST or GraphQL that failed with it; it
+  does not see it in other collections or in a write your own code makes through the Local API.
 - **Postgres, waiting.** A request waits for the request before it to end its transaction, for
   at most 30 seconds (Postgres' `lock_timeout`, set for the statement that draws the number and
   put back afterwards; a shorter one of your own is kept). After that it is refused with a 503

@@ -640,6 +640,10 @@ billingPlugin({
 - The default template prints the seller, the customer, the lines, the totals with a row per tax
   rate, and page numbers. Its texts are English and can each be replaced through `labels`.
 - A `beforeRender` hook changes the document, and `template` replaces it.
+- One PDF is rendered at a time per process. The others wait in a queue in which one user holds
+  at most two places, and a full queue answers 503 with `Retry-After`.
+- The default font has Latin, Greek and Cyrillic letters. A character it lacks is printed as
+  `�`; add a font of your own for other scripts.
 
 [Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md) has the
 options, the hook with examples, fonts for other scripts and what was not tested.

@@ -122,7 +122,7 @@ const placedText = async (pdf: Buffer): Promise<PlacedPage[]> => {
  * (here: ideographs, which read back from the PDF as NUL characters). A text that was broken
  * over lines compares equal to the stored one in this form.
  */
-const strip = (value: string) => value.replace(/[\s\0\u4e00-\u9fff]+/g, '')
+const strip = (value: string) => value.replace(/[\s\0\uFFFD\u4e00-\u9fff]+/g, '')
 
 /** The PDF's text in the form of {@link strip}. */
 const squeezed = (pages: { items: Placed[] }[]) => strip(pages.flatMap((page) => page.items.map((item) => item.text)).join(''))
@@ -482,5 +482,213 @@ describe('a document that still does not fit is refused, not printed with a colu
     }
     // The refusal is the exception: nearly all of these are printed.
     expect(rendered).toBeGreaterThanOrEqual(20)
+  })
+})
+
+describe('words joined by no-break spaces', () => {
+  const joined = (count: number, joiner = '\u00A0') =>
+    Array.from({ length: count }, (_, index) => ['alpha', 'bravo', 'delta', 'gamma', 'omega'][index % 5]).join(joiner)
+
+  test('a customer name, company and address line of 14 such words (83 characters) are printed, not refused as wider than the page', async () => {
+    const { text } = await renderAndCheck('nbsp-customer', {
+      billingAddress: { city: 'Paris', country: 'FR', line1: joined(14), line2: joined(20, '\u202F'), postalCode: '75001' },
+      customerInfo: { company: joined(14), email: 'zoe@example.com', name: joined(14, '\u2007'), taxId: 'FR40303265045' },
+      items: ordinaryLines,
+    })
+
+    expect(text).toContain(strip(joined(14)))
+  })
+
+  test('names of up to 200 characters, a description of 40 such words and a tax label of 8', async () => {
+    for (const length of [83, 95, 120, 200]) {
+      const name = joined(40).slice(0, length)
+      await renderAndCheck(`nbsp-name-${length}`, {
+        customerInfo: { company: name, email: 'zoe@example.com', name },
+        items: [
+          { description: joined(40), quantity: 1, taxLabel: joined(8), taxRate: 21, unitAmount: 7777 },
+          { description: 'Other', quantity: 2, taxLabel: 'VAT 9%', taxRate: 9, unitAmount: 100 },
+        ],
+      })
+    }
+  })
+
+  test('a sentence pasted from a web page, with a no-break space between all its words, as company name and address line', async () => {
+    const sentence = 'Stichting ter bevordering van de samenwerking tussen de gemeenten in het noorden van het land'.replace(/ /g, '\u00A0')
+
+    const { text } = await renderAndCheck('nbsp-pasted', {
+      billingAddress: { city: 'Paris', country: 'FR', line1: sentence, postalCode: '75001' },
+      customerInfo: { company: sentence, email: 'zoe@example.com', name: 'Zoe Example' },
+      items: ordinaryLines,
+    })
+
+    expect(text).toContain(strip(sentence))
+  })
+
+  test('notes, a tax reason, bank details and the footer made of such words stay between the margins', async () => {
+    await renderAndCheck(
+      'nbsp-remarks',
+      {
+        customerNotes: joined(120),
+        items: [{ description: 'Export', quantity: 1, taxLabel: 'Exempt', taxRate: 0, taxReason: joined(90, '\u202F'), unitAmount: 5000 }],
+      },
+      { footer: joined(60), seller: { bank: { accountHolder: joined(40), iban: 'NL00 BANK 0000 0000 00' }, name: 'Example Studio B.V.' } },
+    )
+  })
+
+  test('20,000 characters of them in the notes take about as long as the same words with ordinary spaces', async () => {
+    const render = async (customerNotes: string) => {
+      const invoice = await store({ customerNotes, items: ordinaryLines })
+      const startedAt = performance.now()
+      await renderInvoicePdf({ id: invoice.id, payload })
+      return performance.now() - startedAt
+    }
+    await render('warm up')
+    const ordinary = await render(joined(3334, ' ').slice(0, 20_000))
+    const noBreak = await render(joined(3334).slice(0, 20_000))
+
+    // As one piece of 20,000 characters this text took 4 to 9 seconds, forty times the ordinary one.
+    expect(noBreak).toBeLessThan(ordinary * 5 + 500)
+  })
+})
+
+describe('a text that pdfmake keeps together although it has spaces', () => {
+  test('30 em dashes as postal code and 30 as city are two words, each within the customer block', async () => {
+    await renderAndCheck('em-dashes', {
+      billingAddress: { city: '—'.repeat(30), country: 'FR', line1: '12 Rue Exemple', postalCode: '—'.repeat(30) },
+      items: ordinaryLines,
+    })
+  })
+
+  test('a description of a letter, 19,990 spaces and a letter is refused by the word limit for one text', async () => {
+    const invoice = await store({ items: [{ ...ordinaryLines[0], description: `a${' '.repeat(19_990)}b` }] })
+
+    await expect(renderInvoicePdf({ id: invoice.id, payload })).rejects.toMatchObject({
+      message: expect.stringMatching(/^This invoice cannot be rendered as a PDF: "items\.0\.description" is laid out in \d+ words/) as unknown,
+      status: 422,
+    })
+  })
+})
+
+describe('an invoice whose widest words and largest figures do not fit next to each other', () => {
+  test('a word of 30 capital W next to a tax label of 21 and figures of 19 digits is printed with the words broken', async () => {
+    const { invoice } = await renderAndCheck('tight-wide-words', {
+      items: [
+        { description: 'W'.repeat(30), quantity: 100_000_000, taxLabel: 'W'.repeat(21), taxRate: 0, unitAmount: 90_000_000 },
+        { description: `${'M'.repeat(30)} ${'W'.repeat(30)}`, quantity: 1, taxLabel: 'M'.repeat(24), taxRate: 0, unitAmount: 7_199_254_740_991 },
+      ],
+    })
+
+    expect(invoice.amount).toBe(Number.MAX_SAFE_INTEGER)
+  })
+
+  test('totals of hundreds of billions of yen with several tax rows', async () => {
+    const invoice = await store({
+      currency: 'JPY',
+      items: [
+        { description: 'Thing', quantity: 3, taxLabel: 'Consumption tax 10%', taxRate: 10, unitAmount: 311_111_111_111 },
+        { description: 'Other', quantity: 7, taxLabel: 'Reduced rate 8%', taxRate: 8, unitAmount: 123_456_789_012 },
+      ],
+    })
+    const pdf = await renderInvoicePdf({ id: invoice.id, payload })
+    await keep('tight-totals', pdf)
+    const pages = await placedText(pdf)
+
+    expectEverythingInItsPlace(pages)
+    const yen = new Intl.NumberFormat('en', { currency: 'JPY', style: 'currency' })
+    expect(squeezed(pages)).toContain(strip(`Total ${yen.format(invoice.amount!)}`))
+  })
+
+  test('a number of 24 wide letters next to a name of 30 leaves both on the page', async () => {
+    await renderAndCheck('tight-number', {
+      customerInfo: { company: 'W'.repeat(30), email: 'zoe@example.com', name: 'M'.repeat(30) },
+      items: ordinaryLines,
+      number: 'W'.repeat(24),
+    })
+  })
+
+  test('what cannot fit however the words are broken is refused with the part of the invoice and its fields in the message', async () => {
+    const invoice = await store({ items: ordinaryLines })
+
+    // Column headings are printed on one line, so headings wider than the page leave no way to fit the lines.
+    await expect(
+      renderInvoicePdf({ id: invoice.id, overrides: { labels: { quantity: 'W'.repeat(40), unitPrice: 'W'.repeat(40) } }, payload }),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /^This invoice cannot be rendered as a PDF: the lines of the invoice would be wider than the page.*"items\.\d+\.quantity".*"items\.\d+\.unitAmount".*"items\.\d+\.totalAmount"/,
+      ) as unknown,
+      status: 422,
+    })
+  })
+})
+
+describe('characters the default font has no glyph for', () => {
+  /** The pieces pdf.js reads as NUL characters: glyphs the font does not have, which a viewer draws wider than they were measured. */
+  const withoutGlyph = (pages: PlacedPage[]) => pages.flatMap((page) => page.items).filter((item) => item.text.includes('\0'))
+
+  /** Renders the stored invoice and requires every piece of text in its place and every line's amount at the right margin. */
+  const renderWithAmounts = async (name: string, data: Record<string, unknown>, overrides: Record<string, unknown> = {}) => {
+    const invoice = await store(data)
+    const pdf = await renderInvoicePdf({ id: invoice.id, overrides, payload })
+    await keep(name, pdf)
+    const pages = await placedText(pdf)
+    expectEverythingInItsPlace(pages)
+    for (const item of invoice.items) {
+      const amount = euro(item.totalAmount!)
+      expect(
+        pages.some((page) => page.items.some((placed) => placed.text === amount && Math.abs(placed.right - (page.width - MARGIN)) <= SLACK)),
+        `the amount ${amount} stands alone at the right margin`,
+      ).toBe(true)
+    }
+    return { pages, text: pages.flatMap((page) => page.items.map((item) => item.text)).join('').replace(/\s+/g, '') }
+  }
+
+  test('a tax label, number and status in Japanese print a replacement character each, and nothing is printed over the amounts', async () => {
+    const { pages, text } = await renderWithAmounts(
+      'glyphs-japanese',
+      {
+        items: [
+          { description: 'ウェブサイト制作', quantity: 1, taxLabel: '消費税 10%', taxRate: 10, unitAmount: 233_31 },
+          { description: 'Hosting', quantity: 1, taxLabel: '軽減税率 8%', taxRate: 8, unitAmount: 42_42 },
+        ],
+        number: '請求書-2026-0001',
+      },
+      { labels: { statuses: { open: '未払い' } } },
+    )
+
+    expect(withoutGlyph(pages)).toEqual([])
+    expect(text).toContain('\uFFFD\uFFFD\uFFFD10%')
+    expect(text).toContain('\uFFFD\uFFFD\uFFFD-2026-0001')
+  })
+
+  test.each([
+    ['emoji', `VAT ${'\u{1F600}'.repeat(10)}`],
+    ['Hebrew', 'מע"מ 17%'],
+    ['Arabic', 'ضريبة القيمة المضافة'],
+    ['Thai', 'ภาษีมูลค่าเพิ่ม 7%'],
+    ['symbols', '\u2713\u2714\u2605\u2606 21%'],
+    ['24 ideographs', '消'.repeat(24)],
+    ['control characters', 'VAT\u0001\u0002 21%'],
+  ])('a tax label, a description and a note with %s', async (name, taxLabel) => {
+    const { pages } = await renderWithAmounts(`glyphs-${name.replace(/\W+/g, '-')}`, {
+      customerNotes: `Note ${taxLabel}`,
+      items: [{ description: `Thing ${taxLabel}`, quantity: 1, taxLabel, taxRate: 21, unitAmount: 233_31 }],
+    })
+
+    expect(withoutGlyph(pages)).toEqual([])
+  })
+})
+
+describe('a footer that cannot fit at the foot of a page', () => {
+  test('is refused with a 422 that names the option, not with an error of the renderer', async () => {
+    const invoice = await store({ items: ordinaryLines })
+
+    await expect(renderInvoicePdf({ id: invoice.id, overrides: { footer: 'footer text '.repeat(1666) }, payload })).rejects.toMatchObject({
+      message: expect.stringMatching(/^This invoice cannot be rendered as a PDF: the text of the footer option /) as unknown,
+      status: 422,
+    })
+  })
+
+  test('a footer of 30 lines is printed whole, above the edge of the paper', async () => {
+    await renderAndCheck('footer-30-lines', { items: ordinaryLines }, { footer: Array.from({ length: 30 }, (_, index) => `Footer line ${index + 1}`).join('\n') })
   })
 })

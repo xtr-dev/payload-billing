@@ -28,9 +28,6 @@ const toDecimalText = (amount: number, digits: number): string => {
  */
 const printable = (text: string): string => text.split('\u202F').join('\u00A0')
 
-/** Matches a text that the default font, Roboto, has every glyph for: its three scripts, digits, punctuation and spaces. */
-const IN_DEFAULT_FONT = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\d\p{P}\p{Zs}]*$/u
-
 /**
  * The formatters for one invoice: its currency, the configured locale and time zone.
  *
@@ -45,15 +42,27 @@ const IN_DEFAULT_FONT = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\d
  * of its own gets the locale's calendar with the locale's digits, and can still ask for the
  * Gregorian one in the locale tag (`fa-IR-u-ca-gregory`).
  *
- * A date whose month name the default font cannot print is then written in numbers, in the
- * locale's order: `2026/12/14` for `fa-IR` and `ja-JP`. The font has Latin, Greek and Cyrillic
- * letters only, and a month in another script would print as a row of empty boxes that a PDF
- * viewer draws wider than the text was measured, over the edge of the page.
+ * `canPrint` says whether the document's font has a glyph for every character of a text. Two
+ * things are written another way when it says no, because a character without a glyph would be
+ * replaced by a placeholder and the date or the currency would be lost:
+ *
+ * - a date whose month name the font cannot print is written in numbers, in the locale's
+ *   order: `2026/12/14` for `fa-IR` and `ja-JP` with the default font, which has Latin, Greek
+ *   and Cyrillic letters only;
+ * - an amount whose currency symbol the font cannot print is written with the currency's
+ *   code: `THB 1,234.56` where the locale would write the baht sign.
  */
-export const createFormat = (currency: string, locale: string, timeZone: string, latinDigits: boolean): InvoicePdfFormat => {
+export const createFormat = (
+  currency: string,
+  locale: string,
+  timeZone: string,
+  latinDigits: boolean,
+  canPrint: (text: string) => boolean = () => true,
+): InvoicePdfFormat => {
   const digits = fractionDigits(currency)
   const numberingSystem = latinDigits ? { numberingSystem: 'latn' } : {}
   const money = new Intl.NumberFormat(locale, { ...numberingSystem, currency, style: 'currency' })
+  const moneyWithCode = new Intl.NumberFormat(locale, { ...numberingSystem, currency, currencyDisplay: 'code', style: 'currency' })
   const plain = new Intl.NumberFormat(locale, { ...numberingSystem, maximumFractionDigits: 4 })
   const calendar = latinDigits ? { calendar: 'gregory' } : {}
   const date = new Intl.DateTimeFormat(locale, { ...numberingSystem, ...calendar, dateStyle: 'medium', timeZone })
@@ -61,7 +70,7 @@ export const createFormat = (currency: string, locale: string, timeZone: string,
   const formatDate = (value: Date): string => {
     const text = printable(date.format(value))
     // The marks that set the direction of the text (U+200E, U+200F, U+061C) have no glyph either.
-    return latinDigits && !IN_DEFAULT_FONT.test(text) ? numericDate.format(value).replace(/\p{Cf}/gu, '') : text
+    return canPrint(text) ? text : numericDate.format(value).replace(/\p{Cf}/gu, '')
   }
   return {
     date: (value) => (value ? formatDate(value) : ''),
@@ -69,8 +78,12 @@ export const createFormat = (currency: string, locale: string, timeZone: string,
       template.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
         Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : placeholder,
       ),
-    // A decimal in text is formatted digit for digit; a number would be rounded to a double first.
-    money: (amount) => printable(money.format(toDecimalText(amount, digits) as unknown as number)),
+    money: (amount) => {
+      // A decimal in text is formatted digit for digit; a number would be rounded to a double first.
+      const decimal = toDecimalText(amount, digits) as unknown as number
+      const text = printable(money.format(decimal))
+      return canPrint(text) ? text : printable(moneyWithCode.format(decimal))
+    },
     number: (value) => printable(plain.format(value)),
   }
 }
@@ -182,5 +195,37 @@ export const buildInvoiceView = ({ format, invoice, notes, seller }: BuildViewAr
           : lines.flatMap((item) => (text(item.taxReason) === null ? [] : [text(item.taxReason) as string])),
       ),
     ],
+  }
+}
+
+/**
+ * The view with every text passed through `print`, which replaces the characters the document's
+ * font cannot print (see `printableText`). Applied to the view, and not inside the template,
+ * so that a template of the host gets the same texts. `view.invoice`, the stored document, is
+ * left as it is: it is there to be read, not printed. The seller's logo is an image, not text.
+ */
+export const printableView = (view: InvoicePdfView, print: (value: string) => string): InvoicePdfView => {
+  const optional = (value: null | string): null | string => (value === null ? null : print(value))
+  const { bank, logo, ...sellerTexts } = view.seller
+  const texts = <T extends Record<string, string | string[] | undefined>>(fields: T): T =>
+    Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [name, Array.isArray(value) ? value.map(print) : typeof value === 'string' ? print(value) : value]),
+    ) as T
+  return {
+    ...view,
+    customer: {
+      address: view.customer.address.map(print),
+      company: optional(view.customer.company),
+      email: optional(view.customer.email),
+      name: optional(view.customer.name),
+      phone: optional(view.customer.phone),
+      taxId: optional(view.customer.taxId),
+    },
+    lines: view.lines.map((line) => ({ ...line, description: print(line.description), taxLabel: optional(line.taxLabel) })),
+    notes: optional(view.notes),
+    number: print(view.number),
+    seller: { ...texts(sellerTexts), ...(bank ? { bank: texts(bank) } : {}), ...(logo ? { logo } : {}) },
+    taxBreakdown: view.taxBreakdown.map((row) => ({ ...row, label: print(row.label), reason: optional(row.reason) })),
+    taxReasons: view.taxReasons.map(print),
   }
 }

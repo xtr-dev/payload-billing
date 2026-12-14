@@ -2,6 +2,8 @@ import { APIError } from 'payload'
 
 import type { Invoice } from '../plugin/types/index'
 
+import type { LongestUnbroken } from './text'
+
 import { countWords, LONGEST_UNBROKEN } from './text'
 
 /**
@@ -37,18 +39,27 @@ const DEFAULT_LIMITS: InvoicePdfLimits = { characters: 200_000, charactersPerTex
 /** The options of `invoicePdf.queue`, see `InvoicePdfConfig['queue']`. */
 export interface InvoicePdfQueueOptions {
   concurrent: number
+  perRequester: number
   waiting: number
 }
 
 /**
  * One render at a time, because renders do not run in parallel anyway: each is synchronous, so
  * two that are started together only take turns at pdfmake's few asynchronous steps, finish
- * together and hold twice the memory. Ten endpoint requests may wait: with renders of 30 to
- * 60 ms that is a burst of browser tabs answered within a second, and with the largest invoice
- * the limits allow it is some ten seconds for the last of them, after which a client is better
+ * together and hold twice the memory.
+ *
+ * One requester may hold two places, one render and one waiting: enough for a person who
+ * opens a second invoice while the first is being made, and too few to keep others out. With
+ * first come first served alone, twelve connections of one customer looping on their own
+ * invoice held every place, and every other reader was answered 503 for as long as the loop
+ * ran.
+ *
+ * Twenty endpoint requests may wait, so that ten requesters who each use their two places are
+ * all served. With renders of 30 to 60 ms the last of them waits about a second; with the
+ * largest invoices the limits allow it is some fifteen seconds, after which a client is better
  * told to come back.
  */
-const DEFAULT_QUEUE: InvoicePdfQueueOptions = { concurrent: 1, waiting: 10 }
+const DEFAULT_QUEUE: InvoicePdfQueueOptions = { concurrent: 1, perRequester: 2, waiting: 20 }
 
 /** HTTP 422: the request is fine and the invoice exists, but this document cannot be made into a PDF. */
 const UNPROCESSABLE = 422
@@ -128,10 +139,11 @@ export const validateInvoicePdfOptions = (option: unknown): void => {
   }
   if (queue !== undefined) {
     if (!isRecord(queue)) {
-      throw new Error('invoicePdf.queue has to be an object with concurrent and waiting')
+      throw new Error('invoicePdf.queue has to be an object with concurrent, waiting and perRequester')
     }
     requireKnownKeys('queue', queue, Object.keys(DEFAULT_QUEUE))
     requireWholeOption('queue.concurrent', queue.concurrent, 1)
+    requireWholeOption('queue.perRequester', queue.perRequester, 1)
     requireWholeOption('queue.waiting', queue.waiting, 0)
   }
   if (pageSize !== undefined && pageSize !== 'A4' && pageSize !== 'LETTER') {
@@ -189,7 +201,7 @@ const measureText = (name: string, value: string, limits: InvoicePdfLimits, long
   if (words > limits.wordsPerText) {
     refuse(
       `${name} is laid out in ${words} words, more than the ${limits.wordsPerText} that invoicePdf.limits.wordsPerText allows. ` +
-        `A word is a run of letters and digits with the punctuation around it; a line break, a symbol or ideograph, and each character of a run of more than ${longestUnbroken} without a space count as one each.`,
+        `A word is a run of letters and digits with the punctuation around it; a line break, a symbol or ideograph, and each character of a run of more than ${longestUnbroken} without a space, or of as many spaces, count as one each.`,
     )
   }
   return { characters: value.length, words }
@@ -200,9 +212,14 @@ const measureText = (name: string, value: string, limits: InvoicePdfLimits, long
  * of `seller`, the `footer`) is over a limit for one text. These texts can be built by a function
  * of the host from stored data, so they are held to the same limits as the invoice's own.
  */
-export const assertConfiguredTextWithinLimits = (name: string, value: null | string | undefined, limits: InvoicePdfLimits): void => {
+export const assertConfiguredTextWithinLimits = (
+  name: string,
+  value: null | string | undefined,
+  limits: InvoicePdfLimits,
+  unbroken: LongestUnbroken = LONGEST_UNBROKEN,
+): void => {
   if (typeof value === 'string') {
-    measureText(name, value, limits, LONGEST_UNBROKEN.text)
+    measureText(name, value, limits, unbroken.text)
   }
 }
 
@@ -242,8 +259,12 @@ const kindOf = (value: unknown): string => {
  * there at all gets the remark about read access, because leaving a field out is what Payload
  * does for a reader who may not see it; a stored `null` or `NaN` is in the document for every
  * reader and comes from the database.
+ *
+ * `unbroken` is the length of the runs the template keeps whole, which decides how many words
+ * a text counts for. The renderer passes the shorter lengths of the compact layout before it
+ * lays an invoice out that way, so that the second attempt is held to the same limits.
  */
-export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLimits): asserts document is Invoice {
+export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLimits, unbroken: LongestUnbroken = LONGEST_UNBROKEN): asserts document is Invoice {
   if (!isRecord(document)) {
     return refuse('the invoice is not a document.')
   }
@@ -308,7 +329,7 @@ export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLim
   let characters = 0
   let words = 0
   /** Counts a text of the document towards the totals and holds it to the limits for one text. Values that are not text are not printed. */
-  const count = (field: string, value: unknown, longestUnbroken: number = LONGEST_UNBROKEN.text) => {
+  const count = (field: string, value: unknown, longestUnbroken: number = unbroken.text) => {
     if (typeof value !== 'string') {
       return
     }
@@ -338,7 +359,7 @@ export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLim
       requireAmount(`items.${index}.totalAmount (quantity × unitAmount)`, quantity * (line.unitAmount as number))
     }
     count(`items.${index}.description`, line.description)
-    count(`items.${index}.taxLabel`, line.taxLabel, LONGEST_UNBROKEN.taxLabel)
+    count(`items.${index}.taxLabel`, line.taxLabel, unbroken.taxLabel)
     count(`items.${index}.taxReason`, line.taxReason)
   })
 
@@ -358,12 +379,12 @@ export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLim
       }
       requireAmount(`taxBreakdown.${index}.netAmount`, rate.netAmount)
       requireAmount(`taxBreakdown.${index}.taxAmount`, rate.taxAmount)
-      count(`taxBreakdown.${index}.label`, rate.label, LONGEST_UNBROKEN.taxLabel)
+      count(`taxBreakdown.${index}.label`, rate.label, unbroken.taxLabel)
       count(`taxBreakdown.${index}.reason`, rate.reason)
     })
   }
 
-  count('number', document.number, LONGEST_UNBROKEN.number)
+  count('number', document.number, unbroken.number)
   count('customerNotes', document.customerNotes)
   for (const group of ['customerInfo', 'billingAddress']) {
     const fields = document[group]
@@ -379,7 +400,7 @@ export function assertInvoiceRenderable(document: unknown, limits: InvoicePdfLim
   if (words > limits.words) {
     refuse(
       `its texts are laid out in ${words} words together, more than the ${limits.words} that invoicePdf.limits.words allows. ` +
-        'A word is a run of letters and digits with the punctuation around it; a line break, a symbol or ideograph, and each character of a long run without a space count as one each.',
+        'A word is a run of letters and digits with the punctuation around it; a line break, a symbol or ideograph, and each character of a long run without a space, or of spaces, count as one each.',
     )
   }
 

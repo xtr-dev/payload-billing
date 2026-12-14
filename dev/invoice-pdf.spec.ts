@@ -1300,7 +1300,7 @@ describe('locale and time zone', () => {
     [{ limits: { line: 10 } }, 'invoicePdf.limits has no option "line". Its options are characters, charactersPerText, lines, words, wordsPerText'],
     [{ queue: { concurrent: 0 } }, 'invoicePdf.queue.concurrent has to be a whole number of 1 or more'],
     [{ queue: { waiting: -1 } }, 'invoicePdf.queue.waiting has to be a whole number of 0 or more'],
-    [{ queue: { maxWaiting: 5 } }, 'invoicePdf.queue has no option "maxWaiting". Its options are concurrent, waiting'],
+    [{ queue: { maxWaiting: 5 } }, 'invoicePdf.queue has no option "maxWaiting". Its options are concurrent, perRequester, waiting'],
     [{ pageSize: 'NOPE' }, 'invoicePdf.pageSize has to be "A4" or "LETTER", and is "NOPE"'],
     [{ font: 'Missing' }, 'invoicePdf.font: "Missing" is not a font family of invoicePdf.fonts'],
     [{ font: 'Missing', fonts: { Other: {} } }, 'invoicePdf.font: "Missing" is not a font family of invoicePdf.fonts'],

@@ -13,7 +13,9 @@ import { refusal } from '../utils/refusal'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { calculateRefundTax, MAX_AMOUNT, rateUnits } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
-import { taxBreakdownField } from './taxFields'
+import { refuseNumberTextHook } from '../utils/numberText'
+import { holdRefundSplitTurn, passRefundSplitTurn } from '../utils/refundSplitTurn'
+import { taxBreakdownField, taxRateMessage } from './taxFields'
 
 /**
  * Calls the host's refund callbacks for a status change. Runs as the last step of the refunds
@@ -100,6 +102,10 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
     if (!invoice) {
       return null
     }
+    // From here until this refund is stored, no other refund of the payment may calculate
+    // its split: it would not see this one. See `holdRefundSplitTurn` for what that means
+    // on each database.
+    await holdRefundSplitTurn(req, paymentsSlug, payment.id)
     // The refunds that already took their part, oldest first. A refund that failed or was
     // canceled returned nothing, so its part is still there for this one. At most 1000 are
     // read, the bound the refundable-amount check uses too.
@@ -140,9 +146,7 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
       rows.forEach((raw, index) => {
         const row = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<NonNullable<Refund['taxBreakdown']>[number]>
         if (rateUnits(row.rate) === null) {
-          throw refusal('Tax rate must be a percentage from 0 to 100 with at most four decimals', {
-            path: `taxBreakdown.${index}.rate`,
-          })
+          throw refusal(taxRateMessage(row.rate), { path: `taxBreakdown.${index}.rate` })
         }
         const rowTax = BigInt(requireWholeAmount(row.taxAmount, `taxBreakdown.${index}.taxAmount`))
         rowsTax += rowTax
@@ -317,6 +321,9 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
     hooks: {
       afterChange: [
         async ({ doc, operation, previousDoc, req }) => {
+          // The refund is stored: the next refund of the payment may calculate its split.
+          await passRefundSplitTurn(req)
+
           const logger = createContextLogger(req.payload, 'Refunds Collection')
           const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
           const previousStatus: Refund['status'] | null = operation === 'create' ? null : (previousDoc?.status ?? null)
@@ -346,6 +353,13 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
       ],
       beforeChange: [
         async ({ data, operation, originalDoc, req }) => {
+          // The split's rows have to be a list. Payload's array field takes a number as a
+          // count of rows, and the checks below read the rows.
+          const sentRows: unknown = data.taxBreakdown
+          if (sentRows !== undefined && sentRows !== null && !Array.isArray(sentRows)) {
+            throw refusal('taxBreakdown must be a list of rows', { path: 'taxBreakdown' })
+          }
+
           if (operation === 'update' && originalDoc) {
             // What a refund returned does not change once it is recorded: a provider reports a
             // refund's amount once, and the plugin's own updates only move its status. The tax
@@ -420,15 +434,25 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
               if ((data.taxAmount !== undefined && data.taxAmount !== null) || (Array.isArray(data.taxBreakdown) && data.taxBreakdown.length > 0)) {
                 checkSuppliedSplit(data, amount)
               } else if (paymentId !== undefined && paymentId !== null) {
-                const split = await refundTaxFromInvoice(req, paymentId, amount)
-                if (split) {
-                  data.taxAmount = split.taxAmount
-                  data.taxBreakdown = split.taxBreakdown
+                try {
+                  const split = await refundTaxFromInvoice(req, paymentId, amount)
+                  if (split) {
+                    data.taxAmount = split.taxAmount
+                    data.taxBreakdown = split.taxBreakdown
+                  }
+                } catch (error) {
+                  // Nothing will be stored, so the next refund of the payment need not wait.
+                  await passRefundSplitTurn(req)
+                  throw error
                 }
               }
             }
           }
         },
+      ],
+      // Text in a figure is judged as the caller sent it, before Payload reads it as a number.
+      beforeOperation: [
+        refuseNumberTextHook(['amount', 'taxAmount', 'taxBreakdown.*.rate', 'taxBreakdown.*.netAmount', 'taxBreakdown.*.taxAmount']),
       ],
     },
     timestamps: true,

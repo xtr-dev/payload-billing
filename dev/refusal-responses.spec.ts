@@ -293,13 +293,14 @@ describe('an invoice the plugin refuses to create', () => {
     ).rejects.toThrow('Failed to extract customer information')
   })
 
-  test('without a customer collection, a missing name or email is refused with status 400', () => {
+  test('without a customer collection, a missing name or email is refused with status 400', async () => {
     const collection = createInvoicesCollection({})
     const beforeValidate = collection.hooks!.beforeValidate![0]!
 
+    // The hook is asynchronous (it may look up row ids), so the refusal is a rejection.
     let error: unknown
     try {
-      void beforeValidate({ data: { customerInfo: { name: 'No email' } } } as any)
+      await beforeValidate({ data: { customerInfo: { name: 'No email' } } } as any)
     } catch (thrown) {
       error = thrown
     }

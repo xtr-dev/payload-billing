@@ -43,6 +43,21 @@ export const validateTaxCategories = (pluginConfig: BillingPluginConfig): Record
   return categories
 }
 
+/**
+ * The message for a rate that `rateUnits` refused. It repeats the value, because the usual
+ * cause is a rate the caller calculated: `0.07 * 100` is 7.000000000000001 in floating point,
+ * and a caller who believes to have sent 7 cannot tell that from the rule alone. A rate is
+ * never rounded here: the stored line would show another number than the one that was sent.
+ */
+export const taxRateMessage = (rate: unknown): string => {
+  const shown = typeof rate === 'number' ? String(rate) : JSON.stringify(rate)
+  const calculated = typeof rate === 'number' && rate >= 0 && rate <= 100
+  return (
+    `Tax rate must be a percentage from 0 to 100 with at most four decimals, got ${shown}` +
+    (calculated ? '. Round a calculated rate to four decimals before sending it, for example Number(rate.toFixed(4))' : '')
+  )
+}
+
 type InvoiceLine = Invoice['items'][number]
 
 /**
@@ -98,9 +113,7 @@ export const resolveLineTax = (
       return { ...item, taxCategory: null, taxRate: null }
     }
     if (rateUnits(item.taxRate) === null) {
-      throw refusal('Tax rate must be a percentage from 0 to 100 with at most four decimals', {
-        path: `items.${index}.taxRate`,
-      })
+      throw refusal(taxRateMessage(item.taxRate), { path: `items.${index}.taxRate` })
     }
     return { ...item, taxCategory: null }
   })

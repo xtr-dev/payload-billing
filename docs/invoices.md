@@ -347,6 +347,56 @@ those rare. SQLite fits one server process.
   The key is the series name, followed by `:` and the year with `reset: 'yearly'`. To move a
   series forward, raise `startAt`.
 
+## Locking issued invoices
+
+Out of the box, everyone who may update invoices can change the lines and totals of an invoice
+that was sent out or paid. `invoices.lockTotals` stops that:
+
+```typescript
+billingPlugin({
+  invoices: { lockTotals: 'issued' }, // or 'paid'; off by default
+})
+```
+
+An issued invoice is a document your customer has, and that your bookkeeping and your tax
+return refer to by its number and its total. In most countries the rules for invoices expect
+a mistake on it to be corrected with a credit note or a new invoice, so that both the original
+and the correction can be shown. An invoice that changes after it was sent breaks that trail.
+
+| Value | An invoice is locked when its status is |
+|---|---|
+| `'issued'` | anything but `draft` |
+| `'paid'` | `paid` |
+| `false` (default) | never |
+
+On a locked invoice, a request through REST, GraphQL or the admin panel (and the Local API with
+`overrideAccess: false`) is refused with a 400 that names the field when it changes:
+
+- the lines (`items`), `discountAmount`, `pricesIncludeTax`, `taxAmount`, and with them the
+  calculated `subtotal`, `taxBreakdown` and `amount`;
+- `currency`;
+- the addressee: `customer`, `customerInfo`, `billingAddress`;
+- `number`;
+- `status`, when the new status is one that is not locked: with `'issued'` back to `draft`,
+  with `'paid'` to anything else. Otherwise a caller could unlock an invoice, change it and
+  set the status back.
+
+A request that sends these fields back as they are stored is not a change: the admin panel's
+edit form sends the whole invoice on every save, and that keeps working. Still editable are
+`status` within the locked statuses (`open` to `paid` or `void`), `notes`, `customerNotes`,
+`dueDate`, `issuedAt` (within [its own rules](#the-year-and-the-date-of-issue)), `paidAt`,
+`payment` and `metadata`.
+
+The lock is for callers of the API. The plugin's own writes are not held to it: a payment that
+succeeds marks its invoice paid, and refunds are recorded as before. Your own code is not held
+to it either: the Local API overrides access by default, so a script or a hook of yours can
+correct a locked invoice or set it back to `draft`. A draft is never locked, and a copy made
+with Payload's duplicate is a new draft.
+
+The lock does not stop an invoice from being deleted; see
+[What a series without gaps needs](#what-a-series-without-gaps-needs) for an access rule that
+does.
+
 ## Amounts
 
 Every figure of an invoice is a whole number in the currency's smallest unit: cents for EUR and

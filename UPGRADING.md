@@ -376,6 +376,21 @@ Invoices that 0.16.0 stored, and what their PDF does:
 A field that the requesting user may not read is reported differently from an empty one, as
 `"taxAmount" is missing`, so that the two can be told apart in your logs.
 
+Three things to know before customers use the endpoint:
+
+- The default font has Latin, Greek and Cyrillic letters. A character it lacks, such as a
+  Japanese tax label or an emoji in a description, is printed as `�`, and a currency sign it
+  lacks as the currency code (`THB 1,234.56`). Add a font for such a script with the `font` and
+  `fonts` options, see
+  [Fonts](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#fonts).
+- One process renders one PDF at a time. One user's requests hold at most two of the queue's
+  21 places, and are answered 503 with `Retry-After` beyond that. A server that fetches PDFs
+  for many people with a single API key needs a higher `queue.perRequester`, see
+  [Many requests at once](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#many-requests-at-once).
+- A `beforeRender` hook runs a second time for an invoice that does not fit the page at the
+  first layout, with `options.compact` set. A hook that counts or sends something should not
+  do that per run.
+
 Everything for PDFs is exported from `@xtr-dev/payload-billing/pdf`, and only that entry point's
 types use pdfmake's. Install `@types/pdfmake` as a dev dependency when you import it. A project
 that does not use the PDFs needs neither package, also with `skipLibCheck: false`.

@@ -206,6 +206,13 @@ export interface InvoicePdfTemplateArgs {
   /** The options of `invoicePdf` that concern the look, with their defaults filled in. */
   options: {
     colors: Required<NonNullable<InvoicePdfConfig['colors']>>
+    /**
+     * `true` on the second attempt at an invoice that the default template could not fit on the
+     * page: its figures are so long or its words so wide that the columns need more than the
+     * page's width. The default template then breaks every run of more than six characters and
+     * wraps the texts it otherwise keeps on one line. Not set on the first attempt.
+     */
+    compact?: boolean
     font: string
     footer: null | string
     pageSize: 'A4' | 'LETTER'
@@ -273,6 +280,10 @@ export interface InvoicePdfConfig {
   /**
    * The font family of the document. Default `Roboto`, which pdfmake ships: Latin, Greek and
    * Cyrillic. For another script, add a family to `fonts` and name it here.
+   *
+   * A character the font has no glyph for is printed as the replacement character `�` (a
+   * question mark when the font lacks that too): the missing glyph itself is drawn wider than
+   * it is measured, over the text or figure next to it.
    */
   font?: string
   /**
@@ -280,12 +291,19 @@ export interface InvoicePdfConfig {
    * TTF files for `normal`, `bold`, `italics` and `bolditalics`.
    */
   fonts?: TFontDictionary
-  /** Text at the bottom of every page, next to the page number. */
+  /**
+   * Text at the bottom of every page, next to the page number. The bottom margin of the default
+   * template grows with it, up to 30 lines; a longer footer is refused with a 422.
+   */
   footer?: ((context: InvoicePdfContext) => Promise<string> | string) | string
   hooks?: {
     /**
      * Called in order with the document definition, after the template built it and before it
      * is rendered. See {@link InvoicePdfBeforeRenderHook}.
+     *
+     * The hooks run a second time for an invoice that did not fit the page at first and is
+     * laid out again in the compact form (`options.compact` is then `true`), each time on a
+     * definition that the template built anew.
      */
     beforeRender?: InvoicePdfBeforeRenderHook[]
   }
@@ -317,7 +335,10 @@ export interface InvoicePdfConfig {
      * break counts as one, and so does every character that is neither a letter, a digit nor
      * white space: a punctuation mark, a symbol, a Chinese, Japanese or Korean character. A run
      * of more than 30 characters without a space (16 in a tax label, 24 in the invoice number)
-     * counts once per character, because it is printed broken wherever its column ends.
+     * counts once per character, because it is printed broken wherever its column ends. So
+     * does a run of more than 30 spaces. A no-break space is not a space in this sense: words
+     * joined by no-break spaces are one run, and when that run is too long it is broken at the
+     * no-break spaces, each of which then counts as a word too.
      *
      * The layout time of one text grows with the square of its words, which is why characters
      * alone do not bound a render: 20,000 line breaks cost hundreds of times what 20,000
@@ -348,10 +369,11 @@ export interface InvoicePdfConfig {
   /** Default `A4`. */
   pageSize?: 'A4' | 'LETTER'
   /**
-   * How many PDFs this server process renders at the same time, and how many requests may wait.
-   * A render is synchronous, so renders that are started together do not run in parallel: they
-   * finish together, late, and hold their memory together. The queue starts them one after the
-   * other and lets the process serve its other requests in between.
+   * How many PDFs this server process renders at the same time, how many requests may wait,
+   * and how many of those places one requester may take. A render is synchronous, so renders
+   * that are started together do not run in parallel: they finish together, late, and hold
+   * their memory together. The queue starts them one after the other and lets the process
+   * serve its other requests in between.
    *
    * Set on the plugin only; in the `overrides` of one render it has no effect.
    */
@@ -359,9 +381,22 @@ export interface InvoicePdfConfig {
     /** Renders at the same time. Default 1. More than 1 gains nothing on one thread unless your hooks or template wait for something. */
     concurrent?: number
     /**
+     * Places in the queue that the endpoint requests of one requester may hold at a time,
+     * rendering or waiting. Default 2: one render and one waiting. A requester is a logged-in
+     * user (or API key); all requests without a user count as one requester. A request over
+     * this number is answered 503 with a `Retry-After` header, while other requesters are
+     * still served. Requests of one requester for the same document are answered from one
+     * render and take one place together.
+     *
+     * Raise it when one user fetches PDFs for many people, for example a storefront server
+     * that calls the endpoint with one API key.
+     */
+    perRequester?: number
+    /**
      * Requests to the endpoint that may wait for a render, besides the ones being rendered.
-     * Default 10. A request that finds them all taken is answered 503 with a `Retry-After`
-     * header. `renderInvoicePdf` calls of your own code wait their turn without this limit.
+     * Default 20, which with the default `perRequester` serves ten requesters at once. A
+     * request that finds them all taken is answered 503 with a `Retry-After` header.
+     * `renderInvoicePdf` calls of your own code wait their turn without this limit.
      */
     waiting?: number
   }

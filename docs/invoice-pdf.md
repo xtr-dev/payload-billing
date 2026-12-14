@@ -77,7 +77,7 @@ collection, and answers what `GET /api/invoices/:id` answers for that user:
 | A user whose `read` access leaves this invoice out | 404, the same body as for an id that does not exist |
 | A user who may read no invoices, or nobody (with the default access) | 403 |
 | A user who may read the invoice, but the invoice cannot be rendered | 422 with the reason, see [Invoices that are not rendered](#invoices-that-are-not-rendered) |
-| A user who may read the invoice, while as many requests as the queue holds are already being rendered or waiting | 503 with a `Retry-After` header, see [Many requests at once](#many-requests-at-once) |
+| A user who may read the invoice, while the queue is full or while two other PDFs are already being made for that same user | 503 with a `Retry-After` header, see [Many requests at once](#many-requests-at-once) |
 
 An id is read as the collection's own endpoint reads it. With numeric ids, `0x1` and a number of
 thousands of digits name no invoice and answer 404.
@@ -151,10 +151,21 @@ is decided before any option function, template or hook runs.
   A `quantity` may have up to four decimals (`1.5` hours) as long as the amounts are whole.
 - **The currency is not one `Intl.NumberFormat` knows**, for example a stored `ZZ`.
 - **The invoice is over the [limits](#limits)**: too many lines, too much text, or too many words.
-- **The document would be wider than the page.** The default template breaks long words, so this
-  needs a `beforeRender` hook that adds something wider than the page, such as a table with a
-  wide fixed column. The message starts with `the document would be wider than the page`. A
-  document from your own `template` is not checked.
+- **A part of the document would be wider than the page.** The default template breaks long
+  words, and when the columns still do not fit next to each other it lays the invoice out a
+  second time in a compact form, see [Long words](#long-words). What is refused is what does
+  not fit then either: figures, dates or column headings that are together wider than the
+  page, or something a `beforeRender` hook added, such as a table with a wide fixed column. The
+  message names the part and the fields: `the lines of the invoice would be wider than the
+  page: their table needs 730 points where 515 are available, also with every long word broken.
+  Quantities, unit prices and amounts are printed whole, on one line each; the longest are
+  "items.0.quantity", "items.3.unitAmount" and "items.3.totalAmount". The headings of the
+  columns (invoicePdf.labels) are printed on one line too.` For a part that is not the
+  template's own, it starts with `the document would be wider than the page`. A document from
+  your own `template` is not checked.
+- **The `footer` text needs more than 30 lines.** The footer is printed on every page and the
+  bottom margin grows with it; a footer that leaves no room for the invoice is refused. The
+  message starts with `the text of the footer option`.
 
 Fields the figures do not depend on may be hidden or missing, and their part of the page is then
 left out: `customerInfo`, `billingAddress`, `customerNotes`, `dueDate`, `paidAt`, `status`.
@@ -192,20 +203,31 @@ took 14 s. So the plugin does not render an invoice over these limits:
 A word is a run of letters and digits, with the punctuation around it. A line break counts as a
 word. So does each character that can end a line on its own, such as a Chinese, Japanese or
 Korean character, a symbol, an emoji or a hyphen inside a word, and each character of a word
-that is [too long to stay whole](#long-words). A character is a UTF-16 code unit, so most emoji
-count as two. A text is counted as it is stored, with its spaces.
+that is [too long to stay whole](#long-words), plus one for the word itself. A character is a
+UTF-16 code unit, so most emoji count as two. A text is counted as it is stored, with its
+spaces.
+
+Spaces between words count nothing, with three exceptions that each count one per character: a
+row of more than 30 spaces, a tab or another space that is not the ordinary one, and a space
+next to punctuation where a line is not normally broken (before a `!` or `/` that stands on its
+own, after an opening bracket, around a dash). A no-break space is not a space here: words
+joined by no-break spaces are one word. When that word is too long to stay whole, its no-break
+spaces are printed as ordinary spaces and it counts as the words it is made of.
 
 Ordinary text meets the character limits first: 200,000 characters of English prose are 30,000
-to 35,000 words. The word limits are for text of other kinds. An invoice may hold about 40,000 Chinese
-characters in total and 4,000 in one description, and a description may have 4,000 line breaks.
+to 35,000 words. The word limits are for text of other kinds. An invoice may hold about 40,000
+Chinese characters in total and 3,999 in one description, and a description may have 3,998
+line breaks between its first and last word.
 
-At the defaults, the invoices that took longest in our measurements took 0.5 to 1.2 s and 8 to
-1000 pages: 40,000 words as ten long descriptions, as 1000 lines of 38 characters each, as line
-breaks only, or in the customer's name and address. 200,000 characters of ordinary words took
-0.7 to 1.2 s in most runs and 2.1 s in two, and 1000 short lines 0.2 to 0.5 s. That was on a developer
-machine that was busy with other work (load average 5 to 16 on 16 threads), so expect less on
-an idle server of the same speed. The process stood at 300 to 480 MB of memory after such a
-render, against about 250 MB before it.
+At the defaults, the largest invoices we could build took 0.3 to 1.2 s and up to 1000 pages.
+40,000 words took 0.9 s as ten long descriptions, 0.7 s as 1000 lines of 39 words, 0.8 s as
+line breaks only, and 0.7 s in the customer's name and address. 1000 tax rows with a reason of
+39 words each took 1.2 s. 200,000 characters of ordinary words took 0.8 s, also with a no-break
+space between all the words (0.5 s), and 1.1 to 1.2 s in Hebrew or Arabic with the default
+font, which prints them as replacement characters. 1000 short lines took 0.35 s. These are
+single runs on a developer machine that was busy with other work (load average 7 to 17 on 16
+threads), so expect less on an idle server of the same speed. The process stood at 200 to
+320 MB of memory after such a render, against 200 to 230 MB before it.
 
 Change the limits with the `limits` option:
 
@@ -218,8 +240,9 @@ invoicePdf: defineInvoicePdf({
 Each limit is a whole number of 1 or more; the ones you leave out keep their default. A key that
 is not one of the five stops the startup. The limits count the stored invoice and the texts of
 the `seller`, `footer` and `notes` options. They do not count what your template or hooks add,
-and they are not a timeout: a render that has started runs to its end. Nothing is cached, so
-every request renders again.
+and they are not a timeout: a render that has started runs to its end. Nothing is cached:
+every request renders again, unless the same user's request for the same document is being
+rendered at that moment, see below.
 
 ### Many requests at once
 
@@ -227,32 +250,90 @@ Renders that run at the same time do not finish sooner. They share the one threa
 answer waits until the last render is done, and all their documents are in memory together:
 50 requests at once for an invoice of 200,000 characters gave the first answer after 40 s and
 took 2 GB. So the plugin renders one PDF at a time in each Node.js process and lets the others
-wait their turn. The same 50 requests now get 11 PDFs, one about every second, and 39 answers
-of 503 at once; a request for something else that came with them was answered after 1.2 s, and
-the process stayed under 520 MB. After each render it starts no other for a quarter of the time that render
-took, at most 0.25 s, and serves the other requests that came in.
+wait their turn. After each render it starts no other for a quarter of the time that render
+took, at most 0.25 s, and not before the event loop has gone round once for every 20 ms of that
+render, at most thirty times, so that the other requests that came in are served and new
+connections are taken in.
 
 | `queue` | Default | |
 |---|---|---|
 | `concurrent` | 1 | How many renders run at the same time in one process. More than 1 does not make them faster |
-| `waiting` | 10 | How many endpoint requests may wait for a render. A request that finds that many waiting is answered 503 |
+| `waiting` | 20 | How many endpoint requests may wait for a render, besides the ones being rendered. A request that finds no place is answered 503 |
+| `perRequester` | 2 | How many of those places the requests of one user may hold at a time, rendering or waiting. A request over that number is answered 503 while other users are still served |
+
+**One user cannot take the queue.** A user holds at most two places, one PDF being made and one
+waiting, so the default 21 places serve ten users who each ask for two invoices at once.
+Requests of one user for the same invoice are answered from one render: a browser that sends
+the request twice, or a script that asks for one invoice over twelve connections, costs one
+render at a time and one place.
+
+In our measurements ten customers asked at the same moment for two invoices of 1000 lines
+each. All twenty requests got their PDF and none a 503: the first after 0.6 to 1.7 s, then
+one about every 0.65 s, the last after 13 to 14 s, and the process peaked at 740 MB. Fifty
+requests at once from one customer for one such invoice were all answered within 2.5 s. While
+one customer kept asking for such an invoice over sixty connections, another customer's small
+PDF took 1.2 to 2.6 s at the median and 4 s at most, instead of 0.04 s, and got no 503. These are runs on
+SQLite, Postgres and MongoDB on a developer machine that was busy with other work (load
+average 7 to 27 on 16 threads).
+
+A user is a logged-in user or an API key, by collection and id. All requests without a user
+count as one user together, so they share two places. That only matters when your `read`
+access lets anonymous requests read invoices.
+
+A request shares a render only when it comes from the same user, with the same query string
+(apart from `download`) and locale, and its own read of the invoice returned exactly the same
+document. Every request reads the invoice first, with that user's access. So a user who lost
+access gets a 403 or 404, a request that read a changed invoice gets a render of its own, and
+two users never share one, also when they may see the same fields. Your option functions and
+hooks run once for requests that are answered together. Nothing is kept after the answer:
+the next request renders again.
 
 The 503 has a `Retry-After` header with a number of seconds, estimated from how long the last
-renders took, and the body `{ "errors": [{ "message": "The server is rendering other invoice
-PDFs. Try again in a moment." }] }`. The invoice is read first, so a request for an invoice the
-user may not read gets its 403 or 404 and takes no place in the queue.
+renders took, and one of two bodies: `{ "errors": [{ "message": "The server is rendering other
+invoice PDFs. Try again in a moment." }] }` when the queue is full, and `... "The server is
+already rendering other invoice PDFs for you. Try again in a moment." ...` when the user holds
+two places already. The invoice is read first, so a request for an invoice the user may not
+read gets its 403 or 404 and takes no place in the queue.
 
 ```typescript
 invoicePdf: defineInvoicePdf({
-  queue: { waiting: 50 },
+  queue: { waiting: 50, perRequester: 10 },
 }),
 ```
 
-`renderInvoicePdf` calls wait in the same queue, without a limit on how many wait and without a
-503: a job that renders a thousand invoices gets them one after the other. The queue is per
-process. With several server processes or serverless instances each has its own, and nothing
-limits how often one client asks, so put your own rate limit in front of the endpoint if
-customers can reach it.
+Raise `perRequester` when one user fetches PDFs for many people, for example a storefront
+server that calls the endpoint with a single API key. Set it as high as `concurrent + waiting`
+and the share per user is off.
+
+`renderInvoicePdf` calls of your own code wait in the same queue, without a limit on how many
+wait and without a 503. They take turns with the endpoint's requests: while a job of yours
+renders a thousand invoices, a request to the endpoint waits for one or two of the job's
+renders, not for the job. In our measurement a job of 1000 small invoices took 39 s, and the
+182 requests to the endpoint that came in during it were answered in 30 ms at the median and
+72 ms at most.
+
+What the queue does not do:
+
+- It does not limit how often one user asks. A user who keeps asking for a large invoice
+  keeps the process rendering, and every other PDF then waits for one of those renders: 0.5 s
+  instead of 0.04 s in our measurement with an invoice of 1000 lines. Other
+  requests are slower too, a read of the current user took 0.15 s instead of 3 ms. Put a rate
+  limit in front of the endpoint if that matters to you.
+- It does not limit the reads of many users together. Every request reads its invoice before
+  it gets a place or a 503. One user's requests read four at a time and that user's others
+  wait for those, so sixty connections of one user cost four reads at a time. Sixty different
+  users at once are sixty reads at once, like the same burst on `GET /api/invoices/:id`.
+- It does not make Node.js take in new connections faster. A server whose thread is busy
+  accepts a few connections per render, so 200 connections opened at the same moment for a
+  large invoice kept a request that came just after them waiting 6 to 7 s.
+- It does not stop a render whose client went away. The render runs to its end and holds its
+  place until then.
+- It does not bound the memory of your own job. Every pending `renderInvoicePdf` call has read
+  its invoice and built its document before it waits: 40 calls for invoices of 1000 lines
+  started together brought the process to 1.1 GB in our measurement. Start a job's calls a
+  few at a time.
+- It is per process. With several server processes or serverless instances each has its own
+  queue and its own two places per user.
 
 ## What the default template prints
 
@@ -277,8 +358,10 @@ customers can reach it.
   seller's bank details.
 - On every page: the `footer` text and `Page 1 of 2`.
 
-A long invoice continues on the next page. The header row of the lines is repeated there, a line
-is never split over two pages, and the totals stay together.
+A long invoice continues on the next page. The header row of the lines is repeated there. A
+line is not split over two pages unless it is taller than a page by itself (a description of
+several thousand characters), and the totals stay together on one page unless they have more
+rows than fit on one (some 45 tax rows). Nothing is left out in either case.
 
 ### Long words
 
@@ -289,6 +372,22 @@ name, address line or note, more than 24 in the invoice number or the status, an
 in a tax label. Amounts, quantities and dates are never broken and never cut off; a long text
 next to them gets more lines instead. An invoice number or a tax label of more than 24
 characters gets a column of a set width and wraps in it.
+
+A no-break space (U+00A0, and the narrow one and the figure space) keeps what it joins on one
+line: `1 000 €`, `Dr. Jansen`, a phone number. That holds while the joined run is within the
+lengths above. In a longer run, such as a sentence pasted from a web page with a no-break space
+between all its words, the no-break spaces are printed as ordinary spaces and the line is
+broken between the words. Words joined by an invisible joiner (U+2060, U+FEFF, U+200D) or by a
+non-breaking hyphen are one word, and are broken like any long word.
+
+Some invoices do not fit the page that way: figures of fifteen or more digits in every column
+next to words of wide letters, in most cases. The template then lays the invoice out a second
+time in a compact form. Every run of more than 6 characters may be broken, the invoice number,
+the status and the tax labels are wrapped in narrow columns, and the figures stay whole. Your
+`beforeRender` hooks run again for that second layout, with `options.compact` set to `true`.
+An invoice with so much text that the compact form would be over the [limits](#limits) for
+words is refused instead, like one that does not fit in the compact form either, see
+[Invoices that are not rendered](#invoices-that-are-not-rendered).
 
 ### Text for the customer
 
@@ -319,7 +418,7 @@ All are optional.
 | `locale` | `en` | BCP 47 locale for amounts, numbers and dates, see [Locale and time zone](#locale-and-time-zone) |
 | `timeZone` | `invoiceNumbers.timeZone`, or `UTC` | IANA time zone the dates are printed in, see [Locale and time zone](#locale-and-time-zone) |
 | `limits` | `lines: 1000`, `characters: 200000`, `charactersPerText: 20000`, `words: 40000`, `wordsPerText: 4000` | The largest invoice that is rendered, see [Limits](#limits) |
-| `queue` | `concurrent: 1`, `waiting: 10` | How many renders run at once and how many endpoint requests may wait, see [Many requests at once](#many-requests-at-once) |
+| `queue` | `concurrent: 1`, `waiting: 20`, `perRequester: 2` | How many renders run at once, how many endpoint requests may wait, and how many places one user may take, see [Many requests at once](#many-requests-at-once) |
 | `pageSize` | `A4` | `A4` or `LETTER` |
 | `colors` | dark slate | `accent`, `text`, `muted` and `line`, as CSS hex values |
 | `footer` | none | Text at the bottom of every page. A string or a function of `{ invoice, payload, req }` |
@@ -368,9 +467,10 @@ with `en`, `€ 1.234,56` and `13 dec 2026` with `nl-NL`. It does not translate 
 
 Some locales have digits of their own (`ar-EG`, `fa-IR`). The default font has only the digits 0
 to 9, so with the default font the plugin always prints those. Set `font` to a
-[font of your own](#fonts) and the locale's digits are used. The same goes for letters: a locale
-whose currency sign or month names are in a script the font lacks (`ja-JP` writes yen as `￥`,
-`ar-KW` writes the dinar in Arabic) needs a font that has it.
+[font of your own](#fonts) and the locale's digits are used. The same goes for letters. A
+currency sign the font lacks is replaced by the currency's code: `ja-JP` writes yen with a
+full-width `￥` and `ar-KW` writes the dinar in Arabic, and with the default font they print
+`JPY` and `KWD`. A locale whose words are in such a script needs a font that has it.
 
 Dates work the same way. With the default font they are printed in the Gregorian calendar, also
 for a locale that counts years differently: `fa-IR` and `th-TH` print the year 2026, not 1405 or
@@ -430,8 +530,28 @@ The labels of the tax rates come from your tax categories, not from here, see
 ### Fonts
 
 The default font is Roboto, which comes with pdfmake. It has Latin, Greek and Cyrillic letters.
-It has no Chinese, Japanese, Korean, Arabic or Hebrew, and no emoji: those print as empty boxes.
-For such a script, add a font that has it and name it:
+It has no Chinese, Japanese, Korean, Arabic, Hebrew or Thai, no emoji and few symbols (no `✓`,
+for one).
+
+A character the font has no glyph for is printed as the replacement character `�`, one for each
+character: a tax label `消費税 10%` prints as `��� 10%`. The plugin asks the font which
+characters it has and replaces the others in every text of the document before it is laid out:
+the invoice's fields, the `seller`, `notes`, `footer` and `labels` options, and what `format`
+returns. This is done because a missing glyph is not just an empty box. A PDF viewer draws it
+about twice as wide as it was measured, so a label in Japanese was printed over the amount next
+to it. Besides that:
+
+- a space the font lacks is printed as an ordinary space (or no-break space), and characters
+  that show nothing in any font (joiners, direction marks, variation selectors) are left out;
+- an amount whose currency sign the font lacks is written with the currency code: `THB 1,234.56`
+  where the locale would write `฿1,234.56`;
+- a date whose month name the font lacks is written in numbers, see
+  [Locale and time zone](#locale-and-time-zone).
+
+Text that your own template or a hook puts into the document is not replaced, apart from what
+it takes from `view`, `labels` and `format`.
+
+For a script that Roboto lacks, add a font that has it and name it:
 
 ```typescript
 invoicePdf: defineInvoicePdf({
@@ -447,7 +567,13 @@ invoicePdf: defineInvoicePdf({
 }),
 ```
 
-The paths are absolute paths of TTF files on the server.
+The paths are absolute paths of TTF or OTF files on the server. The four entries may name the
+same file when the family has no bold or italic face. The replacement works with your font as
+with Roboto, by asking the font: characters it has are printed as they are, and only the ones
+it lacks become `�` (or `?`, when the font has no `�`). A font that has the invoice's scripts
+is therefore not affected. An invoice in Japanese with an emoji in a tax label still needs
+either a font with that emoji or accepts the `�`: pdfmake uses one font family for a text and
+does not fall back to another.
 
 With a `font` other than `Roboto`, numbers and dates use the digits of the `locale`, see
 [Locale and time zone](#locale-and-time-zone).
@@ -465,7 +591,7 @@ and before it is rendered. A hook may be async. Each gets:
 | `invoice` | The stored invoice document |
 | `format` | `money(cents)`, `date(value)`, `number(value)` and `label(template, values)`, set up for the invoice's currency, locale and time zone |
 | `labels` | The labels after your overrides |
-| `options` | `colors`, `font`, `footer` and `pageSize` as resolved |
+| `options` | `colors`, `font`, `footer` and `pageSize` as resolved, and `compact: true` on the second layout of an invoice that did not fit the page, see [Long words](#long-words) |
 | `req`, `payload` | The request and the Payload instance |
 
 Change `definition` or a section in place, or return a new definition. The hooks run in order,
@@ -637,11 +763,12 @@ sends. The PDF is rendered when the email is sent and is not stored.
   rendering fails there with a missing module or font file, add pdfmake to
   [`outputFileTracingIncludes`](https://nextjs.org/docs/app/api-reference/config/next-config-js/output#caveats).
 - A render happens in the request and is synchronous CPU work: 30 to 60 ms for an invoice of a
-  few lines, and 0.5 to 1.2 s in most of our measurements for the largest invoices the default
-  [limits](#limits) let through (2.1 s at worst, on a busy machine). No other request is served by that process meanwhile. Renders
-  run one at a time per process, and the endpoint answers 503 when more than ten requests wait,
-  see [Many requests at once](#many-requests-at-once). Lower the limits if a pause of a second
-  is too long for your server.
+  few lines, and 0.3 to 1.2 s in our measurements for the largest invoices the default
+  [limits](#limits) let through, on a busy machine. No other request is served by that process
+  meanwhile. Renders run one at a time per process, and the endpoint answers 503 when more than
+  twenty requests wait or one user asks for more than two PDFs at a time, see
+  [Many requests at once](#many-requests-at-once). Lower the limits if a pause of a second is
+  too long for your server.
 
 ## What it does not do
 

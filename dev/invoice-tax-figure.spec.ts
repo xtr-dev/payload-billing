@@ -283,6 +283,17 @@ describe('an invoice with figures an older version stored', () => {
     expect(await patch(invoice.id, whole)).toMatchObject(stored)
   })
 
+  test('a change to the text of a line is stored, and the figures stay as they are', async () => {
+    const invoice = await legacyInvoice()
+    const [line] = (await rest('GET', `/invoices/${String(invoice.id)}`)).body.items as Doc[]
+
+    const renamed = await patch(invoice.id, { items: [{ ...line, description: 'A, renamed' }] })
+
+    expect(renamed).toMatchObject(stored)
+    expect(renamed.items).toMatchObject([{ description: 'A, renamed', id: line.id, quantity: 1, totalAmount: 1000, unitAmount: 1000 }])
+    expect((await rest('GET', `/invoices/${String(invoice.id)}`)).body.items).toMatchObject([{ description: 'A, renamed' }])
+  })
+
   test('the first update that changes a figure has to correct the old ones', async () => {
     const invoice = await legacyInvoice()
 

@@ -52,10 +52,12 @@ What you have to do:
    there is no migration; Payload creates the collection and its unique index on `key` when it
    starts.
 
-   Without the migration the invoices collection does not work at all on Postgres and SQLite.
-   Creating an invoice fails with the database's error about the missing `billing_sequences`
-   table, and every read of invoices fails on the missing columns, the list in the admin panel
-   included.
+   Without the migration the plugin's collections do not work on Postgres and SQLite. Creating
+   an invoice fails with the database's error about the missing `billing_sequences` table, and
+   every read of invoices fails on the missing columns, the list in the admin panel included.
+   Reads of payments fail as well when they include the linked invoice (the default depth
+   does), and reads of refunds fail on the missing `refunds_tax_breakdown` table of the tax
+   migration below.
 
    On SQLite in development, the second start after the upgrade can fail once with
    `index payload_locked_documents_rels_order_idx already exists`. Payload 3.96.0 does this on
@@ -168,7 +170,12 @@ same requests to 0.16.0 and to this version on SQLite, Postgres and MongoDB, wit
 | Create with `taxAmount: null` | Stored `taxAmount: null` | Stored `taxAmount: 0`. `amount` is the same |
 | Update with `taxAmount: null` | Stored `taxAmount: null`, `amount` without tax | Stored `taxAmount: 0`, `amount` without tax |
 | Any update of an invoice stored with `taxAmount: null` | Stays `null` | Becomes `0`. `amount` is the same |
-| `taxAmount` or `discountAmount` that is text (`'abc'`) | Stored as an empty field on SQLite and Postgres (the tax or discount was dropped from `amount`), 500 on MongoDB | 400 on the field |
+| `taxAmount` or `discountAmount` that is text which is no number (`'abc'`), or `NaN` through the Local API | On SQLite and Postgres: 201 or 200, and "not a number" (`NaN`) was stored in the column. REST showed the field as `null`, and the figure counted as 0 in `amount`. 500 on MongoDB | 400 on the field. For invoices that were stored this way, see "Invoices with a figure that is not a number" below |
+| Text that starts with a number in a figure, a `quantity` or a `taxRate`: `'1,000'`, `'12,5'`, `'12abc'`, `' 12 '`, `'1e3'`, `'0x10'`. Also in the `amount` of a payment or refund | Stored as the number the text starts with: 1, 12, 12, 12, 1000, 0. In a calculated field (`subtotal`, `amount`, `totalAmount`, `taxBreakdown`) any text was ignored | 400 on the field. Text is taken for a number only when all of it is one: digits, with an optional minus sign in front and an optional decimal part (`'12'`, `'9.975'`) |
+| `items` that is a number (`items: 5`) | Stored an invoice without lines and without `subtotal` and `amount`; on an update the lines were deleted and the totals kept (SQLite, Postgres). 500 on MongoDB | 400 on `items` |
+| A line whose row `id` another invoice's line has, or two lines with one `id` | SQLite: 500, and an updated invoice was left without lines. Postgres: 400. MongoDB: stored | 400 on `items.<n>.id` on SQLite and Postgres, nothing changed. MongoDB: one `id` on two lines of a request is refused with 400; an `id` of another invoice's line is stored as before, which is harmless there |
+| A line with a `taxRate` or `taxCategory` key | The key was dropped: the field did not exist | The line is taxed at that rate, see "Other changes" |
+| `amount: 'abc'` on a payment or a refund | 400, Payload's `ValidationError` | 400, an `APIError` from the plugin (`amount must be a number. The text "abc" is not taken for one: ...`). The field is in `data.errors[].path` as before |
 | A fraction in `quantity`, `unitAmount`, `discountAmount` or `taxAmount` | Stored, with fractional totals | 400 on the field |
 | A negative `taxAmount` | Stored, subtracted from `amount` | 400 on `taxAmount` |
 | A `quantity` below 1, a negative `unitAmount` or `discountAmount` | 400, Payload's `ValidationError` ("The following field is invalid: Discount Amount") | 400, an `APIError` from the plugin ("discountAmount must be a whole number from 0 to 9007199254740991"). The field is in `data.errors[].path` as before |
@@ -183,15 +190,21 @@ do:
 
 - Round amounts in your own code before you send them (`Math.round(price * 100)`), and send
   numbers, not text. A calculation that can yield `NaN` now fails the request with status 400
-  where it used to store an invoice without that figure.
+  where it used to store the invoice with "not a number" as that figure.
+- If a form or an import sends amounts as text, check its format. `'1,000'` and `'12,50'` were
+  stored as 1 and 12 and are refused now; convert them to numbers yourself.
 - If you used a negative `taxAmount` to lower a total, use `discountAmount`.
 - If you catch Payload's `ValidationError` for `quantity`, `unitAmount` or `discountAmount`, or
-  match on its text, use the status and `data.errors[].path` instead: the error is the plugin's
-  `APIError` now, raised before Payload's own validation runs.
+  for the `amount` of a payment or refund, or match on its text, use the status and
+  `data.errors[].path` instead: the error is the plugin's `APIError` now, raised before
+  Payload's own validation runs.
 - Invoices that 0.16.0 stored with a fraction or a negative tax amount are not touched. They can
-  be read, paid and have their status changed. The first update that changes a line, the
-  discount or the tax is refused until the old figure is corrected in the same request. To find
-  them on Postgres or SQLite:
+  be read and have their status changed, and a payment that succeeds marks them paid. The first
+  update that changes a figure of a line, the discount or the tax is refused until the old
+  figure is corrected in the same request. Two things do not work for them, in 0.16.0 and now:
+  a payment needs a whole `amount`, so no payment can be created for an invoice whose `amount`
+  has a fraction, and Payload's duplicate of such an invoice is refused with 400, because the
+  copy is a new invoice. To find them on Postgres or SQLite:
 
   ```sql
   SELECT id, number FROM invoices
@@ -200,6 +213,62 @@ do:
      OR id IN (SELECT _parent_id FROM invoices_items
                WHERE quantity <> round(quantity) OR unit_amount <> round(unit_amount));
   ```
+
+  This statement does not list the invoices of the next section on Postgres, where a comparison
+  with "not a number" is never true.
+
+**Invoices with a figure that is not a number.** On SQLite and Postgres, 0.16.0 answered a
+`taxAmount` or `discountAmount` of `'abc'` (or `NaN` through the Local API) with success and
+stored "not a number" in the column: the numeric value `NaN` on Postgres, the text `NaN` on
+SQLite. It left that figure out of `amount`, so the stored `amount` is the one of an invoice
+with 0 there. REST shows the field as `null`; the Local API returns `NaN`. MongoDB refused
+these requests.
+
+What this version does with such an invoice:
+
+- The figure counts as 0, as it did in 0.16.0's `amount`. The invoice can be read, edited, have
+  its status changed, and a payment that succeeds marks it paid.
+- The first update of the invoice, whatever it changes, stores 0 in place of the unreadable
+  figure. `amount` stays the same unless that update changes a figure.
+- In the database the value stays `NaN` until the invoice is updated. A `SUM` over the column
+  gives `NaN` on Postgres.
+
+To find them:
+
+```sql
+SELECT id, number FROM invoices WHERE tax_amount = 'NaN' OR discount_amount = 'NaN';
+```
+
+To repair all of them at once, run the upgrade step `repairUnreadableInvoiceFigures`. It writes 0
+into every unreadable `taxAmount` and `discountAmount` and changes nothing else: no total moves,
+no hook runs, `updatedAt` stays. When Payload starts and such invoices exist, the plugin logs
+one warning that names the step; it never runs it by itself. From a migration file
+(`pnpm payload migrate:create repair_invoice_figures`, then replace its content):
+
+```typescript
+import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
+
+import { repairUnreadableInvoiceFigures } from '@xtr-dev/payload-billing'
+
+export async function up({ payload }: MigrateUpArgs): Promise<void> {
+  const repaired = await repairUnreadableInvoiceFigures.run(payload)
+  payload.logger.info(`Repaired ${repaired} invoice(s) with a figure that was not a number`)
+}
+
+export async function down(_args: MigrateDownArgs): Promise<void> {
+  // The unreadable values carried no information, so there is nothing to put back.
+}
+```
+
+Or from a script: `await repairUnreadableInvoiceFigures.check(payload)` returns how many
+invoices still need it, `await repairUnreadableInvoiceFigures.run(payload)` how many it changed.
+Running it twice is harmless; the second run returns 0. It may run while instances of 0.16.0
+are still up, but those can store new unreadable figures, so run it once more when they are
+gone. If you know the figure that was meant, send it in an update of the invoice instead
+(`taxAmount: 2100`); that is an ordinary update and recalculates `amount`.
+
+An invoice that 0.16.0 stored without lines (`items: 5`) has no `subtotal` and `amount`. It can be
+read; an update has to give it at least one line.
 
 Other changes:
 
@@ -213,6 +282,10 @@ Other changes:
   before, and the field keeps its default of 0 in the schema. The plugin sets the 0 itself, in
   its `beforeValidate` hook: a `beforeValidate` hook of your own that runs before the plugin's
   sees `null` where it saw `0`.
+- **A `taxRate` or `taxCategory` that your code already sent on a line is used now.** 0.16.0 had
+  no such fields and dropped the keys. If a line carries `taxRate: 21` from your own data model,
+  the invoice now gets 21% tax on that line on top of what you calculated yourself. Remove the
+  key, or stop passing your own `taxAmount`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
   the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate. When you add
   rates to an existing invoice without sending `taxAmount`, the plugin calculates the tax and
@@ -224,6 +297,13 @@ Other changes:
   [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
 - **The `amount` of a refund cannot be changed after the refund is created.** An update with
   another amount is refused with status 400. Cancel the refund or record a second one.
+- **Refunds of one payment that are created at the same moment are stored one after another**
+  when the payment has an invoice, so that each split counts the refunds before it. On Postgres
+  the second waits for the first to commit. On MongoDB as a replica set the second is ended by
+  the database: `refundPayment` and the plugin's own recording of provider refunds try again by
+  themselves, a `payload.create` or REST request of your own gets status 503 and can be sent
+  again, and the payment's `updatedAt` moves when a refund of it is created. See
+  [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
 - **`calculateInvoiceTotals` and `calculateRefundTax` are new exports**; nothing to change.
 
 ### Breaking: `MollieProviderConfig` is exported from `/mollie` only

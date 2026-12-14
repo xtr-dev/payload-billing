@@ -27,6 +27,7 @@ import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
+import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
@@ -534,6 +535,8 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         },
       ],
       beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
+      // Text in `amount` is judged as the caller sent it, before Payload reads it as a number.
+      beforeOperation: [refuseNumberTextHook(['amount'])],
     },
     timestamps: true,
   }

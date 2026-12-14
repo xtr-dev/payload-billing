@@ -192,6 +192,26 @@ describe('a payment that is not for the amount of the invoice', () => {
   })
 })
 
+describe('an invoice that was lowered after it was paid', () => {
+  // Nothing locks a paid invoice, so the payment can end up above the invoice's amount. What
+  // it paid on top carries no tax, and the refunds together still return the invoice's tax.
+  test.each([
+    ['one tax figure of the host, no rates', { items: [{ description: 'A', quantity: 1, unitAmount: 10000 }], taxAmount: 2100 }, { items: [{ description: 'A', quantity: 1, unitAmount: 5000 }], taxAmount: 1050 }],
+    ['a tax figure of the host over rated lines', { items: [{ description: 'A', quantity: 1, taxCategory: 'high', unitAmount: 10000 }], taxAmount: 2100 }, { items: [{ description: 'A', quantity: 1, taxCategory: 'high', unitAmount: 5000 }], taxAmount: 1050 }],
+    ['rated lines', { items: [{ description: 'A', quantity: 1, taxCategory: 'high', unitAmount: 10000 }] }, { items: [{ description: 'A', quantity: 1, taxCategory: 'high', unitAmount: 5000 }] }],
+  ])('%s: two refunds of half the payment each return the tax of the invoice', async (_name, before, after) => {
+    const { invoice, payment } = await paid(before)
+    expect(payment.amount).toBe(12100)
+    const lowered = (await payload.update({ id: invoice.id, collection: 'invoices', data: after as never })) as unknown as Invoice
+    expect([lowered.amount, lowered.taxAmount]).toEqual([6050, 1050])
+
+    const first = await record(payment, 6050)
+    const second = await record(payment, 6050)
+
+    expect([first.taxAmount, second.taxAmount]).toEqual([525, 525])
+  })
+})
+
 describe('a refund the provider reports beyond what is left', () => {
   test('is stored, and carries the tax that is left and no more', async () => {
     const { payment } = await paid(threeRates)

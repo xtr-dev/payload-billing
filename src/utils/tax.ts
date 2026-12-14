@@ -441,12 +441,15 @@ const clamp = (value: bigint, max: bigint): bigint => (value < 0n ? 0n : value >
  * first refund of a payment that paid the invoice exactly is therefore split in the proportions
  * of the invoice, and the refund that returns the last of the payment gets exactly what is
  * left in every row: no cent is lost or made between the invoice and its refunds, however many
- * refunds there are. A row never goes below zero, so the refunds never return more tax than the
- * invoice has. An amount refunded beyond what the payment has left carries no tax; the hooks
+ * refunds there are. A row never goes below zero, so the splits this function makes never
+ * return more tax than the invoice has (a split the caller of the refunds collection supplies
+ * is only held to the refund's own amount). An amount refunded beyond what the payment has left carries no tax; the hooks
  * do not refuse such a refund when a provider reported it, so it has to be split too.
  *
- * An earlier refund counts with the split stored on it. One without a split (stored before
- * refunds had one) counts as if it had been split by this function at the time.
+ * An earlier refund counts with the split stored on it: its rows when it has rows, and
+ * otherwise its amount divided the way this function divides a refund, with the tax figure
+ * stored on it. One without a split (stored before refunds had one) counts as if it had been
+ * split by this function at the time.
  *
  * Without a breakdown on the invoice (no rates, or a tax total the host supplied) the same is
  * done with the invoice's one tax figure, and the result has no rows.
@@ -531,13 +534,25 @@ export const calculateRefundTax = (
         attributed += gross
       }
       untaxedLeft = clamp(untaxedLeft - (amount - attributed), untaxedLeft)
-    } else if (!hasRows && typeof earlier.taxAmount === 'number') {
-      const gross = clamp(amount, left[0].gross)
-      left[0].gross -= gross
-      left[0].tax = clamp(left[0].tax - stored(earlier.taxAmount), left[0].gross)
-      untaxedLeft = clamp(untaxedLeft - (amount - gross), untaxedLeft)
     } else {
-      take(amount)
+      // No rows to go by: the refund's amount is taken the way this function divides a
+      // refund, over what every row and the untaxed part had left at the time. Charging the
+      // whole amount to the rows instead would leave too little taxed amount for the later
+      // refunds whenever the payment paid more than the invoice.
+      const taxBefore = left.map((share) => share.tax)
+      const replayed = take(amount)
+      if (typeof earlier.taxAmount === 'number') {
+        // The tax is the figure stored on the refund, which the host may have supplied. For
+        // a split this function made it is the figure `take` has just arrived at again. It
+        // is spread over the rows as `take` spread its own tax, or over the tax the rows
+        // had left when `take` found none.
+        const replayedTax = replayed.map((share) => share.tax)
+        const weights = replayedTax.some((tax) => tax > 0n) ? replayedTax : taxBefore
+        const storedTax = allocateExact(stored(earlier.taxAmount), weights)
+        left.forEach((share, index) => {
+          share.tax = clamp(taxBefore[index] - storedTax[index], share.gross)
+        })
+      }
     }
   })
 

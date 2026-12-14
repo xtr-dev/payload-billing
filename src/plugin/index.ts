@@ -6,6 +6,7 @@ import { createSingleton } from './singleton'
 import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/types'
 import { createContextLogger } from '../utils/logger'
+import { warnAboutPendingUpgradeSteps } from '../upgrade'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
 
@@ -98,6 +99,9 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
         `Could not check whether the database has transactions: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
+    // One-off data changes this version asks for after an upgrade are only announced here;
+    // the host runs them (see `UpgradeStep`).
+    await warnAboutPendingUpgradeSteps(payload)
     await Promise.all((pluginConfig.providers || [])
       .filter(provider => provider?.onInit)
       .map(provider => provider?.onInit!(payload)))

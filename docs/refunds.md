@@ -155,7 +155,9 @@ A refund stores how much of its `amount` is tax:
 
 The plugin fills both when the refund is created, from the invoice that the refunded payment is
 linked to. The refunds of a payment together return exactly the tax that the payment paid, per
-rate, in however many parts the payment is refunded.
+rate, in however many parts the payment is refunded. For refunds that are created at the same
+moment this depends on the database, see
+[Refunds created at the same moment](#refunds-created-at-the-same-moment).
 
 - **The invoice has a breakdown.** The refund is spread over the invoice's rates in proportion to
   what each rate has left after the earlier refunds of the payment, in whole cents that add up to
@@ -195,14 +197,39 @@ status 400 and the field in the error:
 - a row's `rate` that is not a percentage from 0 to 100 with at most four decimals;
 - rows whose `taxAmount` do not add up to the refund's `taxAmount` (with rows and no `taxAmount`,
   the plugin fills in their sum);
-- a `taxAmount` above the refund's `amount`, or rows that add up to more than it.
+- a `taxAmount` above the refund's `amount`, or rows that add up to more than it;
+- a `taxBreakdown` that is not a list of rows;
+- text in one of these figures that is not a plain number (`"1,5"`), as for
+  [the amounts of an invoice](./invoices.md#amounts).
 
-A later refund of the same payment counts yours with the split you gave it.
+Your split is not compared with the invoice: a `taxAmount` above the tax the invoice has is
+stored as you pass it.
+
+A later refund of the same payment counts yours with the split you gave it: with your rows when
+you passed rows, and otherwise with your `taxAmount`, divided over the invoice's rates the way
+the plugin would have divided that refund itself. A row never goes below zero, so later refunds
+carry no tax once yours have taken all of it.
 `refundPayment` takes no tax arguments; a refund it creates always follows the invoice.
 
 The plugin settles the split when the refund is created and does not change it afterwards, and
 the `amount` it belongs to cannot be changed. You can still correct `taxAmount` and
 `taxBreakdown` in an update; they are checked in the same way.
+
+### Refunds created at the same moment
+
+A refund's split is what is left after the earlier refunds, so two refunds of one payment must
+not be calculated at the same moment: each would miss the other, both would be split as the
+first refund, and together they would return more tax than the invoice has. The plugin keeps
+them apart while it creates a refund of a payment that has an invoice. How depends on the
+database:
+
+| Database | Two refunds of one payment at the same moment |
+|---|---|
+| Postgres | The second waits until the first is committed, also when another server handles it, and counts it. The plugin locks the payment's row for that time; reads of the payment are not held up |
+| MongoDB as a replica set | MongoDB ends the second request's transaction, on whichever server it runs. `refundPayment`, `processRefund`, the sweeps and the webhook's refund sync then try again by themselves. A `payload.create` or REST request of your own is answered with status 503 and "Another refund of this payment was being stored at the same moment. Try again."; nothing of it is stored. To make the two collide, creating a refund writes the payment's `updatedAt` |
+| SQLite, and MongoDB without a replica set | Within one server process the refunds of a payment take turns: the second starts when the first is stored. If the first fails after its split was calculated, the second waits 5 seconds at most. Two server processes on one database are not kept apart; there the two refunds can still both be split as the first |
+
+A split you supply yourself is stored as you pass it and takes no part in this.
 
 `calculateRefundTax`, exported from the main entry, is the same calculation without a database:
 
@@ -414,5 +441,8 @@ calls with one idempotency key all return the same refund, and a provider's answ
 when another refund of the payment settles at that moment.
 
 Your own writes are not retried: a `payload.update` on a payment or refund, or a refund recorded
-with `payload.create` as `succeeded`, can fail with a write conflict. Repeat the request. Creating
-a refund as `pending` or `processing` does not write to its payment and does not collide.
+with `payload.create`, can fail with a write conflict. Repeat the request. Creating a refund of a
+payment that has an invoice writes to that payment in every status (see
+[Refunds created at the same moment](#refunds-created-at-the-same-moment)) and is answered with
+status 503 when it collides; creating a `pending` or `processing` refund of a payment without an
+invoice does not write to the payment and does not collide.

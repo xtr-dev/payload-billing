@@ -8,7 +8,7 @@ import { buildConfig, configToJSONSchema, getPayload } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { billingPlugin } from '../src/plugin'
-import { generateInvoiceNumber } from '../src/utils/invoiceNumber'
+import { assertIssuableDate, generateInvoiceNumber, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 vi.mock('../src/utils/invoiceNumber', async (importOriginal) => {
@@ -174,5 +174,40 @@ describe('generateInvoiceNumber', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('the date of issue a caller of the API may choose, around New Year', () => {
+  const numbering = resolveInvoiceNumbering({})!
+  // Six in the morning of 1 January 2027 in UTC, the configured time zone.
+  const now = new Date('2027-01-01T06:00:00.000Z')
+  const check = (date: string, options = numbering) => () => assertIssuableDate(new Date(date), options, now)
+
+  test('accepts "today" of a user who is still in the old year: a moment of the last 24 hours', () => {
+    // Noon of 31 December in Honolulu, which is where the admin panel's date field puts "today".
+    expect(check('2026-12-31T22:00:00.000Z')).not.toThrow()
+    expect(check('2026-12-31T06:00:01.000Z')).not.toThrow()
+  })
+
+  test('refuses an older date of last year, and every date of a year that has not begun', () => {
+    expect(check('2026-12-31T05:59:59.000Z')).toThrow('must be in the current year (2027)')
+    expect(check('2026-06-15T12:00:00.000Z')).toThrow('must be in the current year (2027)')
+    // New Year's Eve, a user east of the configured time zone: next year is not opened early.
+    const eve = new Date('2026-12-31T20:00:00.000Z')
+    expect(() => assertIssuableDate(new Date('2027-01-01T00:30:00.000Z'), numbering, eve)).toThrow(
+      'must be in the current year (2026)',
+    )
+    expect(check('2027-01-02T06:00:01.000Z')).toThrow('cannot be later than today')
+  })
+
+  test('reads the year in the configured time zone', () => {
+    const amsterdam = resolveInvoiceNumbering({ timeZone: 'Europe/Amsterdam' })!
+    // 23:30 UTC on 31 December is 2027 in Amsterdam, and it is at that moment.
+    const beforeMidnightUtc = new Date('2026-12-31T23:30:00.000Z')
+    expect(() => assertIssuableDate(new Date('2026-12-31T23:20:00.000Z'), amsterdam, beforeMidnightUtc)).not.toThrow()
+    expect(() => assertIssuableDate(new Date('2026-12-31T23:20:00.000Z'), numbering, beforeMidnightUtc)).not.toThrow()
+    expect(() => assertIssuableDate(new Date('2026-06-01T00:00:00.000Z'), amsterdam, beforeMidnightUtc)).toThrow(
+      'must be in the current year (2027)',
+    )
   })
 })

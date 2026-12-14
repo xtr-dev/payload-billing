@@ -3,10 +3,10 @@ import type { PayloadRequest } from 'payload'
 import type { BillingPluginConfig, InvoiceNumberConfig, InvoiceNumberSeriesArgs } from '../plugin/config'
 import type { Invoice } from '../plugin/types/index'
 
-import { getTransactionID, runAfterCommit } from '@xtr-dev/payload-tx'
+import { getTransactionID } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
-import { nextSequenceValue, raiseSequenceValue } from './sequence'
+import { nextSequenceValue, raiseSequenceValue, runAfterRollback } from './sequence'
 
 /**
  * How many numbers the invoices hook tries before it stores the invoice with the last one it
@@ -177,10 +177,11 @@ export const yearInTimeZone = (date: Date, timeZone: string): number =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }).format(date))
 
 /**
- * How far ahead of the clock a date of issue from a caller may lie, in milliseconds. A day,
- * because the admin panel's date field stores the chosen day at noon in the browser's time
- * zone: "today", picked in the morning or from a time zone ahead of the server, lies hours in
- * the future. Anything later is an invoice issued on a day that has not come.
+ * How far from the clock "today" can lie for a caller, in milliseconds. A day, because the
+ * admin panel's date field stores the chosen day at noon in the browser's time zone: "today"
+ * is up to twelve hours before or after the moment it is picked. Ahead of the clock, anything
+ * later is an invoice issued on a day that has not come. Behind it, this is how long a date
+ * may fall in the year that has just ended (see {@link assertIssuableDate}).
  */
 const ISSUED_AT_TOLERANCE_MS = 24 * 60 * 60_000
 
@@ -194,12 +195,23 @@ const ISSUED_AT_TOLERANCE_MS = 24 * 60 * 60_000
  * (when the series start again each year) and not after today. The host's own code, which
  * calls the Local API with `overrideAccess` on, is not limited: that is how invoices of
  * earlier years are imported.
+ *
+ * One date outside the current year is accepted: one of the last 24 hours. Around New Year a
+ * user west of the configured time zone is still in the old year, and "today" in the admin
+ * panel is then a moment of last year, a few hours ago. That invoice joins last year's
+ * series, which is the series of its date. The other direction is not opened: a moment of the
+ * next year, however near, would hand out that year's first numbers before it has begun.
  */
 export const assertIssuableDate = (date: Date, numbering: InvoiceNumbering, now = new Date()): void => {
   if (date.getTime() > now.getTime() + ISSUED_AT_TOLERANCE_MS) {
     throw refusal('The date of issue cannot be later than today', { path: 'issuedAt' })
   }
-  if (numbering.reset === 'yearly' && yearInTimeZone(date, numbering.timeZone) !== yearInTimeZone(now, numbering.timeZone)) {
+  const justPassed = date.getTime() <= now.getTime() && date.getTime() >= now.getTime() - ISSUED_AT_TOLERANCE_MS
+  if (
+    numbering.reset === 'yearly' &&
+    !justPassed &&
+    yearInTimeZone(date, numbering.timeZone) !== yearInTimeZone(now, numbering.timeZone)
+  ) {
     throw refusal(
       `The date of issue must be in the current year (${yearInTimeZone(now, numbering.timeZone)}): it decides which number series the invoice joins`,
       { path: 'issuedAt' },
@@ -210,16 +222,30 @@ export const assertIssuableDate = (date: Date, numbering: InvoiceNumbering, now 
 /**
  * How many numbers in a row one request steps over when they turn out to be in use, before it
  * stops. A number from the series can only be taken by an invoice that was given it explicitly
- * (or that an older system left behind), and the counter steps over those. Stepping costs
- * lookups, so a request does not go on forever: once it has passed this many it is refused,
- * the steps it took are kept, and the next request continues from there.
+ * (or that an older system left behind), and the counter steps over those. A run of this
+ * length costs a few dozen lookups, which a request can afford; the limit is there for what
+ * has no end, such as a `format` that returns the same few numbers for every sequence. Once a
+ * request has passed this many it is refused, the steps it took are kept, and the next
+ * request continues from there.
  *
- * @internal Exported for dev/invoice-number-series.spec.ts; not part of the package's API.
  */
-export const INVOICE_NUMBER_SKIP_LIMIT = 1000
+const INVOICE_NUMBER_SKIP_LIMIT = 10_000
 
-/** How many of the following numbers are looked up at once after one was found in use. */
+/**
+ * The step limit in use. An object, so that the tests can lower it for a describe block and
+ * reach the refusal without storing ten thousand invoices first.
+ *
+ * @internal Exported for dev/invoice-number-integrity.spec.ts; not part of the package's API.
+ */
+export const invoiceNumberSteps = { limit: INVOICE_NUMBER_SKIP_LIMIT }
+
+/**
+ * How many of the following numbers are looked up at once after one was found in use: a
+ * hundred after the first, and more after each run that filled its lookup, because numbers in
+ * use tend to come in long runs (an import, or the invoices an older version numbered).
+ */
 const SKIP_LOOKAHEAD = 100
+const SKIP_LOOKAHEAD_MAX = 1000
 
 interface DrawInvoiceNumberArgs {
   /** The invoice's date of issue; decides the year and with it the series. */
@@ -241,9 +267,10 @@ interface DrawInvoiceNumberArgs {
  * create starts after them.
  *
  * After {@link INVOICE_NUMBER_SKIP_LIMIT} steps or more the request is refused with a 409. Its
- * transaction is rolled back, and the counter with it, so the steps are written again on their
- * own afterwards: every create makes progress, and a series that starts inside a long range of
- * used numbers is passed in a few requests instead of blocking for good.
+ * transaction is rolled back, and the counter with it (also the counter's creation, when this
+ * was the first draw of the series), so the steps are written again on their own before the
+ * refusal reaches the caller: every request makes progress, and the next one continues after
+ * the numbers this one looked at.
  */
 export async function drawInvoiceNumber(
   req: PayloadRequest,
@@ -272,7 +299,8 @@ export async function drawInvoiceNumber(
   // after the numbers found in use.
   let floor = startAt
   let lastSequence = startAt
-  while (inUse.length < INVOICE_NUMBER_SKIP_LIMIT) {
+  let lookahead = SKIP_LOOKAHEAD
+  while (inUse.length < invoiceNumberSteps.limit) {
     const sequence = await nextSequenceValue(req, { collection: sequencesSlug, key, startAt: floor })
     const number = await numberOf(sequence)
     if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {
@@ -283,7 +311,7 @@ export async function drawInvoiceNumber(
     // that follow are looked up together, and the counter then jumps over the whole run in
     // one step instead of asking the database twice per number.
     const ahead: string[] = []
-    for (let offset = 1; offset <= SKIP_LOOKAHEAD; offset += 1) {
+    for (let offset = 1; offset <= lookahead; offset += 1) {
       ahead.push(await numberOf(sequence + offset))
     }
     if (ahead[0] === number) {
@@ -294,7 +322,7 @@ export async function drawInvoiceNumber(
     const { docs } = await payload.find({
       collection: invoicesSlug as never,
       depth: 0,
-      limit: SKIP_LOOKAHEAD,
+      limit: lookahead,
       overrideAccess: true,
       pagination: false,
       req,
@@ -310,6 +338,9 @@ export async function drawInvoiceNumber(
     inUse.push(number, ...ahead.slice(0, run))
     lastSequence = sequence + run
     floor = lastSequence + 1
+    if (run === ahead.length) {
+      lookahead = Math.min(lookahead * 2, SKIP_LOOKAHEAD_MAX)
+    }
   }
 
   /**
@@ -320,13 +351,18 @@ export async function drawInvoiceNumber(
    */
   const keepSteps = async () => {
     try {
-      const { totalDocs } = await payload.count({
-        collection: invoicesSlug as never,
-        overrideAccess: true,
-        trash: true,
-        where: { number: { in: inUse } },
-      })
-      if (totalDocs === inUse.length) {
+      // Counted in parts: a database limits how many values one statement can carry.
+      let stored = 0
+      for (let from = 0; from < inUse.length; from += SKIP_LOOKAHEAD_MAX) {
+        const { totalDocs } = await payload.count({
+          collection: invoicesSlug as never,
+          overrideAccess: true,
+          trash: true,
+          where: { number: { in: inUse.slice(from, from + SKIP_LOOKAHEAD_MAX) } },
+        })
+        stored += totalDocs
+      }
+      if (stored === inUse.length) {
         await raiseSequenceValue(payload, { collection: sequencesSlug, key, value: lastSequence })
       }
     } catch (error) {
@@ -335,8 +371,10 @@ export async function drawInvoiceNumber(
   }
   const transactionID = await getTransactionID(payload, req)
   if (transactionID !== undefined) {
-    // Never runs after a commit: this request is refused below, which rolls it back.
-    runAfterCommit(payload, transactionID, () => Promise.resolve(), () => void keepSteps())
+    // This request is refused below, which rolls its transaction back. The steps are stored
+    // after that and before the refusal reaches the caller, so a request that follows the 409
+    // finds the series moved.
+    runAfterRollback(payload, transactionID, keepSteps)
   } else {
     // Without a transaction the draws above are stored already. What is missing is the run
     // that the last lookup found, which only the next draw would have stepped over.

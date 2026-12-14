@@ -32,3 +32,21 @@ export function isTransientTransactionError(error: unknown): boolean {
 export const TRANSIENT_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400]
 
 export const wait = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
+
+/**
+ * The answer to a REST request on an invoice that MongoDB ended because another request wrote
+ * the same invoice at the same moment (see `isTransientTransactionError`). Payload would answer it with a 500 and "Something went
+ * wrong", which tells the caller nothing; nothing of the request was stored, so sending it
+ * again is safe, and a 503 says so. `undefined` for every other error, which leaves Payload's
+ * own answer as it is.
+ */
+export const writeConflictAnswer = (error: unknown): { response: { errors: { message: string }[] }; status: number } | undefined => {
+  // An error the plugin raised on purpose already carries its own status and message.
+  if (!isTransientTransactionError(error) || typeof (error as { status?: unknown }).status === 'number') {
+    return undefined
+  }
+  return {
+    response: { errors: [{ message: 'Another request changed this invoice at the same moment. Try again.' }] },
+    status: 503,
+  }
+}

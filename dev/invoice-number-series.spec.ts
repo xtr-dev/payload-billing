@@ -87,14 +87,15 @@ const counters = async (payload: Payload) => {
   const { docs } = await payload.find({ collection: 'billing-sequences' as never, limit: 100, pagination: false })
   return Object.fromEntries(
     (docs as unknown as { key: string; value: number }[])
-      // On MongoDB the collection also holds the lock document that makes requests take turns.
-      .filter((doc) => !doc.key.startsWith('lock:'))
       .map((doc) => [doc.key, doc.value]),
   )
 }
 
 const year = new Date().getUTCFullYear()
 const usesTransactions = testUsesTransactions()
+// A number goes back to the series with a failed create only where the counter is part of the
+// request's transaction: on SQL. On MongoDB the counter is written outside of transactions.
+const givesNumbersBack = usesTransactions && testAdapterName() !== 'mongodb'
 
 describe('consecutive invoice numbers (default options)', () => {
   let payload: Payload
@@ -150,23 +151,23 @@ describe('consecutive invoice numbers (default options)', () => {
     expect((await create(payload)).number).toBe(`INV-${year}-0033`)
   })
 
-  // Where the request runs in a transaction the counter is rolled back with the invoice. Where
-  // it does not (SQLite by default, MongoDB without a replica set), the counter's statement has
-  // committed on its own by the time the create fails, and the number is used up.
+  // On SQL with transactions the counter is rolled back with the invoice. Elsewhere (SQLite by
+  // default, MongoDB always) the counter's statement has committed on its own by the time the
+  // create fails, and the number is used up.
   test(
-    usesTransactions
+    givesNumbersBack
       ? 'gives the number back when the create fails'
-      : 'uses the number up when the create fails, on a database without transactions',
+      : 'uses the number up when the create fails, on SQLite without transactions and on MongoDB',
     async () => {
       await expect(create(payload, { notes: 'fail' })).rejects.toThrow('host hook failed')
       await expect(create(second, { notes: 'fail' })).rejects.toThrow('host hook failed')
 
       const next = await create(payload)
-      expect(next.number).toBe(usesTransactions ? `INV-${year}-0034` : `INV-${year}-0036`)
+      expect(next.number).toBe(givesNumbersBack ? `INV-${year}-0034` : `INV-${year}-0036`)
     },
   )
 
-  test.runIf(usesTransactions)('leaves no gap when failing and succeeding creates run at once', async () => {
+  test.runIf(givesNumbersBack)('leaves no gap when failing and succeeding creates run at once', async () => {
     const results = await Promise.allSettled(
       Array.from({ length: 20 }, (_, index) =>
         create(index % 2 === 0 ? payload : second, index % 4 === 0 ? { notes: 'fail' } : {}),
@@ -178,9 +179,33 @@ describe('consecutive invoice numbers (default options)', () => {
     expect(stored.sort((a, b) => a - b)).toEqual(Array.from({ length: 15 }, (_, index) => index + 35))
   })
 
+  test.runIf(testAdapterName() === 'mongodb')(
+    'MongoDB: failing and succeeding creates at once all get different numbers, and each failure leaves one gap',
+    async () => {
+      const before = (await counters(payload))[`invoice:${year}`]!
+      const results = await Promise.allSettled(
+        Array.from({ length: 20 }, (_, index) =>
+          create(index % 2 === 0 ? payload : second, index % 4 === 0 ? { notes: 'fail' } : {}),
+        ),
+      )
+      const stored = results.flatMap((result) => (result.status === 'fulfilled' ? [sequenceOf(result.value.number)] : []))
+      // The five failures are the host hook's, not refusals of the series.
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          expect(String(result.reason)).toContain('host hook failed')
+        }
+      }
+
+      expect(stored).toHaveLength(15)
+      expect(new Set(stored).size).toBe(15)
+      expect(Math.min(...stored)).toBeGreaterThan(before)
+      // 20 draws for 15 invoices: the counter moved by 20.
+      expect((await counters(payload))[`invoice:${year}`]).toBe(before + 20)
+    },
+  )
+
   test('steps over 60 numbers in a row that explicit invoices took, and keeps the steps', async () => {
-    const { docs } = await payload.find({ collection: 'invoices', limit: 1, sort: '-createdAt' })
-    const last = sequenceOf((docs[0] as unknown as { number: string }).number)
+    const last = (await counters(payload))[`invoice:${year}`]!
     for (let offset = 1; offset <= 60; offset += 1) {
       await create(payload, { number: `INV-${year}-${String(last + offset).padStart(4, '0')}` })
     }

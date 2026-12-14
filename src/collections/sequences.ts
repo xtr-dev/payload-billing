@@ -13,10 +13,8 @@ import { defaults } from '../plugin/config'
  * through the database adapter, which no access rule governs. A host that has to move a
  * counter does so with the Local API (`overrideAccess` is its default) or in the database.
  *
- * On MongoDB with transactions the collection also holds the lock documents that make requests
- * take turns (`key` starts with `lock:`). Those are written with the MongoDB driver and have
- * fields that are not declared here (`lockedUntil`, `lockToken`); declaring them would add two
- * columns to the SQL databases, which never use them.
+ * Next to the counters the collection holds, for moments only, the marker of a draft invoice
+ * that a request is giving its number (`key` starts with `finalizing:`).
  */
 export function createSequencesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   return {

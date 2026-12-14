@@ -346,6 +346,7 @@ Invoices that 0.16.0 stored, and what their PDF does:
 | A fraction in `subtotal`, `taxAmount`, `discountAmount`, `amount`, a line's `unitAmount` or `totalAmount` | 422, `"subtotal" is 100.2, which is not a whole number of the currency's smallest unit`. Rounded one by one such figures do not add up on paper (`€1.00 + €0.00 = €1.01`), and the plugin does not choose which one to change. Correct the invoice and its PDF is rendered; the query above finds these invoices |
 | A fractional `quantity` with whole amounts | Rendered, with the quantity as stored, up to four decimals |
 | `amount` or `subtotal` empty (`null`) | 422, `"amount" is empty (null) in the stored invoice` |
+| `taxAmount` or `discountAmount` that is not a number (`NaN`), see "Invoices with a figure that is not a number" above | 422, `"taxAmount" is NaN (not a number), and the PDF needs a number there`, until the first update of the invoice or the upgrade step `repairUnreadableInvoiceFigures` has stored 0 there |
 | A negative `taxAmount` | Rendered as stored |
 
 A field that the requesting user may not read is reported differently from an empty one, as

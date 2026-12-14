@@ -139,9 +139,10 @@ is decided before any option function, template or hook runs.
 - **A field the PDF needs is empty or of the wrong type in the stored invoice.** The message says
   what is stored: `"amount" is empty (null) in the stored invoice`, `"taxAmount" is NaN (not a
   number)`, `"amount" is a text`. The same goes for `discountAmount`, a line's `totalAmount` and
-  the figures of `taxBreakdown` when they are present and not numbers. One empty field is
-  accepted: `taxAmount: null`, which version 0.16.0 stored for an invoice created without a tax
-  amount. Such an invoice is printed without a tax row.
+  the figures of `taxBreakdown` when they are present and not numbers. For a `taxAmount` or
+  `discountAmount` that 0.16.0 stored as `NaN`, [UPGRADING.md](../UPGRADING.md) has the step
+  that repairs them. One empty field is accepted: `taxAmount: null`, which version 0.16.0 stored
+  for an invoice created without a tax amount. Such an invoice is printed without a tax row.
 - **An amount is not a whole number of the currency's smallest unit**, for example a `subtotal` of
   `100.2` cents. Versions up to 0.16.0 stored such figures. A PDF prints whole units, and figures
   that are each rounded on their own do not add up: 3 × 33.4 with tax 0.4 would print as

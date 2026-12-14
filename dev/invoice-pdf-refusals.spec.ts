@@ -8,7 +8,7 @@
 // every database, because the endpoint reads the invoice with the collection's access rules.
 import type { CollectionConfig, Field, Payload } from 'payload'
 
-import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
+import { testAdapterName, testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { buildConfig, getPayload, handleEndpoints } from 'payload'
 import { extractText, getDocumentProxy } from 'unpdf'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -282,6 +282,22 @@ describe('an invoice whose stored figures are fractions', () => {
     expect(pdf.status).toBe(422)
     expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toMatch(
       /^This invoice cannot be rendered as a PDF: "taxAmount" is 0\.5, which is not a whole number of the currency's smallest unit\./,
+    )
+  })
+})
+
+// MongoDB cannot hold NaN in a number field, and 0.16.0 refused these requests there.
+describe.skipIf(testAdapterName() === 'mongodb')('an invoice that 0.16.0 stored with a figure that is not a number', () => {
+  test('gets a 422 that says so, not a PDF that prints NaN and not a 500', async () => {
+    const stored = await create({ ...invoiceData, items: [{ description: 'Old line', quantity: 2, unitAmount: 2800 }] })
+    // What 0.16.0 stored for `taxAmount: 'abc'` on SQLite and Postgres: "not a number" in the column.
+    await payload.db.updateOne({ id: stored.id, collection: 'invoices', data: { taxAmount: Number.NaN } })
+
+    const pdf = await get(`/invoices/${stored.id}/pdf`, adminToken)
+
+    expect(pdf.status).toBe(422)
+    expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toBe(
+      'This invoice cannot be rendered as a PDF: "taxAmount" is NaN (not a number), and the PDF needs a number there.',
     )
   })
 })

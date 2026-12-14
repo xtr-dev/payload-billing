@@ -28,6 +28,9 @@ const toDecimalText = (amount: number, digits: number): string => {
  */
 const printable = (text: string): string => text.split('\u202F').join('\u00A0')
 
+/** Matches a text that the default font, Roboto, has every glyph for: its three scripts, digits, punctuation and spaces. */
+const IN_DEFAULT_FONT = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\d\p{P}\p{Zs}]*$/u
+
 /**
  * The formatters for one invoice: its currency, the configured locale and time zone.
  *
@@ -35,15 +38,33 @@ const printable = (text: string): string => text.split('\u202F').join('\u00A0')
  * (`ar-EG` and `fa-IR` have digits of their own). The renderer asks for that when the document
  * is set in the default font, which has no other digits: every amount would print as a row of
  * empty boxes.
+ *
+ * Dates are then also written in the Gregorian calendar. Some locales count years in a calendar
+ * of their own (`fa-IR` writes 2026 as 1405, `th-TH` as 2569), and with Latin digits such a
+ * year reads as a mistake next to an invoice number that holds 2026. A host that sets a font
+ * of its own gets the locale's calendar with the locale's digits, and can still ask for the
+ * Gregorian one in the locale tag (`fa-IR-u-ca-gregory`).
+ *
+ * A date whose month name the default font cannot print is then written in numbers, in the
+ * locale's order: `2026/12/14` for `fa-IR` and `ja-JP`. The font has Latin, Greek and Cyrillic
+ * letters only, and a month in another script would print as a row of empty boxes that a PDF
+ * viewer draws wider than the text was measured, over the edge of the page.
  */
 export const createFormat = (currency: string, locale: string, timeZone: string, latinDigits: boolean): InvoicePdfFormat => {
   const digits = fractionDigits(currency)
   const numberingSystem = latinDigits ? { numberingSystem: 'latn' } : {}
   const money = new Intl.NumberFormat(locale, { ...numberingSystem, currency, style: 'currency' })
   const plain = new Intl.NumberFormat(locale, { ...numberingSystem, maximumFractionDigits: 4 })
-  const date = new Intl.DateTimeFormat(locale, { ...numberingSystem, dateStyle: 'medium', timeZone })
+  const calendar = latinDigits ? { calendar: 'gregory' } : {}
+  const date = new Intl.DateTimeFormat(locale, { ...numberingSystem, ...calendar, dateStyle: 'medium', timeZone })
+  const numericDate = new Intl.DateTimeFormat(locale, { ...numberingSystem, ...calendar, day: '2-digit', month: '2-digit', timeZone, year: 'numeric' })
+  const formatDate = (value: Date): string => {
+    const text = printable(date.format(value))
+    // The marks that set the direction of the text (U+200E, U+200F, U+061C) have no glyph either.
+    return latinDigits && !IN_DEFAULT_FONT.test(text) ? numericDate.format(value).replace(/\p{Cf}/gu, '') : text
+  }
   return {
-    date: (value) => (value ? printable(date.format(value)) : ''),
+    date: (value) => (value ? formatDate(value) : ''),
     label: (template, values) =>
       template.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
         Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : placeholder,
@@ -149,6 +170,7 @@ export const buildInvoiceView = ({ format, invoice, notes, seller }: BuildViewAr
     seller,
     status: invoice.status,
     subtotal: invoice.subtotal ?? 0,
+    // `null` is an invoice without a tax figure, as versions up to 0.16.0 could store one: no tax row is printed.
     taxAmount: invoice.taxAmount ?? 0,
     taxBreakdown,
     // An invoice whose tax total was set by the host has no breakdown, but its lines still

@@ -69,6 +69,13 @@ billingPlugin({
   }),
 })
 
+// Many requests at once
+billingPlugin({
+  invoicePdf: defineInvoicePdf({
+    queue: { waiting: 50 },
+  }),
+})
+
 // Seller details from a global
 billingPlugin({
   invoicePdf: defineInvoicePdf({

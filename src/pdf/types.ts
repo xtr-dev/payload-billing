@@ -267,9 +267,9 @@ export interface InvoicePdfConfig {
   /**
    * The download's file name, without `.pdf`. Default: `invoice-<number>`, which is also used
    * when the function returns something else than a string. Characters that cannot be in a
-   * file name are replaced, and the name is cut to 100 characters.
+   * file name are replaced, and the name is cut to 100 characters. The function may be async.
    */
-  filename?: (context: InvoicePdfContext) => string
+  filename?: (context: InvoicePdfContext) => Promise<string> | string
   /**
    * The font family of the document. Default `Roboto`, which pdfmake ships: Latin, Greek and
    * Cyrillic. For another script, add a family to `fonts` and name it here.
@@ -296,8 +296,9 @@ export interface InvoicePdfConfig {
    * endpoint answers 422 and `renderInvoicePdf` throws an `APIError` with that status, before
    * any option function, template or hook runs. A render is synchronous CPU work that blocks
    * the server for as long as it takes, and its time grows with the content; the limits bound
-   * it. They count the stored invoice and the text of the `notes` option, not what `seller`,
-   * `footer`, a template or a hook add.
+   * it. The totals count the stored invoice. The limits for one text also hold for each text
+   * of the `notes`, `seller` and `footer` options. What a template or a hook adds is not
+   * counted.
    */
   limits?: {
     /**
@@ -305,10 +306,26 @@ export interface InvoicePdfConfig {
      * the lines' descriptions, tax labels and reasons, and `customerNotes`. Default 200,000.
      */
     characters?: number
-    /** Characters of any one of those texts, and of the `notes` option's text. Default 20,000. */
+    /** Characters of any one of those texts, and of each text of the `notes`, `seller` and `footer` options. Default 20,000. */
     charactersPerText?: number
     /** Lines (`items`). Default 1000. */
     lines?: number
+    /**
+     * Words of all texts of the invoice together. Default 40,000.
+     *
+     * A word is a piece the renderer places on its own: a run of letters and digits. A line
+     * break counts as one, and so does every character that is neither a letter, a digit nor
+     * white space: a punctuation mark, a symbol, a Chinese, Japanese or Korean character. A run
+     * of more than 30 characters without a space (16 in a tax label, 24 in the invoice number)
+     * counts once per character, because it is printed broken wherever its column ends.
+     *
+     * The layout time of one text grows with the square of its words, which is why characters
+     * alone do not bound a render: 20,000 line breaks cost hundreds of times what 20,000
+     * characters of prose cost.
+     */
+    words?: number
+    /** Words of any one text, counted as for `words`. Default 4000; 20,000 characters of English are some 3,500. */
+    wordsPerText?: number
   }
   /**
    * BCP 47 locale for amounts, numbers and dates. Default `en`. Checked when Payload starts.
@@ -330,6 +347,24 @@ export interface InvoicePdfConfig {
   notes?: ((context: InvoicePdfContext) => null | Promise<null | string | undefined> | string | undefined) | string
   /** Default `A4`. */
   pageSize?: 'A4' | 'LETTER'
+  /**
+   * How many PDFs this server process renders at the same time, and how many requests may wait.
+   * A render is synchronous, so renders that are started together do not run in parallel: they
+   * finish together, late, and hold their memory together. The queue starts them one after the
+   * other and lets the process serve its other requests in between.
+   *
+   * Set on the plugin only; in the `overrides` of one render it has no effect.
+   */
+  queue?: {
+    /** Renders at the same time. Default 1. More than 1 gains nothing on one thread unless your hooks or template wait for something. */
+    concurrent?: number
+    /**
+     * Requests to the endpoint that may wait for a render, besides the ones being rendered.
+     * Default 10. A request that finds them all taken is answered 503 with a `Retry-After`
+     * header. `renderInvoicePdf` calls of your own code wait their turn without this limit.
+     */
+    waiting?: number
+  }
   /**
    * Who issues the invoices. An object, or a function for details kept elsewhere (a Payload
    * global, a tenant document). Without it the invoice has no seller block.

@@ -588,6 +588,30 @@ describe('calculateRefundTax', () => {
     })
   })
 
+  test('one tax figure and a payment above the invoice: the refunds still return all of the tax', () => {
+    // The payment paid 12100 for an invoice of 6050 with 1050 tax, so half of every refund
+    // comes out of what was paid on top and carries no tax. The second refund has to count
+    // the first one the same way: 3025 of it came out of the invoice, not all 6050.
+    const oneFigure = { amount: 6050, taxAmount: 1050, taxBreakdown: [] }
+    const first = calculateRefundTax(6050, oneFigure, { paymentAmount: 12100 })!
+    expect(first.taxAmount).toBe(525)
+    const second = calculateRefundTax(6050, oneFigure, {
+      earlierRefunds: [{ amount: 6050, taxAmount: first.taxAmount, taxBreakdown: [] }],
+      paymentAmount: 12100,
+    })!
+    expect(second.taxAmount).toBe(525)
+
+    // And in uneven parts, each stored split fed back as an earlier refund.
+    const earlierRefunds: { amount: number; taxAmount: number; taxBreakdown: never[] }[] = []
+    let returned = 0
+    for (const amount of [1, 4033, 17, 5000, 3049]) {
+      const split = calculateRefundTax(amount, oneFigure, { earlierRefunds: [...earlierRefunds], paymentAmount: 12100 })!
+      returned += split.taxAmount
+      earlierRefunds.push({ amount, taxAmount: split.taxAmount, taxBreakdown: [] })
+    }
+    expect(returned).toBe(1050)
+  })
+
   test('an earlier refund without a split counts as if it had been split at the time', () => {
     // 1000 of 6776 with 1176 tax: 173.55 → 174. The next 1000 gets what is left in proportion:
     // 1000 × (1176 − 174) / 5776 = 173.48 → 173.
@@ -604,6 +628,12 @@ describe('calculateRefundTax', () => {
     expect(calculateRefundTax(5776, unrated, { earlierRefunds: [{ amount: 1000, taxAmount: 0 }] })).toEqual({ taxAmount: 1176, taxBreakdown: [] })
     // The host recorded more tax than the invoice has: nothing is left, and nothing goes below zero.
     expect(calculateRefundTax(5776, unrated, { earlierRefunds: [{ amount: 1000, taxAmount: 5000 }] })).toEqual({ taxAmount: 0, taxBreakdown: [] })
+
+    // An invoice with rows, and a split of the host without rows: its tax figure still counts.
+    const rated = { amount: 12100, taxAmount: 2100, taxBreakdown: [{ netAmount: 10000, rate: 21, taxAmount: 2100 }] }
+    expect(calculateRefundTax(6050, rated, { earlierRefunds: [{ amount: 6050, taxAmount: 0 }] })!.taxAmount).toBe(2100)
+    expect(calculateRefundTax(6050, rated, { earlierRefunds: [{ amount: 6050, taxAmount: 1050 }] })!.taxAmount).toBe(1050)
+    expect(calculateRefundTax(6050, rated, { earlierRefunds: [{ amount: 6050, taxAmount: 2100 }] })!.taxAmount).toBe(0)
 
     // With rows: the host put a whole first refund of 1000 on the 21% row.
     const split = calculateRefundTax(invoice.amount - 1000, invoice, {

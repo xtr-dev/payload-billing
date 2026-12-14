@@ -364,21 +364,54 @@ keeps whole numbers apart, and SQLite cannot return such a value at all.
 Anything else is refused before the invoice is written, with status 400 and the field in the
 error (`items.0.quantity`, `discountAmount`, `amount`): a fraction such as `1.5`, text or an
 object where a number belongs, a negative amount, a figure above the maximum. Nothing is stored
-and nothing is rounded for you. Text that is a number, such as `"12"`, is the exception: Payload
-turns it into the number 12 before the check. The check is in the collection's hooks, so it holds on create and
-on update, for the Local API, REST and the admin panel alike.
+and nothing is rounded for you. The check is in the collection's hooks, so it holds on create
+and on update, by id and in bulk, for the Local API, REST, GraphQL and the admin panel alike.
+
+**Text in a number field** is taken for a number only when all of it is one: digits, with an
+optional minus sign in front and an optional decimal part. This holds for every number field
+of an invoice: the four above, a line's `taxRate`, and the calculated fields below.
+
+| Sent | Result |
+|---|---|
+| `"12"`, `"0012"`, `"9.975"` (for a rate) | The number 12, 12, 9.975, which then has to meet the field's rule |
+| `""` | An empty field |
+| `"1,000"`, `"12,5"`, `"12abc"`, `" 12 "`, `"1e3"`, `"0x10"`, `"+12"`, `"12."`, `".5"`, `"abc"` | 400 on the field |
+
+Payload on its own reads text in a number field as far as it understands it, so `"1,000"` would
+be stored as 1 and `"12,5"` as 12. If your amounts arrive as text in such a format, convert them
+before you send them.
+
+`items` has to be a list of lines. Anything else (a number, text, an object) is refused with 400
+on `items`.
+
+A line's row `id` is yours to send (see [What a line stores](#what-a-line-stores)), but two lines
+of one request cannot have the same `id`, and on Postgres and SQLite a line cannot have the `id`
+of another invoice's line: both are refused with 400 on `items.<n>.id`, and nothing changes. Leave
+the `id` out for a new line. On MongoDB row ids only have to be unique within an invoice, so
+there the second rule does not apply. On SQLite without `transactionOptions` one case is left:
+two requests that introduce the same new `id` at the same moment both pass this check, and the
+second then fails in the database with status 500 after its invoice was updated and its old
+lines were removed.
 
 `subtotal`, `amount`, `taxBreakdown` and a line's `totalAmount` are calculated on every create and
-every update. A value you send for them is overwritten.
+every update. A number you send for them is overwritten.
 
-Payments and refunds follow the same rule for their `amount`. A payment that goes through a
-provider has a lower maximum, see [Fields of a new payment](./payments.md#fields-of-a-new-payment).
+Payments and refunds follow the same rules for their `amount`, text included. A payment that goes
+through a provider has a lower maximum, see
+[Fields of a new payment](./payments.md#fields-of-a-new-payment).
 
 An invoice that an earlier version stored with a fraction or a negative tax amount stays as it
 is. It can be read, and an update that changes none of its figures (a status change, a note, a
-payment that marks it paid) succeeds and leaves its totals alone. The first update that changes
-a line, the discount or the tax is checked as a whole, and has to correct the old figure in the
-same request.
+payment that marks it paid, another description on a line) succeeds and leaves its totals alone.
+The first update that changes a figure of a line, the discount or the tax is checked as a whole,
+and has to correct the old figure in the same request.
+
+An invoice that 0.16.0 stored with "not a number" as its `taxAmount` or `discountAmount` (it did
+so when it was sent text such as `'abc'`) is treated as having 0 there, which is how 0.16.0
+calculated its `amount`. The first update of the invoice stores the 0. Until then REST shows
+the field as `null` and the Local API returns `NaN`.
+[UPGRADING.md](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md) has a step that
+repairs all of them at once.
 
 Nothing locks an invoice once it is issued or paid: whoever has update access can still change
 its lines, discount, tax, number and date of issue, and the totals follow. A payment that paid
@@ -417,7 +450,7 @@ billingPlugin({
 
 | | |
 |---|---|
-| `rate` | Percent, from 0 to 100, with at most four decimals: `21`, `5.5`, `9.975` |
+| `rate` | Percent, from 0 to 100, with at most four decimals: `21`, `5.5`, `9.975`. A rate you calculate has to be rounded first, see below |
 | `label` | What the invoice prints for the rate. Optional; without it the percentage is printed |
 | `reason` | Why no tax is charged, for a category at 0%: reverse charge, export, exemption. Optional. It is stored with the invoice and printed on the [PDF](./invoice-pdf.md) |
 
@@ -427,7 +460,10 @@ The keys (`high`, `reverse`) are examples. A line names a category by its key:
 const invoice = await payload.create({
   collection: 'invoices',
   data: {
-    // currency, customerInfo and billingAddress as usual
+    status: 'open',
+    currency: 'EUR',
+    customerInfo: { name: 'Jane Doe', email: 'jane@example.com' },
+    billingAddress: { line1: '1 Example Street', city: 'Example City', postalCode: '1234 AB', country: 'NL' },
     items: [
       { description: 'Consultancy', quantity: 1, unitAmount: 10000, taxCategory: 'high' },
       { description: 'Books', quantity: 2, unitAmount: 2500, taxCategory: 'low' },
@@ -450,8 +486,12 @@ These are refused with status 400 and the line's field in the error (`items.1.ta
 
 - a category that is not in the options, or a `taxCategory` that is not text;
 - a rate below 0 or above 100;
-- a rate that is not exactly a number with at most four decimals. `0.1 + 0.2` in JavaScript is
-  0.30000000000000004 and is refused; send `0.3`.
+- a rate that is not exactly a number with at most four decimals. The plugin does not round a
+  rate for you, because the line would then show another number than the one you sent. This
+  matters for a rate you calculate: in JavaScript `0.1 + 0.2` is 0.30000000000000004 and
+  `0.07 * 100` is 7.000000000000001, and both are refused, while `0.21 * 100` happens to be
+  exactly 21. The error repeats the value it got. Round a calculated rate before you send it:
+  `Number((0.07 * 100).toFixed(4))` is 7.
 
 ### What a line stores
 
@@ -493,6 +533,10 @@ Postgres and MongoDB.
 const invoice = await payload.create({
   collection: 'invoices',
   data: {
+    status: 'open',
+    currency: 'EUR',
+    customerInfo: { name: 'Jane Doe', email: 'jane@example.com' },
+    billingAddress: { line1: '1 Example Street', city: 'Example City', postalCode: '1234 AB', country: 'NL' },
     pricesIncludeTax: true,
     items: [
       { description: 'Workshop', quantity: 1, unitAmount: 999, taxCategory: 'high' },

@@ -34,6 +34,8 @@ const customers: { email: string; invoices: Invoice[]; token: string }[] = []
 let gate: Promise<void> = Promise.resolve()
 /** The invoice numbers the hook saw, one entry per render that was started. */
 const rendered: string[] = []
+/** The email of the logged-in user of every read of an invoice that a request made; reads by the tests' own Local API calls have no user and are left out. */
+const readBy: string[] = []
 /** Closes the gate and returns the function that opens it. */
 const closeGate = (): (() => void) => {
   let open!: () => void
@@ -105,7 +107,22 @@ beforeAll(async () => {
               read: ({ req }) =>
                 req.user?.collection === 'users' ? true : req.user?.collection === 'customers' ? { 'customerInfo.email': { equals: req.user.email } } : false,
             },
-            extend: (collection: CollectionConfig) => ({ ...collection, fields: hideNotesFromCustomers(collection.fields) }),
+            extend: (collection: CollectionConfig) => ({
+              ...collection,
+              fields: hideNotesFromCustomers(collection.fields),
+              hooks: {
+                ...collection.hooks,
+                afterRead: [
+                  ...(collection.hooks?.afterRead ?? []),
+                  ({ doc, req }) => {
+                    if (req.user?.email) {
+                      readBy.push(req.user.email)
+                    }
+                    return doc
+                  },
+                ],
+              },
+            }),
           },
         },
         // No `queue` option: these tests are about its defaults.
@@ -215,6 +232,47 @@ describe('one requester asks for several different invoices at once', () => {
     expect((await Promise.all([first, second, ...others])).map((answer) => answer.status)).toEqual([200, 200, 200, 200])
     // With its two requests answered, the same customer is served again.
     expect((await pdfOf(third, greedy!.token)).status).toBe(200)
+  })
+})
+
+describe('one customer puts a different query string on every request', () => {
+  test('two are taken, and the others are refused before their invoice is read', async () => {
+    const [varying, other] = customers
+    const invoice = varying!.invoices[0]!
+    const open = closeGate()
+    readBy.length = 0
+
+    const taken = [get(`/invoices/${invoice.id}/pdf?v=1`, varying!.token), get(`/invoices/${invoice.id}/pdf?v=2`, varying!.token)]
+    await settle()
+    const refused = await Promise.all(Array.from({ length: 10 }, (_, index) => get(`/invoices/${invoice.id}/pdf?v=${index + 3}`, varying!.token)))
+    const others = [pdfOf(other!.invoices[0]!, other!.token), pdfOf(other!.invoices[0]!, adminToken)]
+    await settle()
+    open()
+
+    expect(refused.map((answer) => answer.status)).toEqual(Array.from({ length: 10 }, () => 503))
+    expect(await refused[0]!.json()).toEqual({
+      errors: [{ message: 'The server is already rendering other invoice PDFs for you. Try again in a moment.' }],
+    })
+    expect((await Promise.all([...taken, ...others])).map((answer) => answer.status)).toEqual([200, 200, 200, 200])
+    // A refused request costs the server no read of the invoice: only the two that hold the
+    // customer's places read it. With a read for each, a loop of refused requests kept the
+    // database and the thread busy, and every other customer's PDF waited behind that work.
+    expect(readBy.filter((email) => email === varying!.email)).toHaveLength(2)
+  })
+
+  test('with the places taken, a request for an invoice the customer may not read is told to come back as well', async () => {
+    const [varying, other] = customers
+    const open = closeGate()
+
+    const taken = [pdfOf(varying!.invoices[0]!, varying!.token), pdfOf(varying!.invoices[1]!, varying!.token)]
+    await settle()
+    const notTheirs = await pdfOf(other!.invoices[0]!, varying!.token)
+    open()
+    await Promise.all(taken)
+
+    expect(notTheirs.status).toBe(503)
+    // With a place free, the same request gets the answer of the invoice's own URL.
+    expect((await pdfOf(other!.invoices[0]!, varying!.token)).status).toBe(404)
   })
 })
 

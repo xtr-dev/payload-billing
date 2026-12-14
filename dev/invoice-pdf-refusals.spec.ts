@@ -8,7 +8,7 @@
 // every database, because the endpoint reads the invoice with the collection's access rules.
 import type { CollectionConfig, Field, Payload } from 'payload'
 
-import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
+import { testAdapterName, testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { buildConfig, getPayload, handleEndpoints } from 'payload'
 import { extractText, getDocumentProxy } from 'unpdf'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -227,6 +227,77 @@ describe('a stored currency that cannot be formatted', () => {
     expect(pdf.status).toBe(422)
     expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toBe(
       'This invoice cannot be rendered as a PDF: "currency" is "ZZ", which is not a currency code that Intl.NumberFormat knows.',
+    )
+  })
+})
+
+describe('an invoice that 0.16.0 stored with taxAmount: null', () => {
+  // 0.16.0 answered 201 to a create or update with `taxAmount: null` and stored the null. The
+  // row is written here past the collection's hooks, which store 0 today.
+  const storedWithoutTax = async () => {
+    const stored = await create({ ...invoiceData, items: [{ description: 'Old line', quantity: 2, unitAmount: 2800 }] })
+    await payload.db.updateOne({ id: stored.id, collection: 'invoices', data: { taxAmount: null } })
+    return stored
+  }
+
+  test('is rendered for whoever may read it, as an invoice without a tax figure', async () => {
+    const stored = await storedWithoutTax()
+
+    const document = await get(`/invoices/${stored.id}`, adminToken)
+    expect(((await document.json()) as Invoice).taxAmount ?? null).toBeNull()
+    for (const token of [adminToken, zoeToken]) {
+      const pdf = await get(`/invoices/${stored.id}/pdf`, token)
+      expect(pdf.status).toBe(200)
+      const text = await read(pdf)
+      expect(text).toContain('Old line 2 €28.00 €56.00')
+      expect(text).toContain('Subtotal €56.00 Total €56.00')
+    }
+  })
+
+  test('a customer from whom taxAmount is hidden still gets no PDF', async () => {
+    const stored = await storedWithoutTax()
+    hiddenFromCustomers.add('taxAmount')
+    try {
+      const pdf = await get(`/invoices/${stored.id}/pdf`, zoeToken)
+      expect(pdf.status).toBe(422)
+      expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toBe(
+        'This invoice cannot be rendered as a PDF: "taxAmount" is missing. The PDF needs this field; a field that the requesting user may not read is left out of the document.',
+      )
+    } finally {
+      hiddenFromCustomers.clear()
+    }
+  })
+})
+
+describe('an invoice whose stored figures are fractions', () => {
+  test('is answered with 422 by the endpoint, while the document itself stays readable', async () => {
+    const stored = await create({ ...invoiceData, items: [{ description: 'Old line', quantity: 2, unitAmount: 2800 }] })
+    // What 0.16.0 stored for `taxAmount: 0.5`: the fraction, in the tax and in the total.
+    await payload.db.updateOne({ id: stored.id, collection: 'invoices', data: { amount: 5600.5, taxAmount: 0.5 } })
+
+    const document = await get(`/invoices/${stored.id}`, adminToken)
+    expect(document.status).toBe(200)
+    expect(((await document.json()) as Invoice).amount).toBe(5600.5)
+    const pdf = await get(`/invoices/${stored.id}/pdf`, adminToken)
+    expect(pdf.status).toBe(422)
+    expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toMatch(
+      /^This invoice cannot be rendered as a PDF: "taxAmount" is 0\.5, which is not a whole number of the currency's smallest unit\./,
+    )
+  })
+})
+
+// MongoDB cannot hold NaN in a number field, and 0.16.0 refused these requests there.
+describe.skipIf(testAdapterName() === 'mongodb')('an invoice that 0.16.0 stored with a figure that is not a number', () => {
+  test('gets a 422 that says so, not a PDF that prints NaN and not a 500', async () => {
+    const stored = await create({ ...invoiceData, items: [{ description: 'Old line', quantity: 2, unitAmount: 2800 }] })
+    // What 0.16.0 stored for `taxAmount: 'abc'` on SQLite and Postgres: "not a number" in the column.
+    await payload.db.updateOne({ id: stored.id, collection: 'invoices', data: { taxAmount: Number.NaN } })
+
+    const pdf = await get(`/invoices/${stored.id}/pdf`, adminToken)
+
+    expect(pdf.status).toBe(422)
+    expect(((await pdf.json()) as { errors: { message: string }[] }).errors[0]!.message).toBe(
+      'This invoice cannot be rendered as a PDF: "taxAmount" is NaN (not a number), and the PDF needs a number there.',
     )
   })
 })

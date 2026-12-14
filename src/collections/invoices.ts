@@ -145,6 +145,12 @@ const statusStage = (status: unknown): number => (status === 'draft' ? 0 : statu
 const mayStillSetStatus = (read: unknown, current: unknown, wanted: unknown): boolean =>
   current === read || current === wanted || statusStage(wanted) > statusStage(current)
 
+/**
+ * The waits, in milliseconds, before each new attempt of the statement that stores a status on
+ * a database without transactions, when the database refused it for a reason of its own.
+ */
+const STATUS_WRITE_RETRY_DELAYS_MS = [20, 50, 100, 200, 400, 600, 600]
+
 /** The statuses an invoice can have, in the order the admin panel lists them. */
 const INVOICE_STATUSES = ['draft', 'open', 'paid', 'void', 'uncollectible']
 
@@ -524,16 +530,31 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     }
     pendingStatus.get(req)?.delete(String(doc.id))
     let expected = pending.read
+    // The update's other fields are stored by now, so this statement has to get through: a
+    // database that is busy for a moment (SQLite while another process writes) would
+    // otherwise leave an invoice with the date it was paid and the status of before. It is
+    // tried again for about two seconds before the error goes to the caller.
+    const replace = async (): Promise<boolean> => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await replaceUniqueText(req, {
+            collection: invoicesSlug,
+            expected,
+            field: 'status',
+            value: pending.wanted,
+            where: { field: 'number', value: doc.number },
+          })
+        } catch (error) {
+          const delay = STATUS_WRITE_RETRY_DELAYS_MS[attempt]
+          if (delay === undefined || error instanceof APIError) {
+            throw error
+          }
+          await wait(delay)
+        }
+      }
+    }
     for (;;) {
-      if (
-        await replaceUniqueText(req, {
-          collection: invoicesSlug,
-          expected,
-          field: 'status',
-          value: pending.wanted,
-          where: { field: 'number', value: doc.number },
-        })
-      ) {
+      if (await replace()) {
         break
       }
       const current: unknown = (await readStored(req, doc.id))?.status

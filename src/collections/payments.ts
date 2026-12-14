@@ -1,6 +1,7 @@
 import type {
   CollectionAfterChangeHook,
   CollectionBeforeChangeHook,
+  CollectionBeforeOperationHook,
   CollectionConfig,
   CollectionSlug,
   Field,
@@ -25,6 +26,7 @@ import {
 import { isValidCurrencyCode } from '../providers/currency'
 import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
+import { lineUpForInvoiceNumber, resolveInvoiceNumbering } from '../utils/invoiceNumber'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
 import { MAX_AMOUNT } from '../utils/tax'
@@ -181,6 +183,10 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
   const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
+  const sequencesSlug = pluginConfig.collections?.sequences ?? defaults.sequencesCollection
+  // Whether a payment can be what gives an invoice its number: only with numbers assigned when
+  // an invoice leaves `draft`. With `'timestamp'` numbers the option resolves to null.
+  const finalizesInvoices = resolveInvoiceNumbering(pluginConfig.invoiceNumbers)?.assign === 'finalize'
 
   // The built-in providers are always options, also when they are not configured: on Postgres
   // the options are an enum type, and an option that came and went with the config would be a
@@ -534,6 +540,20 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         },
       ],
       beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
+      beforeOperation: [
+        async ({ args, operation, req }) => {
+          // A payment that succeeds marks its invoice paid in the same transaction, and with
+          // numbers assigned on finalizing that gives a draft invoice its number. A request
+          // that will draw a number has to line up for it before its transaction runs anything
+          // (see `lineUpForInvoiceNumber`), and this is the first moment of that transaction.
+          // The invoice is not known yet, so every payment that is set to succeeded lines up.
+          const status = (args as { data?: { status?: unknown } }).data?.status
+          if (finalizesInvoices && (operation === 'create' || operation === 'update') && status === 'succeeded') {
+            await lineUpForInvoiceNumber(req, invoicesSlug, sequencesSlug)
+          }
+          return args
+        },
+      ] satisfies CollectionBeforeOperationHook[],
     },
     timestamps: true,
   }

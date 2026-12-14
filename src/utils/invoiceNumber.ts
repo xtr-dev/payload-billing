@@ -3,10 +3,10 @@ import type { PayloadRequest } from 'payload'
 import type { BillingPluginConfig, InvoiceNumberConfig, InvoiceNumberSeriesArgs } from '../plugin/config'
 import type { Invoice } from '../plugin/types/index'
 
-import { getTransactionID, runAfterCommit } from '@xtr-dev/payload-tx'
+import { getTransactionID } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
-import { nextSequenceValue, raiseSequenceValue } from './sequence'
+import { ensureUniqueIndex, holdSequenceTurn, nextSequenceValue, raiseSequenceValue, runAfterRollback } from './sequence'
 
 /**
  * How many numbers the invoices hook tries before it stores the invoice with the last one it
@@ -91,12 +91,36 @@ export const isInvoiceNumberTaken = async (
 const DRAFT_PLACEHOLDER = /^DRAFT-\d+-\d{3}$/
 
 /**
- * Tells whether `number` is the placeholder of a draft that has no number from the series yet
- * (`assign: 'finalize'`). A number a host wrote itself is never a placeholder, unless it has
- * exactly this form.
+ * The mark a draft carries in place of its placeholder while a request is giving it its
+ * number: `ISSUING-<unix ms>-<three digits>`. The milliseconds say when the request started.
+ */
+const FINALIZE_CLAIM = /^ISSUING-(\d+)-\d{3}$/
+
+/**
+ * How long a finalize claim counts, in milliseconds. A request holds its claim for one draw
+ * from the series, which takes milliseconds; only a server that stopped between its claim and
+ * its number leaves one behind (on a database without transactions; with transactions the
+ * claim is undone with the request). After this long the draft counts as unclaimed again.
+ * Clocks of servers that differ by less than this do not matter.
+ */
+const FINALIZE_CLAIM_LIFETIME_MS = 60_000
+
+/**
+ * Tells whether `number` stands for "no number from the series yet": the placeholder of a
+ * draft (`assign: 'finalize'`), or the claim of a request that is finalizing it right now. A
+ * number a host wrote itself is never one, unless it has exactly one of these forms.
  */
 export const isDraftPlaceholder = (number: unknown): boolean =>
-  typeof number === 'string' && DRAFT_PLACEHOLDER.test(number)
+  typeof number === 'string' && (DRAFT_PLACEHOLDER.test(number) || FINALIZE_CLAIM.test(number))
+
+/**
+ * Tells whether `number` is the claim of a request that is finalizing the invoice at this
+ * moment. A claim older than {@link FINALIZE_CLAIM_LIFETIME_MS} is not: its request is gone.
+ */
+export const isLiveFinalizeClaim = (number: unknown, now = Date.now()): boolean => {
+  const claimedAt = typeof number === 'string' ? FINALIZE_CLAIM.exec(number)?.[1] : undefined
+  return claimedAt !== undefined && now - Number(claimedAt) < FINALIZE_CLAIM_LIFETIME_MS
+}
 
 /**
  * A placeholder for a draft. It is the timestamp number with another prefix: unique, so the
@@ -104,6 +128,27 @@ export const isDraftPlaceholder = (number: unknown): boolean =>
  * recognisable, so finalizing can tell it from a real number.
  */
 export const generateDraftPlaceholder = (): string => generateInvoiceNumber().replace(/^INV-/, 'DRAFT-')
+
+/** The mark of a request that starts finalizing a draft now, see {@link isLiveFinalizeClaim}. */
+export const generateFinalizeClaim = (): string => generateInvoiceNumber().replace(/^INV-/, 'ISSUING-')
+
+/**
+ * Prepares a request that is going to draw an invoice number, before its transaction has run
+ * anything: makes sure the database refuses two invoices with one number (see
+ * `ensureUniqueIndex`: on MongoDB that index may still be missing after a start), and on
+ * MongoDB with transactions takes the request's turn in the queue (see `holdSequenceTurn`).
+ * On other databases it returns at once.
+ *
+ * The turn has to be taken before the transaction's first operation. A request that reads or
+ * writes first and lines up later can be ended with a write conflict when another request
+ * commits a number in between, so every operation of the plugin that may end in an invoice
+ * being numbered calls this at its start: creating or finalizing an invoice, and marking a
+ * payment as succeeded, which settles (and with `assign: 'finalize'` issues) its invoice.
+ */
+export const lineUpForInvoiceNumber = async (req: PayloadRequest, invoicesSlug: string, sequencesSlug: string): Promise<void> => {
+  await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
+  await holdSequenceTurn(req, sequencesSlug, 'invoice-numbers')
+}
 
 /** `invoiceNumbers` with every default filled in. */
 export interface InvoiceNumbering {
@@ -210,16 +255,30 @@ export const assertIssuableDate = (date: Date, numbering: InvoiceNumbering, now 
 /**
  * How many numbers in a row one request steps over when they turn out to be in use, before it
  * stops. A number from the series can only be taken by an invoice that was given it explicitly
- * (or that an older system left behind), and the counter steps over those. Stepping costs
- * lookups, so a request does not go on forever: once it has passed this many it is refused,
- * the steps it took are kept, and the next request continues from there.
+ * (or that an older system left behind), and the counter steps over those. A run of this
+ * length costs a few dozen lookups, which a request can afford; the limit is there for what
+ * has no end, such as a `format` that returns the same few numbers for every sequence. Once a
+ * request has passed this many it is refused, the steps it took are kept, and the next
+ * request continues from there.
  *
- * @internal Exported for dev/invoice-number-series.spec.ts; not part of the package's API.
  */
-export const INVOICE_NUMBER_SKIP_LIMIT = 1000
+const INVOICE_NUMBER_SKIP_LIMIT = 10_000
 
-/** How many of the following numbers are looked up at once after one was found in use. */
+/**
+ * The step limit in use. An object, so that the tests can lower it for a describe block and
+ * reach the refusal without storing ten thousand invoices first.
+ *
+ * @internal Exported for dev/invoice-number-integrity.spec.ts; not part of the package's API.
+ */
+export const invoiceNumberSteps = { limit: INVOICE_NUMBER_SKIP_LIMIT }
+
+/**
+ * How many of the following numbers are looked up at once after one was found in use: a
+ * hundred after the first, and more after each run that filled its lookup, because numbers in
+ * use tend to come in long runs (an import, or the invoices an older version numbered).
+ */
 const SKIP_LOOKAHEAD = 100
+const SKIP_LOOKAHEAD_MAX = 1000
 
 interface DrawInvoiceNumberArgs {
   /** The invoice's date of issue; decides the year and with it the series. */
@@ -241,9 +300,10 @@ interface DrawInvoiceNumberArgs {
  * create starts after them.
  *
  * After {@link INVOICE_NUMBER_SKIP_LIMIT} steps or more the request is refused with a 409. Its
- * transaction is rolled back, and the counter with it, so the steps are written again on their
- * own afterwards: every create makes progress, and a series that starts inside a long range of
- * used numbers is passed in a few requests instead of blocking for good.
+ * transaction is rolled back, and the counter with it (also the counter's creation, when this
+ * was the first draw of the series), so the steps are written again on their own before the
+ * refusal reaches the caller: every request makes progress, and the next one continues after
+ * the numbers this one looked at.
  */
 export async function drawInvoiceNumber(
   req: PayloadRequest,
@@ -272,7 +332,8 @@ export async function drawInvoiceNumber(
   // after the numbers found in use.
   let floor = startAt
   let lastSequence = startAt
-  while (inUse.length < INVOICE_NUMBER_SKIP_LIMIT) {
+  let lookahead = SKIP_LOOKAHEAD
+  while (inUse.length < invoiceNumberSteps.limit) {
     const sequence = await nextSequenceValue(req, { collection: sequencesSlug, key, startAt: floor })
     const number = await numberOf(sequence)
     if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {
@@ -283,7 +344,7 @@ export async function drawInvoiceNumber(
     // that follow are looked up together, and the counter then jumps over the whole run in
     // one step instead of asking the database twice per number.
     const ahead: string[] = []
-    for (let offset = 1; offset <= SKIP_LOOKAHEAD; offset += 1) {
+    for (let offset = 1; offset <= lookahead; offset += 1) {
       ahead.push(await numberOf(sequence + offset))
     }
     if (ahead[0] === number) {
@@ -294,7 +355,7 @@ export async function drawInvoiceNumber(
     const { docs } = await payload.find({
       collection: invoicesSlug as never,
       depth: 0,
-      limit: SKIP_LOOKAHEAD,
+      limit: lookahead,
       overrideAccess: true,
       pagination: false,
       req,
@@ -310,6 +371,9 @@ export async function drawInvoiceNumber(
     inUse.push(number, ...ahead.slice(0, run))
     lastSequence = sequence + run
     floor = lastSequence + 1
+    if (run === ahead.length) {
+      lookahead = Math.min(lookahead * 2, SKIP_LOOKAHEAD_MAX)
+    }
   }
 
   /**
@@ -320,13 +384,18 @@ export async function drawInvoiceNumber(
    */
   const keepSteps = async () => {
     try {
-      const { totalDocs } = await payload.count({
-        collection: invoicesSlug as never,
-        overrideAccess: true,
-        trash: true,
-        where: { number: { in: inUse } },
-      })
-      if (totalDocs === inUse.length) {
+      // Counted in parts: a database limits how many values one statement can carry.
+      let stored = 0
+      for (let from = 0; from < inUse.length; from += SKIP_LOOKAHEAD_MAX) {
+        const { totalDocs } = await payload.count({
+          collection: invoicesSlug as never,
+          overrideAccess: true,
+          trash: true,
+          where: { number: { in: inUse.slice(from, from + SKIP_LOOKAHEAD_MAX) } },
+        })
+        stored += totalDocs
+      }
+      if (stored === inUse.length) {
         await raiseSequenceValue(payload, { collection: sequencesSlug, key, value: lastSequence })
       }
     } catch (error) {
@@ -335,8 +404,10 @@ export async function drawInvoiceNumber(
   }
   const transactionID = await getTransactionID(payload, req)
   if (transactionID !== undefined) {
-    // Never runs after a commit: this request is refused below, which rolls it back.
-    runAfterCommit(payload, transactionID, () => Promise.resolve(), () => void keepSteps())
+    // This request is refused below, which rolls its transaction back. The steps are stored
+    // after that and before the refusal reaches the caller, so a request that follows the 409
+    // finds the series moved.
+    runAfterRollback(payload, transactionID, keepSteps)
   } else {
     // Without a transaction the draws above are stored already. What is missing is the run
     // that the last lookup found, which only the next draw would have stepped over.

@@ -55,6 +55,8 @@ interface AdapterInternals {
       }
     | undefined
   >
+  /** SQLite adapter: how long a statement waits for a locked file, in milliseconds; 0 is "not at all". */
+  busyTimeout?: number
   /** The adapter's Drizzle database (Postgres and SQLite adapters). */
   drizzle?: unknown
   /** Runs raw SQL on `db` when given (a transaction), on `drizzle` otherwise. */
@@ -207,6 +209,184 @@ const sqlSequencesTable = (payload: Payload, collection: string, key: string): s
 }
 
 /**
+ * The Payload instances on SQLite that were refused a write because the file was locked, while
+ * the adapter was not told to wait for locks. See {@link refuseAfterLockedSqliteFile}.
+ */
+const sqliteFilesSeenLocked = new WeakSet<Payload>()
+
+/** Whether the SQLite adapter gives up on a locked file at once (`busyTimeout` missing or 0). */
+const sqliteDoesNotWait = (payload: Payload): boolean => {
+  const db = internals(payload)
+  return db.name === 'sqlite' && !(typeof db.busyTimeout === 'number' && db.busyTimeout > 0)
+}
+
+const isSqliteBusy = (error: unknown): boolean => {
+  for (let current = error, depth = 0; current && depth < 5; depth += 1) {
+    const { cause, code, message } = current as { cause?: unknown; code?: unknown; message?: unknown }
+    if ((typeof code === 'string' && code.startsWith('SQLITE_BUSY')) || (typeof message === 'string' && /database is locked/i.test(message))) {
+      return true
+    }
+    current = cause
+  }
+  return false
+}
+
+const SQLITE_LOCKED_MESSAGE =
+  'This server process was refused a write because the SQLite file was locked by another process, and the ' +
+  "database adapter is not set to wait for locks (busyTimeout). After such an error Payload's SQLite adapter can " +
+  'answer writes that never reach the file, so this process issues no further invoice numbers. Restart it, and ' +
+  'either run a single server process on the file or set busyTimeout (for example 20000) on sqliteAdapter.'
+
+/**
+ * Stops a server process on SQLite from numbering invoices once it has seen the file locked
+ * with `busyTimeout` at 0, and says why.
+ *
+ * One process never locks itself out without transactions, so that error means a second
+ * process writes to the same file. In that state Payload's SQLite adapter was measured to go
+ * on answering creates with documents that are not in the file afterwards, counter included:
+ * the numbers such a process hands out are issued again after its restart. Nothing in the
+ * plugin can repair that, so it refuses, with a 503 that names the cause. The error can only
+ * be seen where the plugin runs a statement itself, which is the draw of a number: the first
+ * write of every create. Requests in a transaction (`transactionOptions`) are left alone: there
+ * the adapter reports a busy file for requests of one process too, and rolls back what failed.
+ */
+const refuseAfterLockedSqliteFile = (payload: Payload, error?: unknown, inTransaction = false): void => {
+  if (error !== undefined) {
+    if (inTransaction || !sqliteDoesNotWait(payload) || !isSqliteBusy(error)) {
+      return
+    }
+    if (!sqliteFilesSeenLocked.has(payload)) {
+      sqliteFilesSeenLocked.add(payload)
+      payload.logger.error(`[@xtr-dev/payload-billing] ${SQLITE_LOCKED_MESSAGE}`)
+    }
+  }
+  if (sqliteFilesSeenLocked.has(payload)) {
+    throw refusal(SQLITE_LOCKED_MESSAGE, { status: 503 })
+  }
+}
+
+/**
+ * Tells the host at start, once, that its SQLite adapter does not wait for a locked file. With
+ * one server process that is harmless; with several on one file it loses writes (see
+ * {@link refuseAfterLockedSqliteFile}), and the number of processes cannot be seen from inside
+ * one of them, so the setting is what is reported.
+ */
+export const warnIfSqliteDoesNotWait = (payload: Payload): void => {
+  if (sqliteDoesNotWait(payload)) {
+    payload.logger.warn(
+      '[@xtr-dev/payload-billing] The SQLite adapter has no busyTimeout. That is fine for one server process. With ' +
+        'several processes on the same file, creates can be answered without being stored and invoice numbers can be ' +
+        'issued twice: set busyTimeout (for example 20000) on sqliteAdapter, or use Postgres.',
+    )
+  }
+}
+
+/**
+ * How long a statement of this file waits for a row that another transaction has locked, on
+ * Postgres, in milliseconds. A request that draws a number waits for the request before it to
+ * end its transaction; without a limit one transaction that never ends (a hook that hangs,
+ * host code that forgot to commit) would keep every later request waiting, each on a
+ * connection of the pool, until no connection is left for anything else.
+ */
+const SQL_LOCK_WAIT_MS = 30_000
+
+/**
+ * The lock wait in use. An object, so that a test can shorten it and see a request time out
+ * without waiting half a minute.
+ *
+ * @internal Exported for dev/invoice-number-integrity.spec.ts; not part of the package's API.
+ */
+export const sqlLockWait = { ms: SQL_LOCK_WAIT_MS }
+
+/** Postgres error codes for which the same request, sent again, can succeed. */
+const POSTGRES_LOCK_NOT_AVAILABLE = '55P03'
+const POSTGRES_RETRYABLE = [
+  POSTGRES_LOCK_NOT_AVAILABLE,
+  // deadlock_detected: Postgres ended this transaction to let another one through.
+  '40P01',
+  // serialization_failure: at `repeatable read` or `serializable`, a row this transaction
+  // wants to write was changed after it started.
+  '40001',
+]
+/** Postgres' and SQLite's error codes for a value that a unique index refuses. */
+const SQL_UNIQUE_VIOLATIONS = ['23505', 'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT']
+
+/**
+ * The database's error code of a failed statement. Drizzle wraps the driver's error ("Failed
+ * query: ..."), so the code is looked for along the chain of causes.
+ */
+const sqlErrorCode = (error: unknown): string | undefined => {
+  for (let current = error, depth = 0; current && depth < 5; depth += 1) {
+    const { cause, code } = current as { cause?: unknown; code?: unknown }
+    if (typeof code === 'string') {
+      return code
+    }
+    current = cause
+  }
+  return undefined
+}
+
+/** Whether a statement failed because a unique index refused its value. */
+export const isUniqueViolation = (error: unknown): boolean => {
+  const code = sqlErrorCode(error)
+  return (code !== undefined && SQL_UNIQUE_VIOLATIONS.includes(code)) || mongoErrorCode(error) === MONGO_DUPLICATE_KEY
+}
+
+/**
+ * Runs a statement that may have to wait for a row another transaction has locked, and limits
+ * that wait on Postgres to {@link SQL_LOCK_WAIT_MS}. A wait that runs out, a deadlock and a
+ * serialization failure are reported as a 503 that says to try again: Postgres has ended the
+ * request's transaction, nothing of it is stored.
+ *
+ * The limit is Postgres' `lock_timeout`, set for the request's transaction and put back to
+ * what it was after the statement, so the host's own statements in that transaction keep the
+ * limit they had. A host limit that is shorter is left as it is. Without a transaction there
+ * is no connection to set it on, and the statement waits as long as the database lets it.
+ */
+const withLockWaitLimit = async <T>(
+  payload: Payload,
+  session: { db?: unknown } | undefined,
+  what: string,
+  run: () => Promise<T>,
+): Promise<T> => {
+  const db = internals(payload)
+  if (db.name !== 'postgres') {
+    return run()
+  }
+  const execute = (raw: string) => db.execute!({ db: session, drizzle: db.drizzle, raw })
+  let previous: string | undefined
+  if (session) {
+    const current = await execute(`SELECT setting FROM pg_settings WHERE name = 'lock_timeout'`)
+    const milliseconds = Number((current?.rows?.[0] as { setting?: unknown } | undefined)?.setting)
+    // 0 is Postgres' "wait forever".
+    if (Number.isFinite(milliseconds) && (milliseconds === 0 || milliseconds > sqlLockWait.ms)) {
+      previous = String(milliseconds)
+      await execute(`SELECT set_config('lock_timeout', '${sqlLockWait.ms}', true)`)
+    }
+  }
+  let result: T
+  try {
+    result = await run()
+  } catch (error) {
+    const code = sqlErrorCode(error)
+    if (code === POSTGRES_LOCK_NOT_AVAILABLE) {
+      throw refusal(
+        `Timed out waiting for ${what}: the requests ahead took longer than ${sqlLockWait.ms / 1000} seconds. Try again.`,
+        { status: 503 },
+      )
+    }
+    if (code !== undefined && POSTGRES_RETRYABLE.includes(code)) {
+      throw refusal(`Another request was working on ${what} at the same moment. Try again.`, { status: 503 })
+    }
+    throw error
+  }
+  if (previous !== undefined) {
+    await execute(`SELECT set_config('lock_timeout', '${previous}', true)`)
+  }
+  return result
+}
+
+/**
  * Raises the counter of series `key` and returns the new value: one more than the last, or
  * `startAt` when that is higher or the series is new. The write joins the transaction of `req`
  * when it has an open one, and is then undone with it.
@@ -265,41 +445,68 @@ export async function nextSequenceValue(
   // The larger of two values is `GREATEST` on Postgres and the two-argument `MAX` on SQLite.
   const larger = db.name === 'sqlite' ? 'MAX' : 'GREATEST'
   const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  refuseAfterLockedSqliteFile(payload)
   // One statement that creates the counter or raises it, so no two callers can both create it
   // or both read the same value. `s` names the stored row in the update.
-  const result = await db.execute!({
-    db: session,
-    drizzle: db.drizzle,
-    raw:
-      `INSERT INTO ${table} AS s (${withId ? '"id", ' : ''}"key", "value", "created_at", "updated_at") ` +
-      `VALUES (${withId ? `${sqlLiteral(payload, randomUUID())}, ` : ''}${sqlLiteral(payload, key)}, ` +
-      `${floor}, ${now}, ${now}) ` +
-      `ON CONFLICT ("key") DO UPDATE SET "value" = ${larger}(s."value" + 1, ${floor}), "updated_at" = ${now} ` +
-      'RETURNING "value"',
+  const result = await withLockWaitLimit(payload, session, `a number from series "${key}"`, () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `INSERT INTO ${table} AS s (${withId ? '"id", ' : ''}"key", "value", "created_at", "updated_at") ` +
+        `VALUES (${withId ? `${sqlLiteral(payload, randomUUID())}, ` : ''}${sqlLiteral(payload, key)}, ` +
+        `${floor}, ${now}, ${now}) ` +
+        `ON CONFLICT ("key") DO UPDATE SET "value" = ${larger}(s."value" + 1, ${floor}), "updated_at" = ${now} ` +
+        'RETURNING "value"',
+    }),
+  ).catch((error: unknown) => {
+    refuseAfterLockedSqliteFile(payload, error, session !== undefined)
+    throw error
   })
   return readCounter(key, result?.rows?.[0])
 }
 
 /**
  * Raises the counter of series `key` to `value` when it is below it, outside of any
- * transaction. A counter that is already there, or past it, is left alone, and so is a series
- * that does not exist. For numbers that are known to be in use: the next draw returns
- * `value + 1` at the earliest.
+ * transaction, and creates the counter with that value when the series has none yet. A counter
+ * that is already there, or past it, is left alone. For numbers that are known to be in use:
+ * the next draw returns `value + 1` at the earliest.
+ *
+ * The counter is created here too, because the first draw of a series can be the one that
+ * finds the numbers in use: its transaction is rolled back and takes the new counter with it,
+ * and an update of a counter that is not there would then keep nothing.
  */
 export async function raiseSequenceValue(payload: Payload, { collection, key, value }: SequenceValueArgs): Promise<void> {
   if (isMongo(payload)) {
-    await mongoCollection(payload, collection).updateOne(
-      { _id: mongoSequenceId(payload, collection, key), value: { $lt: value } },
-      [{ $set: { updatedAt: '$$NOW', value } }],
+    await upsertById(() =>
+      mongoCollection(payload, collection).findOneAndUpdate(
+        { _id: mongoSequenceId(payload, collection, key) },
+        [
+          {
+            $set: {
+              createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
+              key,
+              updatedAt: '$$NOW',
+              value: { $max: [{ $ifNull: ['$value', value] }, value] },
+            },
+          },
+        ],
+        { includeResultMetadata: false, upsert: true },
+      ),
     )
     return
   }
   const db = internals(payload)
+  const withId = typeof db.idType === 'string' && db.idType.startsWith('uuid')
+  const now = sqlLiteral(payload, new Date())
+  const larger = db.name === 'sqlite' ? 'MAX' : 'GREATEST'
   await db.execute!({
     drizzle: db.drizzle,
     raw:
-      `UPDATE ${sqlSequencesTable(payload, collection, key)} SET "value" = ${sqlLiteral(payload, value)} ` +
-      `WHERE "key" = ${sqlLiteral(payload, key)} AND "value" < ${sqlLiteral(payload, value)}`,
+      `INSERT INTO ${sqlSequencesTable(payload, collection, key)} AS s (${withId ? '"id", ' : ''}"key", "value", "created_at", "updated_at") ` +
+      `VALUES (${withId ? `${sqlLiteral(payload, randomUUID())}, ` : ''}${sqlLiteral(payload, key)}, ` +
+      `${sqlLiteral(payload, value)}, ${now}, ${now}) ` +
+      `ON CONFLICT ("key") DO UPDATE SET "value" = ${larger}(s."value", ${sqlLiteral(payload, value)}), "updated_at" = ${now}`,
   })
 }
 
@@ -362,13 +569,15 @@ export async function replaceUniqueText(
   if (!table || typeof db.execute !== 'function') {
     throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
   }
-  const result = await db.execute({
-    db: session,
-    drizzle: db.drizzle,
-    raw:
-      `UPDATE ${table} SET "${column}" = ${sqlLiteral(payload, value)} ` +
-      `WHERE "${column}" = ${sqlLiteral(payload, expected)} RETURNING "id"`,
-  })
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `UPDATE ${table} SET "${column}" = ${sqlLiteral(payload, value)} ` +
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)} RETURNING "id"`,
+    }),
+  )
   return (result?.rows?.length ?? 0) === 1
 }
 
@@ -476,34 +685,33 @@ const TURN_WAIT_MS = 30_000
 /** How often the request that is next looks whether it is its turn, in milliseconds. */
 const TURN_POLL_MS = 10
 
-/** The turns this process is handing on after a rollback, by Payload instance and transaction id. */
-const turnsBeingPassed = new WeakMap<Payload, Map<string, Promise<void>>>()
+/** What this process still has to finish for transactions that were rolled back, by Payload instance and transaction id. */
+const rollbackWork = new WeakMap<Payload, Map<string, Promise<void>[]>>()
 
-/** Marks a database adapter whose `rollbackTransaction` waits for the turn to be passed on. */
-const ROLLBACK_PASSES_TURN = Symbol.for('@xtr-dev/payload-billing.rollbackPassesTurn')
+/** Marks a database adapter whose `rollbackTransaction` waits for the work registered here. */
+const ROLLBACK_WAITS = Symbol.for('@xtr-dev/payload-billing.rollbackWaits')
 
 /**
- * Makes the adapter's `rollbackTransaction` return only after the turn of that transaction
- * has been passed on. Applied once per Payload instance.
+ * Makes the adapter's `rollbackTransaction` return only after the work that was registered
+ * for that transaction with {@link runAfterRollback} is done. Applied once per Payload instance.
  *
- * After a commit the turn is passed on before `commitTransaction` returns. A rollback only
- * tells its listeners, and does not wait for them, so without this the request's error would
- * reach its caller while the write that passes the turn on is still on its way. A process that
- * stops right then (a script that ends, a serverless function that is frozen after its
- * response) would leave the turn taken, and every other server would wait for the lease to
- * run out.
+ * A rollback only tells its listeners, and does not wait for them, so without this the
+ * request's error would reach its caller while a write that has to follow the rollback is
+ * still on its way: the next request could arrive before it, and a process that stops right
+ * then (a script that ends, a serverless function that is frozen after its response) would
+ * never send it.
  *
  * Payload calls `payload.db.rollbackTransaction` as a property at the moment it ends a
  * transaction, which is what lets a replacement take part. `@xtr-dev/payload-tx` replaces the
  * same method to notify the listeners; this is applied after it, so the listeners have run
  * when the original call returns.
  */
-const passTurnBeforeRollbackReturns = (payload: Payload): void => {
+const waitForRollbackWork = (payload: Payload): void => {
   const db = payload.db as unknown as {
-    [ROLLBACK_PASSES_TURN]?: true
+    [ROLLBACK_WAITS]?: true
     rollbackTransaction: (id: unknown) => Promise<void>
   }
-  if (db[ROLLBACK_PASSES_TURN]) {
+  if (db[ROLLBACK_WAITS]) {
     return
   }
   const rollback = db.rollbackTransaction
@@ -512,10 +720,36 @@ const passTurnBeforeRollbackReturns = (payload: Payload): void => {
       return await rollback.call(this, incomingID)
     } finally {
       const id = incomingID instanceof Promise ? await incomingID.catch(() => undefined) : incomingID
-      await turnsBeingPassed.get(payload)?.get(String(id))
+      const pending = rollbackWork.get(payload)
+      const work = pending?.get(String(id))
+      if (work) {
+        await Promise.all(work)
+        pending?.delete(String(id))
+      }
     }
   }
-  Object.defineProperty(db, ROLLBACK_PASSES_TURN, { enumerable: false, value: true })
+  Object.defineProperty(db, ROLLBACK_WAITS, { enumerable: false, value: true })
+}
+
+/**
+ * Runs `run` once the transaction `transactionID` has been rolled back, outside of it, and
+ * makes the rollback wait for it (see {@link waitForRollbackWork}). `afterCommit` runs in its
+ * place when the transaction commits. Errors of `run` are its own to handle: nothing is left
+ * to fail by the time it runs.
+ */
+export const runAfterRollback = (
+  payload: Payload,
+  transactionID: number | string,
+  run: () => Promise<void>,
+  afterCommit: () => Promise<void> = () => Promise.resolve(),
+): void => {
+  runAfterCommit(payload, transactionID, afterCommit, () => {
+    const pending = rollbackWork.get(payload) ?? new Map<string, Promise<void>[]>()
+    rollbackWork.set(payload, pending)
+    const key = String(transactionID)
+    pending.set(key, [...(pending.get(key) ?? []), run().catch(() => undefined)])
+  })
+  waitForRollbackWork(payload)
 }
 
 /** The turns held by this process, by Payload instance and transaction id. */
@@ -708,18 +942,8 @@ export async function holdSequenceTurn(req: PayloadRequest, collection: string, 
 
   try {
     // Registered for both ends of the transaction: the turn passes on after a commit and
-    // after a rollback alike. The rollback's listener cannot be waited for, so it leaves its
-    // promise where `rollbackTransaction` finds it (see `passTurnBeforeRollbackReturns`).
-    runAfterCommit(payload, transactionID, release, () => {
-      const passing = turnsBeingPassed.get(payload) ?? new Map<string, Promise<void>>()
-      turnsBeingPassed.set(payload, passing)
-      const key = String(transactionID)
-      passing.set(
-        key,
-        release().finally(() => passing.delete(key)),
-      )
-    })
-    passTurnBeforeRollbackReturns(payload)
+    // after a rollback alike, and in both cases before the request's caller has its answer.
+    runAfterRollback(payload, transactionID, release, release)
   } catch (error) {
     // The transaction ended while this request waited, so nothing will end it again.
     await release()

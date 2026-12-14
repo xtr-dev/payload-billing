@@ -83,9 +83,10 @@ What you have to do:
    ```
 
    If you passed numbers of the form `INV-2026-0042` yourself, the counter steps over those that
-   exist. With more than about a thousand of them in a row, set `startAt` to the first free
-   number: without it, the first creates are refused with a 409 that says to send the request
-   again, each of which moves the series a thousand numbers ahead.
+   exist: with `INV-2026-0001` to `INV-2026-1200` stored, the first invoice the plugin numbers is
+   `INV-2026-1201`. Only with more than 10,000 of them in a row is a create refused, with a 409
+   that says to send the request again; the series has moved 10,000 numbers ahead by then. Set
+   `startAt` to the first free number to avoid that.
 
 4. **Set the time zone of your bookkeeping**, `invoiceNumbers: { timeZone: 'Europe/Amsterdam' }`.
    The year of an invoice is read in UTC by default, so an invoice created in the first hour of
@@ -94,18 +95,27 @@ What you have to do:
 Other things that changed with it:
 
 - `issuedAt` is set on new invoices when they get their number. Existing invoices have none; use
-  `createdAt` for those.
+  `createdAt` for those. An existing draft is dated when it leaves `draft`. An issued invoice
+  that has a date cannot lose it again (`issuedAt: null` is a 400).
 - Code that parsed the timestamp out of a generated number no longer finds one. Read `issuedAt`
   or `createdAt`.
 - On a database with transactions, a create that fails gives its number back. On SQLite without
   `transactionOptions` and on MongoDB without a replica set it uses the number up.
 - On Postgres and on MongoDB as a replica set, invoices created at the same moment are stored one
   after another: each waits for the one before it to commit, hooks included.
-- The number of an invoice can no longer be changed through REST, GraphQL or the admin panel once
-  the invoice has one (400 on `number`). Your own code can still change it with the Local API.
-  With `invoiceNumbers: 'timestamp'` the field stays editable.
+- `number` can no longer be set or changed through REST, GraphQL or the admin panel (400 on
+  `number`), on a new invoice, a draft or an issued one. Your own code can still write any
+  number with the Local API. With `invoiceNumbers: 'timestamp'` the field stays editable.
 - Through REST, GraphQL and the admin panel, `issuedAt` has to lie in the current calendar year
-  and at most 24 hours ahead. The Local API takes any date.
+  and at most 24 hours ahead. The Local API takes any date. With `invoiceNumbers: 'timestamp'`
+  there is no such limit.
+- An update of an invoice writes `number`, `issuedAt` and `status` only when it changes them.
+  A `beforeChange` field hook of yours on one of these fields, placed after the plugin's, sees
+  no value for an update that leaves the field as it is.
+- On Postgres a create that has waited 30 seconds for its number is refused with a 503.
+- On SQLite the plugin warns at start when the adapter has no `busyTimeout`: several server
+  processes on one file lose writes without it
+  ([What each database guarantees](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-each-database-guarantees)).
 - A copy made with Payload's duplicate used to get the original's number with ` - Copy` added,
   and its status, `paidAt` and `payment`. It is now a draft with a number of its own.
 

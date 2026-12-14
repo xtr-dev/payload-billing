@@ -13,7 +13,9 @@ import { afterAll, describe, expect, test } from 'vitest'
 import type { BillingPluginConfig } from '../src/plugin/config'
 
 import { billingPlugin } from '../src/plugin'
-import { INVOICE_NUMBER_SKIP_LIMIT, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
+import { testProvider } from '../src/providers/test'
+import { invoiceNumberSteps, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
+import { sqlLockWait } from '../src/utils/sequence'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -32,15 +34,23 @@ interface StartArgs {
   instance?: string
   /** Options for the MongoDB adapter, to start it the way a host does (indexes built in the background). */
   mongodb?: Record<string, unknown>
+  /** Adds the test payment provider, for tests that store payments. */
+  withTestProvider?: boolean
 }
 
-const start = async ({ database, extend, instance = 'a', invoiceNumbers, mongodb }: StartArgs): Promise<Payload> => {
+const start = async ({ database, extend, instance = 'a', invoiceNumbers, mongodb, withTestProvider }: StartArgs): Promise<Payload> => {
   const config = await buildConfig({
     collections: [],
     db: testDatabaseAdapter({ name: database, ...(mongodb ? { mongodb } : {}) }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ collections: extend ? { invoices: { extend } } : {}, invoiceNumbers })],
+    plugins: [
+      billingPlugin({
+        collections: extend ? { invoices: { extend } } : {},
+        invoiceNumbers,
+        ...(withTestProvider ? { providers: [testProvider({ enabled: true })] } : {}),
+      }),
+    ],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })
@@ -129,36 +139,65 @@ describe('two requests finalizing one draft', () => {
   })
 })
 
-describe('a series that runs into numbers in use', () => {
-  let payload: Payload
-
-  /** Stores invoices with these numbers without the hooks, as an import from another system would. */
-  const importNumbers = async (from: number, count: number) => {
-    for (let sequence = from; sequence < from + count; sequence += 1) {
-      await payload.db.create({
-        collection: 'invoices',
-        data: { amount: 1000, billingAddress: invoiceData.billingAddress, currency: 'EUR', customerInfo: invoiceData.customerInfo, number: numbered(sequence), status: 'open', subtotal: 1000 },
-      })
-    }
+/** Stores invoices with these numbers without the hooks, as an import from another system would. */
+const importNumbers = async (payload: Payload, from: number, count: number) => {
+  const sequences = Array.from({ length: count }, (_, index) => from + index)
+  for (let start = 0; start < sequences.length; start += 25) {
+    await Promise.all(
+      sequences.slice(start, start + 25).map((sequence) =>
+        payload.db.create({
+          collection: 'invoices',
+          data: { amount: 1000, billingAddress: invoiceData.billingAddress, currency: 'EUR', customerInfo: invoiceData.customerInfo, number: numbered(sequence), status: 'open', subtotal: 1000 },
+        }),
+      ),
+    )
   }
+}
+
+describe('a series that has no counter yet, on a database that already holds its first numbers', () => {
+  // What a host has after it numbered its invoices itself in the form of the series (as 0.16
+  // let it) and then lets the plugin count: 1,200 invoices, and no counter.
+  test(
+    'gives the first plugin-numbered invoice the first free number, without refusing a request',
+    async () => {
+      const payload = await start({ database: 'integrity-new-series' })
+      await importNumbers(payload, 1, 1200)
+      expect(await counters(payload)).toEqual({})
+
+      expect((await create(payload)).number).toBe(numbered(1201))
+      expect((await create(payload)).number).toBe(numbered(1202))
+      expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 1202 })
+    },
+    240_000,
+  )
+})
+
+describe('a series that runs into more numbers in use than one request steps over', () => {
+  let payload: Payload
+  // Lowered for this block, so that the refusal is reached with a few hundred invoices.
+  const LIMIT = 300
+  const realLimit = invoiceNumberSteps.limit
+
+  afterAll(() => {
+    invoiceNumberSteps.limit = realLimit
+  })
 
   test(
-    'is refused with a 409 after the step limit, keeps the steps, and the next create continues after them',
+    'is refused with a 409, has the steps stored by the time the refusal arrives, also when the series had no counter, and the next create continues after them',
     async () => {
+      invoiceNumberSteps.limit = LIMIT
       payload = await start({ database: 'integrity-skip' })
-      expect((await create(payload)).number).toBe(numbered(1))
-      await importNumbers(2, INVOICE_NUMBER_SKIP_LIMIT + 500)
+      await importNumbers(payload, 1, LIMIT + 150)
+      expect(await counters(payload)).toEqual({})
 
       const refused = await create(payload).catch((error: unknown) => error as { message: string; status?: number })
       expect(refused).toMatchObject({ status: 409 })
       expect((refused as { message: string }).message).toMatch(/send the request again/)
 
-      // The steps are written after the refused request has ended.
-      await expect
-        .poll(async () => (await counters(payload))[`invoice:${year}`], { timeout: 10_000 })
-        .toBeGreaterThan(INVOICE_NUMBER_SKIP_LIMIT)
-      // Numbers 2 to limit + 501 are in use; the second request passes what is left of them.
-      expect((await create(payload)).number).toBe(numbered(INVOICE_NUMBER_SKIP_LIMIT + 502))
+      // No waiting: the steps are stored before the refused request returns.
+      expect((await counters(payload))[`invoice:${year}`]).toBeGreaterThanOrEqual(LIMIT)
+      // Numbers 1 to limit + 150 are in use; the second request passes what is left of them.
+      expect((await create(payload)).number).toBe(numbered(LIMIT + 151))
     },
     240_000,
   )
@@ -194,15 +233,60 @@ describe('what a caller of the API may do to a number and a date of issue', () =
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 1 })
   })
 
-  test('a number in the form of a placeholder is refused, so no invoice can be made to draw again', async () => {
-    await expect(create(payload, { number: 'DRAFT-1-001', status: 'open' }, asUser)).rejects.toMatchObject({ status: 400 })
+  test('a caller cannot choose the number of a new invoice: not next year\'s first, not a look-alike, not a placeholder', async () => {
+    for (const number of [`INV-${year + 1}-0001`, numbered(2), numbered(2).toLowerCase(), 'OWN-1', 'DRAFT-1-001', 'ISSUING-1-001']) {
+      await expect(create(payload, { number, status: 'open' }, asUser)).rejects.toMatchObject({ status: 400 })
+      await expect(create(payload, { number }, asUser)).rejects.toMatchObject({ status: 400 })
+    }
+    expect(await storedNumbers(payload)).toEqual([numbered(1)])
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 1 })
+    // A blank number is "none sent", as before.
+    expect((await create(payload, { number: '  ', status: 'open' }, asUser)).number).toBe(numbered(2))
   })
 
-  test('a draft may be given a number by hand, and keeps it when it is finalized', async () => {
+  test('a caller cannot give a draft a number by hand either; the host can, and the draft keeps it when it is finalized', async () => {
     const draft = await create(payload, {}, asUser)
-    expect((await update(payload, draft.id, { number: 'HAND-1' }, asUser)).number).toBe('HAND-1')
-    expect((await update(payload, draft.id, { status: 'open' }, asUser)).number).toBe('HAND-1')
+    await expect(update(payload, draft.id, { number: 'HAND-1' }, asUser)).rejects.toMatchObject({ status: 400 })
+    await expect(update(payload, draft.id, { number: `INV-${year + 1}-0001`, status: 'open' }, asUser)).rejects.toMatchObject({ status: 400 })
+
+    expect((await update(payload, draft.id, { number: '  HAND-1 ' })).number).toBe('HAND-1')
+    const finalized = await update(payload, draft.id, { status: 'open' }, asUser)
+    expect(finalized.number).toBe('HAND-1')
+    // It was issued just now, although it never drew a number.
+    expect(finalized.issuedAt).toBeTruthy()
+  })
+
+  test('a host hook that writes another invoice with the same request does not lift the limits for the caller', async () => {
+    const nested = await start({
+      database: 'integrity-caller-nested',
+      extend: (collection) => ({
+        ...collection,
+        hooks: {
+          ...collection.hooks,
+          beforeValidate: [
+            async ({ data, req }) => {
+              if (data?.notes === 'touch another invoice') {
+                const { docs } = await req.payload.find({ collection: 'invoices', limit: 1, req, sort: 'createdAt' })
+                await req.payload.update({ id: docs[0]!.id, collection: 'invoices', data: { notes: 'touched by a hook' } as never, req })
+              }
+              return data
+            },
+            ...(collection.hooks?.beforeValidate ?? []),
+          ],
+        },
+      }),
+    })
+    const user = await adminUser(nested)
+    await create(nested, { status: 'open' })
+    const issued = await create(nested, { status: 'open' })
+
+    await expect(update(nested, issued.id, { notes: 'touch another invoice', number: 'X-1' }, user)).rejects.toMatchObject({ status: 400 })
+    await expect(
+      update(nested, issued.id, { issuedAt: '1999-01-01T00:00:00.000Z', notes: 'touch another invoice' }, user),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      create(nested, { issuedAt: `${year + 1}-01-02T00:00:00.000Z`, notes: 'touch another invoice', status: 'open' }, user),
+    ).rejects.toMatchObject({ status: 400 })
   })
 
   test('the host can still renumber with the Local API', async () => {
@@ -264,6 +348,233 @@ describe('what a caller of the API may do to a number and a date of issue', () =
   test('a number that is not text is a 400', async () => {
     await expect(create(payload, { number: 123 })).rejects.toMatchObject({ status: 400 })
     await expect(create(payload, { number: { a: 1 } }, asUser)).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe.runIf(testAdapterName() === 'postgres')('Postgres: a request that waits for the series', () => {
+  const realWait = sqlLockWait.ms
+
+  afterAll(() => {
+    sqlLockWait.ms = realWait
+  })
+
+  test(
+    'is refused with a 503 when the transaction ahead of it does not end in time, and the series works again once it has',
+    async () => {
+      const payload = await start({ database: 'integrity-lock-wait' })
+      expect((await create(payload)).number).toBe(numbered(1))
+      sqlLockWait.ms = 1500
+
+      // Host code that drew a number in a transaction of its own and has not ended it.
+      const transactionID = (await payload.db.beginTransaction()) as number | string
+      const held = (await payload.create({
+        collection: 'invoices',
+        data: invoiceData as never,
+        req: { transactionID } as never,
+      })) as unknown as StoredInvoice
+      expect(held.number).toBe(numbered(2))
+
+      const started = Date.now()
+      const refused = await create(payload).catch((error: unknown) => error as { message: string; status?: number })
+      expect(refused).toMatchObject({ status: 503 })
+      expect((refused as { message: string }).message).toMatch(/Timed out waiting for a number/)
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1400)
+      expect(Date.now() - started).toBeLessThan(15_000)
+      // A request that needs no number is not held up.
+      expect((await payload.find({ collection: 'invoices', limit: 1 })).docs).toHaveLength(1)
+
+      await payload.db.rollbackTransaction(transactionID)
+      expect((await create(payload)).number).toBe(numbered(2))
+    },
+    60_000,
+  )
+
+  test('leaves the lock wait of the host\'s own transaction as it was', async () => {
+    const payload = await start({ database: 'integrity-lock-wait', instance: 'b' })
+    const transactionID = (await payload.db.beginTransaction()) as number | string
+    const session = (payload.db as unknown as { sessions: Record<string, { db: { execute: (query: unknown) => Promise<{ rows: { lock_timeout: string }[] }> } }> }).sessions[String(transactionID)]!
+    const { sql } = await import('@payloadcms/db-postgres/drizzle')
+    await session.db.execute(sql.raw("SET LOCAL lock_timeout = '77s'"))
+
+    await payload.create({ collection: 'invoices', data: invoiceData as never, req: { transactionID } as never })
+
+    const { rows } = await session.db.execute(sql.raw('SHOW lock_timeout'))
+    expect(rows[0]?.lock_timeout).toBe('77s')
+    await payload.db.commitTransaction(transactionID)
+  })
+})
+
+describe.runIf(testAdapterName() === 'mongodb')('MongoDB: a payment that succeeds for a draft invoice while other servers create invoices', () => {
+  test(
+    'marks the invoice paid and gives it its number, every time',
+    async () => {
+      const payload = await start({ database: 'integrity-pay-draft', invoiceNumbers: { assign: 'finalize' }, withTestProvider: true })
+      const other = await start({ database: 'integrity-pay-draft', instance: 'b', invoiceNumbers: { assign: 'finalize' }, withTestProvider: true })
+      const pairs: { invoice: StoredInvoice; payment: { id: number | string } }[] = []
+      for (let index = 0; index < 20; index += 1) {
+        const invoice = (await create(payload)) as { amount?: number; currency?: string } & StoredInvoice
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: invoice.amount, currency: invoice.currency ?? 'USD', invoice: invoice.id, provider: 'test', status: 'pending' } as never,
+        })) as unknown as { id: number | string }
+        pairs.push({ invoice, payment })
+      }
+
+      // The other server issues invoices the whole time, two at a time.
+      let stop = false
+      const load = Promise.all(
+        [0, 1].map(async () => {
+          while (!stop) {
+            await create(other, { status: 'open' }).catch(() => undefined)
+          }
+        }),
+      )
+      const failures: string[] = []
+      try {
+        for (const { payment } of pairs) {
+          await payload
+            .update({ id: payment.id, collection: 'payments', data: { status: 'succeeded' } as never })
+            .catch((error: unknown) => failures.push(String(error)))
+        }
+      } finally {
+        stop = true
+        await load
+      }
+
+      expect(failures).toEqual([])
+      for (const { invoice } of pairs) {
+        const stored = (await payload.findByID({ id: invoice.id, collection: 'invoices' })) as unknown as StoredInvoice
+        expect(stored.status).toBe('paid')
+        expect(stored.number).toMatch(/^INV-/)
+      }
+    },
+    240_000,
+  )
+})
+
+describe('the date of issue of an issued invoice', () => {
+  let payload: Payload
+  let asUser: AsUser
+
+  test('cannot be removed, by a caller or by the host', async () => {
+    payload = await start({ database: 'integrity-issued-at' })
+    asUser = await adminUser(payload)
+    const issued = await create(payload, { status: 'open' })
+    expect(issued.issuedAt).toBeTruthy()
+
+    await expect(update(payload, issued.id, { issuedAt: null }, asUser)).rejects.toMatchObject({ status: 400 })
+    await expect(update(payload, issued.id, { issuedAt: null })).rejects.toMatchObject({ status: 400 })
+    const stored = (await payload.findByID({ id: issued.id, collection: 'invoices' })) as unknown as StoredInvoice
+    expect(stored.issuedAt).toBe(issued.issuedAt)
+  })
+
+  test('is set when an invoice that has none leaves draft, and an issued invoice from an older version stays editable without one', async () => {
+    // Stored without the hooks, as 0.16 stored invoices: no date of issue.
+    const legacy = { amount: 1000, billingAddress: invoiceData.billingAddress, currency: 'EUR', customerInfo: invoiceData.customerInfo, subtotal: 1000 }
+    const line = (id: string) => [{ id, description: 'Test item', quantity: 1, totalAmount: 1000, unitAmount: 1000 }]
+    const oldDraft = (await payload.db.create({ collection: 'invoices', data: { ...legacy, items: line('6750a0a0a0a0a0a0a0a0a001'), number: 'INV-1700000000000', status: 'draft' } })) as StoredInvoice
+    const oldIssued = (await payload.db.create({ collection: 'invoices', data: { ...legacy, items: line('6750a0a0a0a0a0a0a0a0a002'), number: 'INV-1700000000001', status: 'open' } })) as StoredInvoice
+
+    const finalized = await update(payload, oldDraft.id, { status: 'open' }, asUser)
+    expect(finalized.number).toBe('INV-1700000000000')
+    expect(finalized.issuedAt).toBeTruthy()
+
+    const saved = await update(payload, oldIssued.id, { notes: 'saved after the upgrade', status: 'paid' }, asUser)
+    expect(saved).toMatchObject({ number: 'INV-1700000000001', status: 'paid' })
+    expect(saved.issuedAt ?? null).toBeNull()
+  })
+})
+
+describe('an update that overlaps the finalizing of the same draft', () => {
+  const seen: string[] = []
+  /** Holds a request with `notes: 'slow save'` in a hook after the plugin's own, and records what `afterChange` sees. */
+  const slowSaves = (collection: CollectionConfig): CollectionConfig => ({
+    ...collection,
+    hooks: {
+      ...collection.hooks,
+      afterChange: [
+        ...(collection.hooks?.afterChange ?? []),
+        ({ doc }) => {
+          seen.push((doc as StoredInvoice).number)
+        },
+      ],
+      beforeChange: [
+        ...(collection.hooks?.beforeChange ?? []),
+        async ({ data }) => {
+          if (data.notes === 'slow save' || data.notes === 'slow finalize') {
+            await new Promise((resolve) => setTimeout(resolve, 700))
+          }
+          if (data.notes === 'failing finalize') {
+            throw new Error('a host hook failed')
+          }
+          return data
+        },
+      ],
+    },
+  })
+
+  test('does not put the placeholder back: the invoice keeps the number, date and status it was issued with', async () => {
+    const payload = await start({ database: 'integrity-overlap', extend: slowSaves, invoiceNumbers: { assign: 'finalize' } })
+    const draft = await create(payload)
+    expect(draft.number).toMatch(/^DRAFT-/)
+    seen.length = 0
+
+    // The save of a note read the draft first and writes last; the finalize happens in between.
+    const slow = update(payload, draft.id, { notes: 'slow save' }).catch((error: unknown) => error as Error)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const finalized = await update(payload, draft.id, { status: 'open' })
+    expect(finalized.number).toBe(numbered(1))
+    const saved = await slow
+
+    const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
+    expect(stored).toMatchObject({ number: numbered(1), status: 'open' })
+    expect(stored.issuedAt).toBeTruthy()
+    if (!(saved instanceof Error)) {
+      // The slower request answers with the invoice as it is stored, not as it read it.
+      expect(saved).toMatchObject({ number: numbered(1), status: 'open' })
+    } else {
+      // MongoDB ends the slower transaction with a write conflict; nothing of it is stored.
+      expect(testAdapterName()).toBe('mongodb')
+    }
+    // No hook was told a number that the invoice does not have.
+    expect(seen.filter((number) => number !== numbered(1) && !number.startsWith('DRAFT-'))).toEqual([])
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 1 })
+  })
+
+  test('two finalizes draw one number, also when the first is held up between its claim and its write', async () => {
+    const payload = await start({ database: 'integrity-overlap', extend: slowSaves, instance: 'b', invoiceNumbers: { assign: 'finalize' } })
+    const draft = await create(payload)
+
+    const first = update(payload, draft.id, { notes: 'slow finalize', status: 'open' })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const second = await update(payload, draft.id, { status: 'paid' }).catch((error: unknown) => error as { status?: number })
+    const winner = await first
+
+    expect(winner.number).toBe(numbered(2))
+    if ('number' in second) {
+      expect(second.number).toBe(numbered(2))
+    } else {
+      // On MongoDB with transactions the second request is ended by a write conflict and can be sent again.
+      expect(second.status).toBe(503)
+    }
+    const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
+    expect(stored.number).toBe(numbered(2))
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 2 })
+  })
+
+  test('a finalize that fails leaves an invoice that can be finalized again, and no number is lost', async () => {
+    const payload = await start({ database: 'integrity-overlap', extend: slowSaves, instance: 'c', invoiceNumbers: { assign: 'finalize' } })
+    const draft = await create(payload)
+
+    await expect(update(payload, draft.id, { notes: 'failing finalize', status: 'open' })).rejects.toThrow()
+    const after = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
+    expect(after.status).toBe('draft')
+
+    const finalized = await update(payload, draft.id, { notes: '', status: 'open' })
+    // With transactions the failed request gave its number back; without, the draft kept it.
+    expect(finalized.number).toBe(numbered(3))
+    expect(finalized.issuedAt).toBeTruthy()
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 3 })
   })
 })
 

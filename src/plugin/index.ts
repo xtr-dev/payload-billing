@@ -5,7 +5,9 @@ import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
 import { createSingleton } from './singleton'
 import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/types'
+import { resolveInvoiceNumbering } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
+import { warnIfSqliteDoesNotWait } from '../utils/sequence'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
 
@@ -97,6 +99,10 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
       createContextLogger(payload, 'Init').debug(
         `Could not check whether the database has transactions: ${error instanceof Error ? error.message : String(error)}`,
       )
+    }
+    // Invoice numbers from a counter rely on every answered write being in the database.
+    if (resolveInvoiceNumbering(pluginConfig.invoiceNumbers)) {
+      warnIfSqliteDoesNotWait(payload)
     }
     await Promise.all((pluginConfig.providers || [])
       .filter(provider => provider?.onInit)

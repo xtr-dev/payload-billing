@@ -305,13 +305,17 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         await ahead
         continue
       }
-      if (await takeMarker(req, { ...marker, staleAfterMs: FINALIZE_MARKER_LIFETIME_MS })) {
-        let done = () => {}
-        const step = new Promise<void>((resolve) => {
-          done = resolve
-        })
-        here.set(marker.key, step)
-        try {
+      // Noted before the first statement, not after it: a second request of this process
+      // that arrives while that statement is on its way must find this one here.
+      let done = () => {}
+      const step = new Promise<void>((resolve) => {
+        done = resolve
+      })
+      here.set(marker.key, step)
+      let marked = false
+      try {
+        marked = await takeMarker(req, { ...marker, staleAfterMs: FINALIZE_MARKER_LIFETIME_MS })
+        if (marked) {
           const current = await stored()
           if (!isDraftPlaceholder(current.number)) {
             if (untilCommit) {
@@ -335,22 +339,24 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('The invoice was changed while it was being finalized. Try again.', { status: 409 })
           }
           return issued
-        } catch (error) {
-          if (isUniqueViolation(error)) {
-            // An invoice with an explicit number took this number while it was being drawn.
-            throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
-          }
-          throw error
-        } finally {
+        }
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          // An invoice with an explicit number took this number while it was being drawn.
+          throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
+        }
+        throw error
+      } finally {
+        if (marked) {
           // On SQL this fails when the database has ended the request's transaction; the
           // marker is then undone with everything else the transaction wrote.
           await releaseMarker(req, marker).catch(() => undefined)
-          if (here.get(marker.key) === step) {
-            here.delete(marker.key)
-          }
-          done()
         }
+        here.delete(marker.key)
+        done()
       }
+      // The marker is with a request of another server process (or, on MongoDB, of a
+      // transaction that has not ended yet).
       if (Date.now() > deadline) {
         throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
       }

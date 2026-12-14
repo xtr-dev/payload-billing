@@ -56,6 +56,8 @@ interface AdapterInternals {
   >
   /** SQLite adapter: how long a statement waits for a locked file, in milliseconds; 0 is "not at all". */
   busyTimeout?: number
+  /** SQLite adapter: the options for its transactions, absent when it runs requests without them. */
+  transactionOptions?: unknown
   /** The adapter's Drizzle database (Postgres and SQLite adapters). */
   drizzle?: unknown
   /** Runs raw SQL on `db` when given (a transaction), on `drizzle` otherwise. */
@@ -255,7 +257,10 @@ const SQLITE_LOCKED_MESSAGE =
  * `afterError` hook). A write of the Local API that Payload itself runs is not seen.
  */
 export const noteLockedSqliteFile = (payload: Payload, error: unknown, inTransaction: boolean): void => {
-  if (inTransaction || internals(payload).name !== 'sqlite' || !isSqliteBusy(error) || sqliteFilesSeenLocked.has(payload)) {
+  const db = internals(payload)
+  // With `transactionOptions` on the adapter, a request outside a transaction can meet one of
+  // the same process inside one, so the error says nothing about a second process.
+  if (inTransaction || db.name !== 'sqlite' || db.transactionOptions || !isSqliteBusy(error) || sqliteFilesSeenLocked.has(payload)) {
     return
   }
   sqliteFilesSeenLocked.add(payload)

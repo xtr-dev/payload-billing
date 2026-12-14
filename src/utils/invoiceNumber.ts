@@ -177,10 +177,11 @@ export const yearInTimeZone = (date: Date, timeZone: string): number =>
   Number(new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }).format(date))
 
 /**
- * How far ahead of the clock a date of issue from a caller may lie, in milliseconds. A day,
- * because the admin panel's date field stores the chosen day at noon in the browser's time
- * zone: "today", picked in the morning or from a time zone ahead of the server, lies hours in
- * the future. Anything later is an invoice issued on a day that has not come.
+ * How far from the clock "today" can lie for a caller, in milliseconds. A day, because the
+ * admin panel's date field stores the chosen day at noon in the browser's time zone: "today"
+ * is up to twelve hours before or after the moment it is picked. Ahead of the clock, anything
+ * later is an invoice issued on a day that has not come. Behind it, this is how long a date
+ * may fall in the year that has just ended (see {@link assertIssuableDate}).
  */
 const ISSUED_AT_TOLERANCE_MS = 24 * 60 * 60_000
 
@@ -194,12 +195,23 @@ const ISSUED_AT_TOLERANCE_MS = 24 * 60 * 60_000
  * (when the series start again each year) and not after today. The host's own code, which
  * calls the Local API with `overrideAccess` on, is not limited: that is how invoices of
  * earlier years are imported.
+ *
+ * One date outside the current year is accepted: one of the last 24 hours. Around New Year a
+ * user west of the configured time zone is still in the old year, and "today" in the admin
+ * panel is then a moment of last year, a few hours ago. That invoice joins last year's
+ * series, which is the series of its date. The other direction is not opened: a moment of the
+ * next year, however near, would hand out that year's first numbers before it has begun.
  */
 export const assertIssuableDate = (date: Date, numbering: InvoiceNumbering, now = new Date()): void => {
   if (date.getTime() > now.getTime() + ISSUED_AT_TOLERANCE_MS) {
     throw refusal('The date of issue cannot be later than today', { path: 'issuedAt' })
   }
-  if (numbering.reset === 'yearly' && yearInTimeZone(date, numbering.timeZone) !== yearInTimeZone(now, numbering.timeZone)) {
+  const justPassed = date.getTime() <= now.getTime() && date.getTime() >= now.getTime() - ISSUED_AT_TOLERANCE_MS
+  if (
+    numbering.reset === 'yearly' &&
+    !justPassed &&
+    yearInTimeZone(date, numbering.timeZone) !== yearInTimeZone(now, numbering.timeZone)
+  ) {
     throw refusal(
       `The date of issue must be in the current year (${yearInTimeZone(now, numbering.timeZone)}): it decides which number series the invoice joins`,
       { path: 'issuedAt' },

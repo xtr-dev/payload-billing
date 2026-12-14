@@ -77,9 +77,13 @@ Who may choose the date depends on how the invoice is written:
   hours ahead. Anything else is refused with a 400 on `issuedAt`. Otherwise everyone who may
   create invoices could start the series of 2027 today, and a typing error in a year would start
   a series. (Such a caller cannot choose a `number` either, see
-  [An explicit number](#an-explicit-number).) With `reset: 'never'` only the 24 hours apply. The 24 hours are there because the
-  admin panel stores a chosen day at noon in the browser's time zone, which for "today" can be
-  some hours ahead.
+  [An explicit number](#an-explicit-number).) With `reset: 'never'` only the 24 hours apply. The
+  24 hours are there because the admin panel stores a chosen day at noon in the browser's time
+  zone, which for "today" can be some hours ahead. For the same reason one date outside the
+  current year is accepted: a moment of the last 24 hours. On 1 January a user west of
+  `timeZone` is still in the old year, and their "today" is a date of last year; the invoice
+  then gets a number of last year's series. A date of next year is never accepted, however
+  near: next year's numbers are not handed out before the year has begun in `timeZone`.
 - **From your own code**, with the Local API as it is by default (`overrideAccess: true`), any
   date is accepted. That is how you import invoices of earlier years: on 3 January 2027, an
   invoice created with `issuedAt: '2026-12-31T12:00:00.000Z'` gets the next number of 2026. Its

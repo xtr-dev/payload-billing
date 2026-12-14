@@ -110,7 +110,7 @@ Other things that changed with it:
   `number`), on a new invoice, a draft or an issued one. Your own code can still write any
   number with the Local API. With `invoiceNumbers: 'timestamp'` the field stays editable.
 - Through REST, GraphQL and the admin panel, `issuedAt` has to lie in the current calendar year
-  and at most 24 hours ahead. The Local API takes any date. With `invoiceNumbers: 'timestamp'`
+  (or in the last 24 hours) and at most 24 hours ahead. The Local API takes any date. With `invoiceNumbers: 'timestamp'`
   there is no such limit.
 - An update of an invoice writes `number`, `issuedAt` and `status` only when it changes them.
   A `beforeChange` field hook of yours on one of these fields, placed after the plugin's, sees

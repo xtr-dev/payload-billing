@@ -8,6 +8,7 @@ pnpm dev            # demo app from dev/ on http://localhost:3000 (dev@payloadcm
 pnpm test           # vitest (dev/*.spec.ts, SQLite)
 pnpm test:postgres  # the same tests on a Postgres server, see below
 pnpm test:mongo     # the same tests on a MongoDB replica set, see below
+pnpm test:oldest-payload  # the tests on the oldest Payload of the peer range, see below
 pnpm typecheck
 pnpm lint
 pnpm test:pack      # build and check the packed exports
@@ -52,6 +53,31 @@ instead. The URL must then name the replica set (`?replicaSet=rs0`), and the run
 
 A test that cannot apply to one of the databases is skipped there, with a comment in the spec file
 saying why. The database setup of the tests comes from `@xtr-dev/payload-tx/testing`.
+
+## Tests on the oldest supported Payload
+
+The tests above run on the Payload of the lockfile (3.96). The package accepts every Payload
+from 3.37.0 on, and the database adapters have changed in that range. Before 3.47, for example,
+the Postgres and SQLite adapters wrote the `data` of `payload.db.updateOne` as a whole row, so a
+write of one field failed on the required columns it left out.
+
+`pnpm test:oldest-payload` copies the repository to a temporary directory, installs the lowest
+`payload` version of the peer range there together with the `@payloadcms/*` packages at that
+version, and runs the tests in the copy. Your checkout and its `node_modules` are not changed.
+It takes the same `DATABASE_ADAPTER` and `DATABASE_URI` as the other runs, and passes its
+arguments on to vitest:
+
+```bash
+DATABASE_ADAPTER=postgres DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:oldest-payload
+DATABASE_ADAPTER=postgres DATABASE_URI=… pnpm test:oldest-payload dev/refunds.spec.ts
+```
+
+CI runs it on Postgres only. About a quarter of the spec files are left out, because they need
+something an old Payload does not have; `scripts/test-oldest-payload.sh` lists them with the
+reason. The list was made for Postgres: on MongoDB with Payload 3.37.0 more tests fail than the
+ones left out (the refund sweeps among them), and nobody has looked into those yet. When you
+write to the database around Payload's operations (`payload.db.updateOne`, a statement of your
+own), run the tests that cover it with this command as well.
 
 ## Pull requests and releases
 

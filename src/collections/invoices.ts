@@ -37,6 +37,7 @@ import {
   replaceUniqueText,
   sqliteBusyAnswer,
   takeMarker,
+  writeDocumentFields,
 } from '../utils/sequence'
 import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
@@ -1415,21 +1416,18 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               if (!written) {
                 throw refusal('The invoice was changed while it was being issued. Try again.', { status: 409 })
               }
-              await req.payload.db.updateOne({
+              await writeDocumentFields(req.payload, req, {
                 id: doc.id,
                 collection: invoicesSlug,
                 // With the `updatedAt` of the write just made: the caller is answered with that
                 // one, and a later save that sends it back must not look older than the invoice.
-                data: { issuedAt: issued.issuedAt, updatedAt: doc.updatedAt },
-                req,
-                returning: false,
+                dates: { issuedAt: issued.issuedAt, updatedAt: doc.updatedAt },
               })
               doc.number = issued.number
               doc.issuedAt = issued.issuedAt
             } catch (error) {
               if ((await getTransactionID(req.payload, req)) === undefined) {
-                await req.payload.db
-                  .updateOne({ id: doc.id, collection: invoicesSlug, data: { status: 'draft' }, req, returning: false })
+                await writeDocumentFields(req.payload, req, { id: doc.id, collection: invoicesSlug, texts: { status: 'draft' } })
                   .catch((undoError: unknown) => {
                     logger.error(
                       `Invoice ${String(doc.id)} was stored as ${String(doc.status)} without a number, and could not be set back to draft: ` +

@@ -52,17 +52,29 @@ const LONGEST_REST_MS = 250
  * The number follows the render's time because on a server that is busy with other work a
  * round can take tens of milliseconds: thirty of them after every small PDF would hold up the
  * next one for seconds, where the render itself kept the thread for 40 ms.
+ *
+ * Neither fewer rounds nor a bound on their time serves as well; measured on SQLite with an
+ * invoice of a thousand lines, whose render takes 0.5 s. While one customer kept asking for
+ * it over sixty connections, another customer's small PDF took up to 39 s with one round per
+ * render and up to 15 s with four, and 200 connections opened at once were all answered after
+ * 37 s and 29 s; with thirty rounds that is 1.5 s at the median, 3.7 s at most, and 9 s.
+ * Rounds that end once they have taken as long as the render gave 24 s in the first case. What the rounds
+ * are for is exactly the work that makes them long: the reads of the requests that came in.
+ * What keeps them short is that a requester's request beyond its places is refused before it
+ * reads anything, see {@link RenderQueue.hold}.
  */
 const RENDER_MS_PER_TURN = 20
 const MOST_TURNS_BETWEEN_RENDERS = 30
 
 /**
- * How many requests of one requester read their invoice at the same time; the requester's
- * others wait for one of those reads to end. A read is the work a request costs before it has
- * a place in the queue or is refused one, and nothing else bounds it: sixty connections of one
- * customer that kept asking for an invoice of a thousand lines kept the database and the
- * thread so busy with reads that another customer's request took half a minute. Four at a
- * time leave a browser that asks twice, or a page that loads a few invoices, unhindered.
+ * How many requests of one requester that hold no place read their invoice at the same time;
+ * the requester's others wait for one of those reads to end. These are the requests that may
+ * be answered from a render that is under way for the same requester and the same URL: each
+ * reads the invoice itself, because only its own read says whether it may have that document.
+ * Nothing else bounds that work: sixty connections of one customer that kept asking for an
+ * invoice of a thousand lines kept the database and the thread so busy with reads that
+ * another customer's request took half a minute. Four at a time leave a browser that asks
+ * twice, or a page that loads a few invoices, unhindered.
  */
 const READS_AT_ONCE_PER_REQUESTER = 4
 
@@ -76,7 +88,8 @@ export type RenderLane = 'endpoint' | 'host'
 
 /**
  * Lets a set number of renders run at a time in this process, the others in the order they
- * came, and bounds how many endpoint requests may be inside at once, in all and per requester.
+ * came, and bounds how many endpoint requests may be inside at once, in all ({@link admit})
+ * and per requester ({@link hold}).
  *
  * Why renders wait for each other: a render is synchronous work on the one thread of the
  * process. Fifty that are started together do not finish sooner than fifty in a row; they take
@@ -89,7 +102,8 @@ export type RenderLane = 'endpoint' | 'host'
  * queue. One customer with twelve connections looping on their own invoice held every place,
  * and every other reader was refused for as long as the loop ran. A requester therefore holds
  * at most `perRequester` places, and requests for the very same document are answered from
- * one render, see {@link share}.
+ * one render, see {@link share}. A request takes its requester's place before anything is
+ * read for it, see {@link hold}.
  *
  * The queue is per process. Several server processes each have their own.
  */
@@ -98,8 +112,13 @@ export class RenderQueue {
   private active = 0
   /** Endpoint requests that were admitted and have not left: waiting or rendering. */
   private admitted = 0
-  /** The same count per requester; a requester without a place has no entry. */
-  private readonly admittedBy = new Map<string, number>()
+  /**
+   * Per description of a request (see {@link announce}): for every request with that description
+   * that holds a place, a promise that settles once that request knows which document it renders.
+   */
+  private readonly announced = new Map<string, Set<Promise<void>>>()
+  /** The places held per requester, see {@link hold}; a requester without a place has no entry. */
+  private readonly heldBy = new Map<string, number>()
   /** A moving average of how long a render took, in milliseconds, for `Retry-After`. Starts at a typical small invoice. */
   private averageMs = 100
   /** The lane of the render that was started last: the next one comes from the other lane when one waits there. */
@@ -147,45 +166,113 @@ export class RenderQueue {
   }
 
   /**
-   * Lets one endpoint request of `requester` in, or throws {@link InvoicePdfBusyError} when the
-   * requester holds `perRequester` places already or `concurrent + waiting` requests are
-   * inside. Returns the function that marks the request as gone, to be called once whatever
-   * its outcome.
+   * Lets one endpoint request into the queue, or throws {@link InvoicePdfBusyError} when
+   * `concurrent + waiting` requests are inside. Returns the function that marks the request
+   * as gone, to be called once whatever its outcome.
    *
-   * Only the endpoint asks for admission. Code of the host that calls `renderInvoicePdf` waits
-   * in {@link run} for as long as it takes: a job that renders a hundred invoices must not have
-   * most of them refused, and decides itself how many it starts.
+   * Only the endpoint asks for admission, for a request that holds a place of its requester
+   * (see {@link hold}) and has read its invoice. Code of the host that calls `renderInvoicePdf`
+   * waits in {@link run} for as long as it takes: a job that renders a hundred invoices must
+   * not have most of them refused, and decides itself how many it starts.
    */
-  admit(requester: string): () => void {
-    const own = this.admittedBy.get(requester) ?? 0
-    if (own >= this.options.perRequester) {
-      throw new InvoicePdfBusyError(this.secondsFor(own), true)
-    }
+  admit(): () => void {
     if (this.admitted >= this.options.concurrent + this.options.waiting) {
       // The renders ahead of a request that came now.
       throw new InvoicePdfBusyError(this.secondsFor(Math.max(this.admitted, this.active + this.waiting.length)))
     }
     this.admitted++
-    this.admittedBy.set(requester, own + 1)
     let left = false
     return () => {
       if (!left) {
         left = true
         this.admitted--
-        const remaining = (this.admittedBy.get(requester) ?? 1) - 1
+      }
+    }
+  }
+
+  /**
+   * Says that a request which holds a place is about to read and render what `description`
+   * names: who asks, for which invoice, and with what else of the request the PDF may depend
+   * on. While it is announced, a request with the same description is one that may be answered
+   * from the same render, see {@link expecting}.
+   *
+   * Returns two functions. `settle` is to be called when the request has started its render
+   * with {@link share}, so that the requests that wait in {@link expecting} find it there.
+   * `withdraw` is to be called once when the request is over, whatever its outcome; it settles
+   * too.
+   */
+  announce(description: string): { settle: () => void; withdraw: () => void } {
+    let settle!: () => void
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve
+    })
+    let requests = this.announced.get(description)
+    if (!requests) {
+      requests = new Set()
+      this.announced.set(description, requests)
+    }
+    requests.add(settled)
+    return {
+      settle,
+      withdraw: () => {
+        settle()
+        requests.delete(settled)
+        if (requests.size === 0 && this.announced.get(description) === requests) {
+          this.announced.delete(description)
+        }
+      },
+    }
+  }
+
+  /**
+   * Whether a request with this description holds a place now, see {@link announce}: undefined
+   * when none does, and otherwise a promise that is fulfilled when each of them has started
+   * its render or is over. A request that waited for it and then looks with {@link joining}
+   * finds every render it could share.
+   */
+  expecting(description: string): Promise<void> | undefined {
+    const requests = this.announced.get(description)
+    return requests ? Promise.all(requests).then(() => undefined) : undefined
+  }
+
+  /**
+   * Gives one endpoint request of `requester` one of the requester's places, or throws
+   * {@link InvoicePdfBusyError} when the requester holds `perRequester` already. Returns the
+   * function that gives the place back, to be called once whatever the request's outcome.
+   *
+   * The endpoint asks for the place before it reads the invoice, and the place is held while
+   * the invoice is read, while the request waits for its render and during the render. So a
+   * requester's request beyond its places costs the server no more than its refusal. When the
+   * invoice was read first, one customer who sent a different query string with every request
+   * over twelve connections always had four reads of a thousand lines under way, and that
+   * work between the renders made another customer's small PDF take 14 s on SQLite and 6 s on
+   * Postgres and MongoDB, where it takes 0.04 s on its own.
+   */
+  hold(requester: string): () => void {
+    const own = this.heldBy.get(requester) ?? 0
+    if (own >= this.options.perRequester) {
+      throw new InvoicePdfBusyError(this.secondsFor(own), true)
+    }
+    this.heldBy.set(requester, own + 1)
+    let left = false
+    return () => {
+      if (!left) {
+        left = true
+        const remaining = (this.heldBy.get(requester) ?? 1) - 1
         if (remaining > 0) {
-          this.admittedBy.set(requester, remaining)
+          this.heldBy.set(requester, remaining)
         } else {
-          this.admittedBy.delete(requester)
+          this.heldBy.delete(requester)
         }
       }
     }
   }
 
   /**
-   * Runs `read`, the reading of an invoice for a request of `requester`, when fewer than
-   * {@link READS_AT_ONCE_PER_REQUESTER} reads of that requester are running; until then it
-   * waits behind the requester's earlier ones. Requests of other requesters are not held up.
+   * Runs `read`, the reading of an invoice for a request of `requester` that holds no place,
+   * when fewer than {@link READS_AT_ONCE_PER_REQUESTER} such reads of that requester are
+   * running; until then it waits behind the requester's earlier ones. Requests of other
+   * requesters are not held up.
    */
   async reading<T>(requester: string, read: () => Promise<T>): Promise<T> {
     let turns = this.reads.get(requester)
@@ -222,8 +309,9 @@ export class RenderQueue {
    * instead of a place and a render of its own.
    *
    * The key is the caller's statement of what makes two requests the same. The endpoint builds
-   * it from the requester and from the invoice as that requester's own read returned it, so
-   * what is shared is never a document that the second request would not have got itself.
+   * it from the request's description (see {@link announce}) and from the invoice as that
+   * request's own read returned it, so what is shared is never a document that the second
+   * request would not have got itself.
    */
   share<T>(key: string, work: () => Promise<T>): Promise<T> {
     const promise = work().finally(() => {

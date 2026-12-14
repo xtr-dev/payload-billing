@@ -172,11 +172,11 @@ describe('the render queue', () => {
 
   test('admits as many endpoint requests as render and wait, and refuses the next with the seconds to wait', () => {
     const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 2 })
-    const leave = [queue.admit('a'), queue.admit('b'), queue.admit('c')]
+    const leave = [queue.admit(), queue.admit(), queue.admit()]
 
     let refusal: unknown
     try {
-      queue.admit('d')
+      queue.admit()
     } catch (error) {
       refusal = error
     }
@@ -188,35 +188,63 @@ describe('the render queue', () => {
     // A request that left makes room for one, also when it reports leaving twice.
     leave[0]!()
     leave[0]!()
-    leave.push(queue.admit('d'))
-    expect(() => queue.admit('e')).toThrow(InvoicePdfBusyError)
+    leave.push(queue.admit())
+    expect(() => queue.admit()).toThrow(InvoicePdfBusyError)
   })
 
   test('waiting: 0 admits only what is rendered at once', () => {
     const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 0 })
-    queue.admit('a')
+    queue.admit()
 
-    expect(() => queue.admit('b')).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
+    expect(() => queue.admit()).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
   })
 
-  test('one requester holds at most perRequester places, and is told so while others are let in', () => {
+  test('one requester holds at most perRequester places, and is told so while others take theirs', () => {
     const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
-    const leave = [queue.admit('user:customers:1'), queue.admit('user:customers:1')]
+    const giveBack = [queue.hold('user:customers:1'), queue.hold('user:customers:1')]
 
-    expect(() => queue.admit('user:customers:1')).toThrow('The server is already rendering other invoice PDFs for you. Try again in a moment.')
-    // Others have their own two places each, up to the places there are in all.
-    for (let other = 2; other <= 10; other++) {
-      queue.admit(`user:customers:${other}`)
-      queue.admit(`user:customers:${other}`)
-      expect(() => queue.admit(`user:customers:${other}`)).toThrow('for you')
+    expect(() => queue.hold('user:customers:1')).toThrow('The server is already rendering other invoice PDFs for you. Try again in a moment.')
+    // Others have their own two places each, however many requesters there are: the places
+    // of the queue itself are counted by `admit`, after the invoice was read.
+    for (let other = 2; other <= 30; other++) {
+      queue.hold(`user:customers:${other}`)
+      queue.hold(`user:customers:${other}`)
+      expect(() => queue.hold(`user:customers:${other}`)).toThrow('for you')
     }
-    queue.admit('anonymous')
-    expect(() => queue.admit('user:users:1')).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
+    queue.hold('anonymous')
 
-    // A place that was given back can be taken again by the same requester.
-    leave[0]!()
-    queue.admit('user:customers:1')
-    expect(() => queue.admit('user:customers:1')).toThrow(InvoicePdfBusyError)
+    // A place that was given back can be taken again by the same requester, once: giving it back twice frees one.
+    giveBack[0]!()
+    giveBack[0]!()
+    queue.hold('user:customers:1')
+    expect(() => queue.hold('user:customers:1')).toThrow(InvoicePdfBusyError)
+  })
+
+  test('a request that is announced is expected until it is withdrawn, and who waits for it goes on when it has settled', async () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    expect(queue.expecting('invoice 1 for a')).toBeUndefined()
+
+    const first = queue.announce('invoice 1 for a')
+    const second = queue.announce('invoice 1 for a')
+    expect(queue.expecting('invoice 1 for b')).toBeUndefined()
+    let wentOn = false
+    const waiting = queue.expecting('invoice 1 for a')!.then(() => {
+      wentOn = true
+    })
+
+    first.settle()
+    await nextTurn()
+    // Both have to know their document: the one that waits may share with either.
+    expect(wentOn).toBe(false)
+    second.withdraw()
+    await waiting
+    expect(wentOn).toBe(true)
+
+    // The first is still under way, so the next request with this description is expected to share with it.
+    expect(queue.expecting('invoice 1 for a')).toBeDefined()
+    first.withdraw()
+    first.withdraw()
+    expect(queue.expecting('invoice 1 for a')).toBeUndefined()
   })
 
   test('work that is shared under a key runs once for everyone who joins while it is under way, and again afterwards', async () => {

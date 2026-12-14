@@ -45,6 +45,7 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
+import { writeConflictAnswer } from '../utils/transientError'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -839,6 +840,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           if (numbering) {
             noteLockedSqliteFile(req.payload, error, req.transactionID !== undefined)
           }
+          return writeConflictAnswer(error)
         },
       ],
       afterChange: [

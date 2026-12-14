@@ -16,6 +16,7 @@ import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { invoiceNumberSteps, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
 import { sqlLockWait } from '../src/utils/sequence'
+import { writeConflictAnswer } from '../src/utils/transientError'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -664,6 +665,21 @@ describe('an update that overlaps the finalizing of the same draft', () => {
     expect(finalized.number).toBe(numbered(used))
     expect(finalized.issuedAt).toBeTruthy()
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: used })
+  })
+})
+
+describe('a request that MongoDB ended because another wrote the same invoice', () => {
+  test('is answered 503 with a reason over REST, and other errors keep their own answer', () => {
+    // The shape of MongoDB's error for a write conflict inside a transaction.
+    const conflict = Object.assign(new Error('WriteConflict'), { code: 112, errorLabels: ['TransientTransactionError'] })
+
+    expect(writeConflictAnswer(conflict)).toEqual({
+      response: { errors: [{ message: 'Another request changed this invoice at the same moment. Try again.' }] },
+      status: 503,
+    })
+    expect(writeConflictAnswer(new Error('a hook of the host failed'))).toBeUndefined()
+    // A refusal of the plugin that kept the label so that callers can retry has its own status.
+    expect(writeConflictAnswer(Object.assign(conflict, { status: 409 }))).toBeUndefined()
   })
 })
 

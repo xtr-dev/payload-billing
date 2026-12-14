@@ -323,10 +323,10 @@ those rare. SQLite fits one server process.
   stopping), and its number is then not used by any invoice.
 - **MongoDB, two requests for one invoice.** What MongoDB does with two transactions that write
   the same document also holds for your invoices: of two updates of one invoice at the same
-  moment, one is ended with a write conflict and can be sent again. Payload answers it with a
-  500; when it is the plugin's own statement that MongoDB refuses (the one that stores a
-  draft's new number while another request saved that draft), the answer is a 503 that says to
-  try again, and the number drawn for it is a gap. For two requests that finalize the same
+  moment, one is ended with a write conflict and nothing of it is stored. Over REST the plugin
+  answers it with a 503 that says to try again, in place of Payload's 500; the Local API throws
+  MongoDB's error, and GraphQL reports it as Payload does. When the request that is ended had
+  drawn a number, that number is a gap. For two requests that finalize the same
   draft the plugin sees it coming: the second is refused with a 409 that names the number the
   invoice got, before it draws one itself.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has

@@ -114,7 +114,7 @@ All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 
 | | |
 |---|---|
-| Payload | `^3.37.0`. The test suite runs on 3.96 |
+| Payload | `^3.37.0`. The test suite runs on 3.96, and most of it on 3.37.0 with Postgres as well |
 | Node.js | `^22.23.5`, `^24.22.3` or `>=26.13.1` |
 | Database | SQLite, Postgres or MongoDB. Use one with transactions in production: Postgres, MongoDB as a replica set, or SQLite with `transactionOptions`. [Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions) explains what changes without them |
 | `stripe` | `>=18.5.0 <23`, only if you use Stripe |

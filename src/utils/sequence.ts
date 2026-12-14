@@ -52,6 +52,12 @@ interface AdapterInternals {
         collection: MongoCollection
         /** Resolves when Mongoose has built the model's indexes, rejects when a build failed. */
         init?: () => Promise<unknown>
+        /** Mongoose's `Model.updateOne`, which casts the filter and the update to the types of the schema. */
+        updateOne?: (
+          filter: Record<string, unknown>,
+          update: Record<string, unknown>,
+          options?: Record<string, unknown>,
+        ) => PromiseLike<unknown>
       }
     | undefined
   >
@@ -849,6 +855,79 @@ export async function replaceTextWithMore(
     }),
   )
   return (result?.rows?.length ?? 0) === 1
+}
+
+interface WriteDocumentFieldsArgs {
+  /** Slug of the collection that holds the document. */
+  collection: string
+  /** Top-level date fields to store, as ISO text. */
+  dates?: Record<string, string>
+  /** The document's id, in the type the collection uses. */
+  id: number | string
+  /** Top-level text or select fields to store. */
+  texts?: Record<string, string>
+}
+
+/**
+ * Stores the given top-level fields of one document and nothing else of it, without running
+ * the collection's hooks. The write joins the transaction of `req` when it has one.
+ *
+ * It does not go through the adapter's `updateOne` with partial `data`, because what that does
+ * with the rest of the document depends on the Payload version:
+ *
+ * - Before Payload 3.47 the Postgres and SQLite adapters wrote the `data` as a whole row: an
+ *   insert of the given fields that turns into an update when the id exists, followed by the
+ *   removal of the rows of every array field the data does not hold. The database refuses that
+ *   insert when the collection has a required field without a default (`null value in column …
+ *   violates not-null constraint` on Postgres, `NOT NULL constraint failed` on SQLite), as
+ *   payments and invoices have; a collection without one would lose its array rows instead.
+ *   Here it is one `UPDATE` that names only these columns.
+ * - The MongoDB adapter has always set only the given fields, but older versions let Mongoose
+ *   stamp the document with the time of the write on top of them, which replaces an
+ *   `updatedAt` that is among the fields. Here the update goes to the Mongoose model with its
+ *   timestamps turned off, so the document gets the `updatedAt` it is given, or keeps its own.
+ *
+ * Either way the write cannot put back a value that another request changed in the meantime.
+ * The adapter's `updateOne` is what is left for an adapter or table this function cannot
+ * address itself (a third-party adapter, a collection without one of the columns).
+ */
+export async function writeDocumentFields(
+  payload: Payload,
+  req: Partial<PayloadRequest> | undefined,
+  { id, collection, dates = {}, texts = {} }: WriteDocumentFieldsArgs,
+): Promise<void> {
+  const db = internals(payload)
+  const model = isMongo(payload) ? db.collections?.[collection] : undefined
+  if (typeof model?.updateOne === 'function') {
+    const session = await getTransactionSession(payload, req)
+    // Mongoose turns the id and the dates into the types the collection stores them in.
+    await model.updateOne({ _id: id }, { $set: { ...dates, ...texts } }, { ...(session ? { session } : {}), timestamps: false })
+    return
+  }
+  const columns = [...Object.keys(dates), ...Object.keys(texts)].map(toSnakeCase)
+  const table =
+    !isMongo(payload) && typeof db.execute === 'function'
+      ? resolveSqlTable(payload, toSnakeCase(collection), ['id', ...columns])
+      : undefined
+  if (!table) {
+    await payload.db.updateOne({
+      id,
+      collection: collection as CollectionSlug,
+      data: { ...dates, ...texts },
+      req,
+      returning: false,
+    })
+    return
+  }
+  const assignments = [
+    ...Object.entries(dates).map(([name, date]) => `"${toSnakeCase(name)}" = ${sqlLiteral(payload, new Date(date))}`),
+    ...Object.entries(texts).map(([name, text]) => `"${toSnakeCase(name)}" = ${sqlLiteral(payload, text)}`),
+  ]
+  await db.execute!({
+    db: await getTransactionSession(payload, req),
+    drizzle: db.drizzle,
+    raw: `UPDATE ${table} SET ${assignments.join(', ')} WHERE "id" = ${sqlIdLiteral(payload, id)}`,
+  })
 }
 
 /** The unique-index checks that passed, per Payload instance and collection. */

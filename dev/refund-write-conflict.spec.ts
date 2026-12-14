@@ -19,7 +19,7 @@ import type { Payment, Refund } from '../src/index'
 import { processRefund, refundPayment } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
 import { applyProviderRefund } from '../src/providers/refunds'
-import { usesTransactions } from './helpers/databaseAdapter'
+import { usesMongoDB, usesTransactions } from './helpers/databaseAdapter'
 import { isTransientTransactionError } from '../src/utils/transientError'
 
 let payload: Payload
@@ -251,9 +251,35 @@ describe('deriving the payment status next to another request', () => {
   const settle = (refund: Refund) =>
     payload.update({ id: refund.id, collection: 'refunds', data: { status: 'succeeded' } as any, depth: 0 })
 
-  /** True for the adapter call that takes the payment before the refunds are summed. */
-  const takesPayment = (args: { collection: string; data: Record<string, unknown> }) =>
-    args.collection === 'payments' && Object.keys(args.data).join() === 'updatedAt'
+  /**
+   * Runs `before` every time a request takes the payment before the refunds are summed, ahead
+   * of the write itself. What `before` throws is what the write fails with.
+   *
+   * The write sets the payment's `updatedAt` and nothing else, around Payload's adapter: an
+   * update through the Mongoose model on MongoDB, an `UPDATE` statement on Postgres and SQLite.
+   */
+  const beforePaymentIsTaken = (before: () => void) => {
+    if (usesMongoDB) {
+      type Update = (filter: unknown, update: { $set?: Record<string, unknown> }, options?: { timestamps?: boolean }) => unknown
+      const model = (payload.db as unknown as { collections: { payments: { updateOne: Update } } }).collections.payments
+      const realUpdateOne = model.updateOne.bind(model)
+      vi.spyOn(model, 'updateOne').mockImplementation((filter, update, options) => {
+        // With Mongoose's own timestamp turned off, which tells this write from the one that
+        // keeps two refunds of one payment apart.
+        if (Object.keys(update.$set ?? {}).join() === 'updatedAt' && options?.timestamps === false) {before()}
+        return realUpdateOne(filter, update, options)
+      })
+      return
+    }
+    const db = payload.db as unknown as { execute: (args: { raw?: string }) => Promise<unknown> }
+    const realExecute = db.execute.bind(db)
+    vi.spyOn(db, 'execute').mockImplementation(async (args) => {
+      // A date in quotes, which tells this write from the statement that keeps two refunds of
+      // one payment apart: that one stores the column's own value.
+      if (/^UPDATE "payments" SET "updated_at" = '/.test(args.raw ?? '')) {before()}
+      return realExecute(args)
+    })
+  }
 
   test.skipIf(usesTransactions)(
     'without transactions, a status written after another refund settled is derived again',
@@ -283,11 +309,7 @@ describe('deriving the payment status next to another request', () => {
     const payment = await paidPayment(5000)
     const refund = await processingRefund(payment, 5000)
     const order: string[] = []
-    const realUpdateOne = payload.db.updateOne.bind(payload.db)
-    vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
-      if (takesPayment(args)) {order.push('take payment')}
-      return realUpdateOne(args)
-    }) as any)
+    beforePaymentIsTaken(() => void order.push('take payment'))
     const realFind = payload.find.bind(payload)
     vi.spyOn(payload, 'find').mockImplementation((async (args: any) => {
       if (args.collection === 'refunds') {order.push('sum refunds')}
@@ -305,11 +327,9 @@ describe('deriving the payment status next to another request', () => {
     async () => {
       const payment = await paidPayment(5000)
       const refund = await processingRefund(payment, 5000)
-      const realUpdateOne = payload.db.updateOne.bind(payload.db)
-      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
-        if (takesPayment(args)) {throw new Error('payment is busy')}
-        return realUpdateOne(args)
-      }) as any)
+      beforePaymentIsTaken(() => {
+        throw new Error('payment is busy')
+      })
 
       await expect(settle(refund)).rejects.toThrow('payment is busy')
 
@@ -329,12 +349,10 @@ describe('deriving the payment status next to another request', () => {
         data: { amount: 5000, payment: payment.id } as any,
         depth: 0,
       })) as unknown as Refund
-      const realUpdateOne = payload.db.updateOne.bind(payload.db)
       let conflicts = 0
-      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
-        if (takesPayment(args) && conflicts++ === 0) {throw writeConflict()}
-        return realUpdateOne(args)
-      }) as any)
+      beforePaymentIsTaken(() => {
+        if (conflicts++ === 0) {throw writeConflict()}
+      })
 
       const refund = await processRefund(payload, reserved.id)
 
@@ -349,12 +367,10 @@ describe('deriving the payment status next to another request', () => {
     async () => {
       const payment = await paidPayment(5000)
       const refund = await processingRefund(payment, 5000)
-      const realUpdateOne = payload.db.updateOne.bind(payload.db)
       let conflicts = 0
-      vi.spyOn(payload.db, 'updateOne').mockImplementation((async (args: any) => {
-        if (takesPayment(args) && conflicts++ === 0) {throw writeConflict()}
-        return realUpdateOne(args)
-      }) as any)
+      beforePaymentIsTaken(() => {
+        if (conflicts++ === 0) {throw writeConflict()}
+      })
 
       const applied = await applyProviderRefund(payload, useBillingPlugin(payload)!.config, payment, {
         amount: 5000,

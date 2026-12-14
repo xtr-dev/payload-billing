@@ -193,7 +193,9 @@ describe('a form opened before the payment and saved after it', () => {
 
   test('the Local API with overrideAccess: false is held to both rules', async () => {
     const { invoice, invoiceForm, payment } = await paidAfterFormsWereOpened()
-    const user = (await payload.find({ collection: 'users', limit: 1 })).docs[0]
+    // With the collection the user signed in to, which the plugin's access rules read and which
+    // the oldest supported Payload (3.37) leaves out of a document that was read with `find`.
+    const user = { ...(await payload.find({ collection: 'users', limit: 1 })).docs[0], collection: 'users' as const }
     const asUser = (data: Record<string, unknown>, context?: Record<string, unknown>) =>
       payload.update({ id: invoice.id, collection: 'invoices', context, data: data as never, overrideAccess: false, user })
 

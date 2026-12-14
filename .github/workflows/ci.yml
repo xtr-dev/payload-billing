@@ -143,3 +143,47 @@ jobs:
         env:
           DATABASE_ADAPTER: postgres
           DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+  # The tests on Postgres once more, on the oldest Payload the package's peer dependency range
+  # allows. The lockfile holds a recent Payload, and how the database adapters write has changed
+  # within the range: a write the plugin sends around Payload's operations can work on the
+  # locked version and fail on an older one, which no other job would show. Postgres, because it
+  # is the strictest of the three about such a write (required columns, enum types, a failed
+  # statement that ends the transaction). scripts/test-oldest-payload.sh names the spec files
+  # that cannot run on the old version, and why.
+  postgres-oldest-payload:
+    name: Test (Postgres, oldest supported Payload)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        # Holds the steps back until the server accepts connections.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      # No `pnpm install` step: the script copies the checkout and installs there, with the old
+      # Payload in place of the locked one.
+      - name: Test (Postgres, oldest supported Payload)
+        run: pnpm test:oldest-payload
+        env:
+          DATABASE_ADAPTER: postgres
+          DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres

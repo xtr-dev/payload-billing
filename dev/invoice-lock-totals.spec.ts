@@ -172,7 +172,9 @@ describe("lockTotals: 'issued'", () => {
 
     const paid = await rest('PATCH', `/invoices/${issued.id}`, { status: 'paid' })
     expect(paid.status).toBe(200)
-    const voided = await rest('PATCH', `/invoices/${issued.id}`, { status: 'void' })
+    // Leaving `paid` is a separate rule from the lock: the change has to come with the
+    // `updatedAt` of the invoice as it is now, as the admin panel's form sends it.
+    const voided = await rest('PATCH', `/invoices/${issued.id}`, { status: 'void', updatedAt: paid.body.doc?.updatedAt })
     expect(voided.status).toBe(200)
 
     const after = await stored(issued.id)

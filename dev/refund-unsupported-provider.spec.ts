@@ -219,7 +219,6 @@ describe('a refund the provider would have to issue is refused before it reserve
       currency: 'EUR',
       payment: payment.id,
       providerId: `re_rest_${payment.id}`,
-      status: 'succeeded',
     })
     expect(recorded.status).toBe(201)
     expect(await refundsOf(payment)).toHaveLength(1)

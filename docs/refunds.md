@@ -118,8 +118,32 @@ Sending back the values the refund has is no change. A pending refund can still 
 `canceled` or `failed` (which releases its amount), and `manual` can be set or cleared, by
 whoever may update refunds. Your own code (the Local API with default access) is not held to
 these rules, and `context: { billingAllowStatusBack: true }` lifts them for one call with
-`overrideAccess: false`. To let staff mark a refund as paid out by hand, give them an
-endpoint or a button of yours that does the update from your code.
+`overrideAccess: false`. To let some staff mark a refund as paid out by hand in the admin
+panel, set that context for them in a `beforeOperation` hook on the collection:
+
+```typescript
+billingPlugin({
+  collections: {
+    refunds: {
+      extend: (collection) => ({
+        ...collection,
+        hooks: {
+          ...collection.hooks,
+          beforeOperation: [
+            ...(collection.hooks?.beforeOperation ?? []),
+            ({ args, req }) => {
+              if (req.user?.role === 'finance') {
+                req.context.billingAllowStatusBack = true
+              }
+              return args
+            },
+          ],
+        },
+      }),
+    },
+  },
+})
+```
 
 ## Record a refund made elsewhere
 

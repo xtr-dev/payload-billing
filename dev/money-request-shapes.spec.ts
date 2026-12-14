@@ -186,7 +186,6 @@ describe('text where a number belongs', () => {
       currency: 'EUR',
       payment: payment.id,
       providerId: `re_text_${process.pid}_${++sequence}`,
-      status: 'succeeded',
       ...extra,
     })
 

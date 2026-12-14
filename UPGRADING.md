@@ -304,7 +304,8 @@ What to change:
   still create it with **Manual** ticked, as `pending`. Setting it to `succeeded` is for your
   own code: `payload.update({ collection: 'refunds', id, data: { status: 'succeeded' } })`
   from an endpoint or a job of yours, or with `context: { billingAllowStatusBack: true }`
-  when that code calls with `overrideAccess: false`.
+  when that code calls with `overrideAccess: false`. To keep it in the admin panel for some
+  staff, see [Refund from the admin panel or REST](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#refund-from-the-admin-panel-or-rest).
 - **A client that records a refund made in the provider's dashboard** sends the `providerId`
   without a status. The refund becomes `succeeded` when the provider reports it.
 - `refundPayment`, `processRefund`, the sweeps, the refund jobs and the webhooks are not

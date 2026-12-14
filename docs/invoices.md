@@ -287,8 +287,8 @@ await payload.update({
 })
 ```
 
-The number that was given up goes back to no series: no invoice has it from then on, and the
-next invoice gets the number after it. That is a gap, on every database, Postgres included.
+The number that was given up does not go back to the series: no invoice has it from then on,
+and the counter goes on from where it was. That is a gap, on every database, Postgres included.
 When the invoice leaves `draft` again it gets a new number. The flag is for your own code: a
 request over REST or GraphQL cannot set `context`, and the Local API with
 `overrideAccess: false` is refused with a 400 also when it passes the flag.

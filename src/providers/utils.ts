@@ -504,7 +504,7 @@ export async function updateInvoiceOnPaymentSuccess(
       id: toPayloadId(invoiceId),
       data: { ...settlement.data, payment: toPayloadId(payment.id) },
     })
-  }, { ownsTransaction: true })
+  }, 'own')
 }
 
 /**

@@ -15,7 +15,7 @@ import type { Payment } from '../src/index'
 
 import { useBillingPlugin } from '../src/plugin/index'
 import { canTransitionPayment, updatePaymentStatus } from '../src/providers/utils'
-import { usesMongoDB, usesPostgres } from './helpers/databaseAdapter'
+import { usesMongoDB, usesPostgres, usesTransactions } from './helpers/databaseAdapter'
 
 let payload: Payload
 
@@ -280,8 +280,19 @@ describe('two provider updates that read the same payment', () => {
       const payment = await newPayment()
       const written = await updateBothAfterBothRead(payment.id, [first, second])
 
-      expect([...written].sort()).toEqual([false, true])
       const stored = await reload(payment.id)
+      if (written[0] && written[1]) {
+        // Only on MongoDB with transactions: the database ended the slower update, which
+        // then started over from the payment as the faster one had stored it, as it would
+        // have for the provider's second delivery. It was written because its status may
+        // follow the other's.
+        expect(usesMongoDB && usesTransactions).toBe(true)
+        expect([first, second]).toContain(stored.status)
+        expect(canTransitionPayment(stored.status === first ? second : first, stored.status)).toBe(true)
+        expect(stored.version).toBe((payment.version || 1) + 2)
+        continue
+      }
+      expect([...written].sort()).toEqual([false, true])
       expect(stored.status).toBe(written[0] ? first : second)
       expect(stored.version).toBe((payment.version || 1) + 1)
     }

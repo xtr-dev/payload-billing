@@ -454,6 +454,56 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     }
   }
 
+  /**
+   * Status changes that are still to be written, per request and invoice id: on a database
+   * without transactions the `status` field's hook takes a new status out of the update and
+   * notes it here, and `writePendingStatus` stores it after the update's own write.
+   */
+  const pendingStatus = new WeakMap<PayloadRequest, Map<string, { read: string; wanted: string }>>()
+
+  /**
+   * Stores the status an update asked for, on a database without transactions, and puts it in
+   * the document the update answers with. One statement that only applies while the invoice
+   * has the status that is expected, so of two requests that change the status at the same
+   * moment the database applies one, and the other is judged by what that one stored: it
+   * may still go on when it takes the invoice further (see `mayStillSetStatus`), and is
+   * refused with a 409 otherwise. The other fields of a refused update have been written by
+   * then; there is no transaction to take them back.
+   */
+  const writePendingStatus = async (req: PayloadRequest, doc: Invoice): Promise<void> => {
+    const pending = pendingStatus.get(req)?.get(String(doc.id))
+    if (!pending) {
+      return
+    }
+    pendingStatus.get(req)?.delete(String(doc.id))
+    let expected = pending.read
+    for (;;) {
+      if (
+        await replaceUniqueText(req, {
+          collection: invoicesSlug,
+          expected,
+          field: 'status',
+          value: pending.wanted,
+          where: { field: 'number', value: doc.number },
+        })
+      ) {
+        break
+      }
+      const current: unknown = (await readStored(req, doc.id))?.status
+      if (typeof current !== 'string') {
+        throw refusal('The invoice was deleted while it was being saved', { status: 409 })
+      }
+      if (current === pending.wanted) {
+        break
+      }
+      if (!mayStillSetStatus(pending.read, current, pending.wanted)) {
+        throw staleStatus(current)
+      }
+      expected = current
+    }
+    doc.status = pending.wanted as Invoice['status']
+  }
+
   const fields: Field[] = [
     {
       name: 'number',
@@ -723,21 +773,41 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       hooks: {
         beforeChange: [
           // On a database without transactions nothing keeps another request from changing
-          // the status between this update's first check (`refuseStaleStatus`, which runs
-          // before the hooks of the host) and its write. The status is read once more here,
-          // after every hook of the collection, which leaves only the moment of the write
-          // itself. With a transaction the invoice was claimed by the first check.
-          async ({ operation, originalDoc, req, value }) => {
-            if (operation !== 'update' || !originalDoc || value === undefined || value === originalDoc.status) {
+          // the status between this update's first check (`refuseStaleStatus`) and its
+          // write: a second look just before the write still leaves the write itself, and two
+          // requests that both looked in time would store their status one over the other (a
+          // payment's `paid` lost under a form's `open`). So a new status is not part of the
+          // update's write there. It is taken out of the data here and written by the
+          // `afterChange` hook with a statement that only applies while the invoice still has
+          // the status this request read (see `writePendingStatus`). With a transaction the
+          // invoice was claimed by the first check and the status is written as usual.
+          async ({ collection, operation, originalDoc, req, siblingData, value }) => {
+            if (operation !== 'update' || !originalDoc || value === originalDoc.status) {
+              return undefined
+            }
+            // Anything that is not a status stays in the data for the validator to refuse.
+            if (typeof value !== 'string' || !INVOICE_STATUSES.includes(value) || typeof originalDoc.status !== 'string') {
               return undefined
             }
             if ((await getTransactionID(req.payload, req)) !== undefined) {
               return undefined
             }
-            const current = (await readStored(req, originalDoc.id))?.status
-            if (current !== undefined && !mayStillSetStatus(originalDoc.status, current, value)) {
-              throw staleStatus(current)
+            // Payload stores a version of the invoice between the update's write and the
+            // `afterChange` hooks. With versions the status therefore stays in the update's
+            // own write, or every version would be stored with the status of the one before.
+            // The status is read once more instead, as late as a hook can, which leaves the
+            // moment of the write itself.
+            if (collection?.versions) {
+              const current = (await readStored(req, originalDoc.id))?.status
+              if (current !== undefined && !mayStillSetStatus(originalDoc.status, current, value)) {
+                throw staleStatus(current)
+              }
+              return undefined
             }
+            const pending = pendingStatus.get(req) ?? new Map<string, { read: string; wanted: string }>()
+            pendingStatus.set(req, pending)
+            pending.set(String(originalDoc.id), { read: originalDoc.status, wanted: value })
+            delete siblingData.status
             return undefined
           },
           leaveUnchangedOut(),
@@ -1086,6 +1156,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       afterChange: [
         async ({ doc, operation, req }) => {
           const logger = createContextLogger(req.payload, 'Invoices Collection')
+
+          await writePendingStatus(req, doc)
 
           // An invoice that is not a draft never keeps a draft's placeholder. The plugin's
           // `beforeChange` hook numbers a draft when the update takes it out of `draft`, but

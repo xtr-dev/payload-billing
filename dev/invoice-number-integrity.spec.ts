@@ -735,7 +735,8 @@ describe.runIf(testAdapterName() === 'mongodb')('MongoDB: a draft that cannot be
     session.startTransaction()
     await db.collections.invoices!.collection.updateOne({ number: draft.number }, { $set: { notes: 'held by a request that never ends' } }, { session })
     try {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Each attempt waits five seconds for the other transaction before it is refused.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         const refused = await update(payload, draft.id, { status: 'open' }).catch((error: unknown) => error as { status?: number })
         expect([409, 503]).toContain((refused as { status?: number }).status)
       }
@@ -747,7 +748,7 @@ describe.runIf(testAdapterName() === 'mongodb')('MongoDB: a draft that cannot be
 
     const finalized = await update(payload, draft.id, { status: 'open' })
     expect(sequenceOf(finalized.number)).toBe(before[`invoice:${year}`]! + 1)
-  })
+  }, 60_000)
 
   test("a marker's age is judged by the database's clock, not by the clock of the server that asks", async () => {
     payload ??= await start({ database: 'integrity-mongo-held', invoiceNumbers: { assign: 'finalize' } })

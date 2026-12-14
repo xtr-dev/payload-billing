@@ -705,6 +705,11 @@ interface ReplaceUniqueTextArgs {
   field: string
   /** The value to store in its place. */
   value: string
+  /**
+   * For a field whose value is not unique: another top-level text field, and the value it
+   * has in the one document that is meant.
+   */
+  where?: { field: string; value: string }
 }
 
 /**
@@ -719,14 +724,14 @@ interface ReplaceUniqueTextArgs {
  */
 export async function replaceUniqueText(
   req: PayloadRequest,
-  { collection, expected, field, value }: ReplaceUniqueTextArgs,
+  { collection, expected, field, value, where }: ReplaceUniqueTextArgs,
 ): Promise<boolean> {
   const { payload } = req
   const session = await getTransactionSession<{ db?: unknown }>(payload, req)
   if (isMongo(payload)) {
     try {
       const result = await mongoCollection(payload, collection).updateOne(
-        { [field]: expected },
+        { [field]: expected, ...(where ? { [where.field]: where.value } : {}) },
         { $set: { [field]: value } },
         session ? { session } : {},
       )
@@ -741,18 +746,20 @@ export async function replaceUniqueText(
     }
   }
   const column = toSnakeCase(field)
-  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column])
+  const whereColumn = where ? toSnakeCase(where.field) : undefined
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column, ...(whereColumn ? [whereColumn] : [])])
   const db = internals(payload)
   if (!table || typeof db.execute !== 'function') {
     throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
   }
+  const only = where && whereColumn ? ` AND "${whereColumn}" = ${sqlLiteral(payload, where.value)}` : ''
   const result = await withLockWaitLimit(payload, session, 'this document', () =>
     db.execute!({
       db: session,
       drizzle: db.drizzle,
       raw:
         `UPDATE ${table} SET "${column}" = ${sqlLiteral(payload, value)} ` +
-        `WHERE "${column}" = ${sqlLiteral(payload, expected)} RETURNING "id"`,
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)}${only} RETURNING "id"`,
     }),
   )
   return (result?.rows?.length ?? 0) === 1

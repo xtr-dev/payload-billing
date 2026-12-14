@@ -193,22 +193,34 @@ const isStaleInvoiceStatus = (error: unknown): boolean =>
 const SETTLE_ATTEMPTS = 5
 
 /**
+ * Where a settlement runs, which decides whether it can be run again after a refusal:
+ *
+ * - `'own'`: it begins and ends its own transaction (or the database has none). Run again
+ *   after a stale status, and after a write conflict on MongoDB.
+ * - `'none'`: inside a request on a database without transactions. Run again after a stale
+ *   status; there is no transaction that the refusal could have ended.
+ * - `'callers'`: inside the transaction of the request that calls it. Never run again: Payload
+ *   ends a request's transaction when an operation in it fails, so a second attempt would
+ *   write outside of it while the caller's own write had been rolled back. The error goes to
+ *   the caller, whose request fails as a whole.
+ */
+type SettlementTransaction = 'callers' | 'none' | 'own'
+
+/**
  * Runs `settle`, which reads a payment's invoice and updates it, again when the update was
  * refused because another request changed the invoice's status between that read and the
  * update (a form that sets a draft to open while the payment arrives). The provider's word
  * that the payment was collected counts whatever the form did, so the invoice is read again
  * and settled as it is now, instead of leaving a paid payment on an invoice that is not.
- *
- * `ownsTransaction` says that `settle` does not run inside a transaction of its caller. Only
- * then can a write conflict be answered by running it again; inside a caller's transaction
- * MongoDB has ended that whole transaction, and the caller has to start over.
  */
-export async function settleAgainWhenStale(settle: () => Promise<void>, { ownsTransaction = false } = {}): Promise<void> {
+export async function settleAgainWhenStale(settle: () => Promise<void>, transaction: SettlementTransaction): Promise<void> {
+  if (transaction === 'callers') {
+    await settle()
+    return
+  }
   for (let attempt = 1; ; attempt += 1) {
     try {
-      // On MongoDB the other request shows as a write conflict when both write at the same
-      // moment; the update is repeated for that too, when it runs in a transaction of its own.
-      await (ownsTransaction ? retryTransient(settle) : settle())
+      await (transaction === 'own' ? retryTransient(settle) : settle())
       return
     } catch (error) {
       if (!isStaleInvoiceStatus(error) || attempt >= SETTLE_ATTEMPTS) {

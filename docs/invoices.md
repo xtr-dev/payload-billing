@@ -290,10 +290,24 @@ would leave a collected payment on an invoice that says `open`.
 - The plugin's own update of the invoice after a payment reads the invoice again when it meets
   that 409, and settles it as it is then.
 
-On Postgres and on MongoDB as a replica set the check holds until the request has written. On
-SQLite and on MongoDB without a replica set there is no way to hold the invoice between the
-check and the write; the plugin checks again just before the write, which leaves a few
-milliseconds in which a second status change can still be written over the first.
+On Postgres and on MongoDB as a replica set the check holds until the request has written:
+Postgres makes the second request wait for the first, and MongoDB ends one of the two (see
+[What each database guarantees](#what-each-database-guarantees)). On SQLite and on MongoDB
+without a replica set nothing can hold the invoice between a check and a write, so a new status
+is written there with a statement of its own, after the other fields of the update, that only
+applies while the invoice still has the status the request read. Of two status changes at the
+same moment the database applies one, and the other is judged by what that one stored. Two
+things follow from that on those databases:
+
+- When the status change is refused with the 409, the other fields of that update have been
+  stored already. There is no transaction to take them back.
+- An `afterChange` hook on a field of the invoice runs before that statement: it is given the
+  old status and finds the old one in the database. The collection's `afterChange` hooks that
+  you add get the new status.
+
+Invoices with `versions` are the exception. Payload stores a version right after the update's
+write, so the status is part of that write there, and a status change that arrives in the few
+milliseconds between another request's last check and its write can still be written over.
 
 This is about requests that overlap. A form that was opened before the payment arrived and is
 saved after it, with the old status still in it, is a change like any other for now: it sets a
@@ -424,9 +438,9 @@ those rare. SQLite fits one server process.
   moment, one is ended with a write conflict and nothing of it is stored. Over REST the plugin
   answers it with a 503 that says to try again, in place of Payload's 500; the Local API throws
   MongoDB's error, and GraphQL reports it as Payload does. When the request that is ended had
-  drawn a number, that number is a gap. For two requests that finalize the same
-  draft the plugin sees it coming: the second is refused with a 409 that names the number the
-  invoice got, before it draws one itself.
+  drawn a number, that number is a gap. A request that takes a draft out of `draft` does not
+  get that far: it writes to the invoice before it draws, so the one that is ended has no
+  number yet, and is refused with a 409 that names the number the invoice got.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself

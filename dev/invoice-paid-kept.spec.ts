@@ -84,6 +84,38 @@ const holdsUp = (field: 'description' | 'notes' | 'status') => (collection: Coll
   },
 })
 
+/**
+ * Adds a `beforeChange` hook to the `notes` field that waits when the note is a text that
+ * `holdNext` was called with, with 'late: ' in front. Field hooks run after every hook of the
+ * collection, so a save held here has made all its checks and only has its write left.
+ */
+const holdsUpLate = (collection: CollectionConfig): CollectionConfig => ({
+  ...collection,
+  fields: collection.fields.map((field) => {
+    if (!('name' in field) || field.name !== 'notes' || field.type !== 'textarea') {
+      return field
+    }
+    return {
+      ...field,
+      hooks: {
+        ...field.hooks,
+        beforeChange: [
+          ...(field.hooks?.beforeChange ?? []),
+          async ({ value }: { value?: unknown }) => {
+            const hold = holds.get(`late: ${String(value)}`)
+            if (hold) {
+              holds.delete(`late: ${String(value)}`)
+              hold.enter()
+              await hold.released
+            }
+            return value
+          },
+        ],
+      },
+    }
+  }),
+})
+
 const start = async (database: string, assign: 'create' | 'finalize', invoiceField: 'notes' | 'status' = 'notes'): Promise<Payload> => {
   const config = await buildConfig({
     collections: [],
@@ -92,7 +124,10 @@ const start = async (database: string, assign: 'create' | 'finalize', invoiceFie
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
-        collections: { invoices: { extend: holdsUp(invoiceField) }, payments: { extend: holdsUp('description') } },
+        collections: {
+          invoices: { extend: (collection) => holdsUpLate(holdsUp(invoiceField)(collection)) },
+          payments: { extend: holdsUp('description') },
+        },
         invoiceNumbers: { assign },
         providers: [testProvider({ enabled: true })],
       }),
@@ -206,6 +241,48 @@ describe.each(['create', 'finalize'] as const)('a save of an invoice that overla
     const stored = await readInvoice(payload, invoice.id)
     expectPaidInFull(stored, await readPayment(payload, payment.id))
     expect(stored.number).toMatch(/^INV-/)
+  })
+})
+
+describe('a save that sets a status and has only its write left when the payment arrives', () => {
+  test.each(['create', 'finalize'] as const)('does not write its status over the payment (assign: %s)', async (assign) => {
+    const payload = await start(`paid-kept-late-${assign}`, assign)
+    const invoice = await createInvoice(payload, assign === 'finalize' ? 'draft' : 'open')
+    const payment = await createPayment(payload, invoice)
+    const key = `last moment ${String(invoice.id)}`
+    const hold = holdNext(`late: ${key}`)
+
+    // With assign 'finalize' the save opens the draft; otherwise it voids the open invoice.
+    const wanted = assign === 'finalize' ? 'open' : 'void'
+    const save = updateInvoice(payload, invoice.id, { notes: key, status: wanted }).catch((error: unknown) => error)
+    await hold.entered
+    const paid = succeed(payload, payment).catch((error: unknown) => error)
+    await pause(300)
+    hold.release()
+    const [saved, settled] = await Promise.all([save, paid])
+
+    const stored = await readInvoice(payload, invoice.id)
+    const storedPayment = await readPayment(payload, payment.id)
+    if (settled instanceof Error) {
+      // The save held the invoice (Postgres makes the payment wait instead, MongoDB with
+      // transactions ends it): nothing of the payment is stored, and it can be reported again.
+      expect(mongoWithTransactions ? 'ended by MongoDB' : settled.message).toBe('ended by MongoDB')
+      expect(storedPayment.status).toBe('pending')
+      expect(stored.status).toBe(wanted)
+      return
+    }
+    expect(storedPayment.status).toBe('succeeded')
+    if (stored.status === wanted && wanted === 'void') {
+      // The save was first and the payment found a voided invoice: it is recorded on it.
+      expect(String(stored.payment)).toBe(String(payment.id))
+      return
+    }
+    // The payment was first, or came after an opened draft: the invoice is paid, and a save
+    // that would have taken that back was refused.
+    expectPaidInFull(stored, storedPayment)
+    if (saved instanceof Error) {
+      expect((saved as { status?: number }).status).toBe(409)
+    }
   })
 })
 

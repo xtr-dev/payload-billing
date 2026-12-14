@@ -8,7 +8,7 @@ import type {
   Option,
   PayloadRequest,
 } from 'payload'
-import { deferUntilCommitted } from '@xtr-dev/payload-tx'
+import { deferUntilCommitted, getTransactionID } from '@xtr-dev/payload-tx'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
@@ -33,6 +33,7 @@ import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
+import { claimByUniqueText } from '../utils/sequence'
 import { writeConflictAnswer } from '../utils/transientError'
 
 /**
@@ -512,10 +513,18 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
               await runHookSideEffect(req, async () => {
                 // The payment is paid whether or not its invoice still exists: a deleted invoice
                 // leaves nothing to mark, and must not make the status update fail.
-                // Another request can change the invoice's status between the read below and
-                // the update (a form that sets a draft to open). The update is then refused,
-                // because it rests on a status the invoice no longer has; the payment's word
-                // counts all the same, so the invoice is read again and settled as it is now.
+                // Another request can change the invoice's status at this moment (a form that
+                // sets a draft to open, or voids the invoice). The payment's word counts all
+                // the same, and it has to be judged by the invoice as that request left it.
+                // On Postgres, in the request's transaction, the invoice's row is therefore
+                // held first, which waits for such a request to finish, and the invoice is
+                // read after that. Without a transaction the update below is refused when it
+                // rests on a status the invoice no longer has, and is done again from a new
+                // read. (On MongoDB the database ends one of the two requests.)
+                const inTransaction = (await getTransactionID(req.payload, req)) !== undefined
+                if (inTransaction && req.payload.db.name === 'postgres') {
+                  await claimByUniqueText(req, { collection: invoicesSlug, field: 'id', read: 'status', value: invoiceId })
+                }
                 await settleAgainWhenStale(async () => {
                   const invoice = await findSideEffectTarget<Invoice>(req, invoicesSlug, invoiceId)
                   if (!invoice) {
@@ -552,7 +561,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                       ? `Payment ${doc.id} succeeded, invoice ${invoiceId} marked as paid`
                       : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
                   )
-                })
+                }, inTransaction ? 'callers' : 'none')
               }, (error) => logger.error(`Failed to update invoice status: ${error}`))
             }
           }

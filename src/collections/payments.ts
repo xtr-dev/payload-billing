@@ -27,7 +27,7 @@ import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
-import { mayUndoSettlement, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredUpdatedAt, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
@@ -217,6 +217,14 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
     }
   }
 
+  /**
+   * The updates that were sent `status: 'succeeded'`, per request, by payment id: noted by the
+   * `status` field's `beforeValidate` hook, which still sees what the caller sent, and read by
+   * the `afterChange` hook. Such an update says "this payment was collected" whether or not
+   * the payment already had that status, and the invoice is settled on that word either way.
+   */
+  const reportedSucceeded = new WeakMap<PayloadRequest, Set<string>>()
+
   const fields: Field[] = [
     {
       name: 'provider',
@@ -256,6 +264,19 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         beforeValidate: [
           // A save made from an older copy of the payment is refused as a whole.
           refuseStaleSave('payment'),
+          // See `reportedSucceeded`. Noted anew by every update of the payment in a request.
+          ({ operation, originalDoc, req, siblingData }) => {
+            if (operation === 'update' && originalDoc) {
+              const reported = reportedSucceeded.get(req) ?? new Set<string>()
+              reportedSucceeded.set(req, reported)
+              if (siblingData?.status === 'succeeded') {
+                reported.add(String(originalDoc.id))
+              } else {
+                reported.delete(String(originalDoc.id))
+              }
+            }
+            return undefined
+          },
           // These statuses say that money was received (and what of it went back). An update
           // takes a payment out of them only when the caller decided that on the payment as
           // it is now, not when a client sends along the status it read earlier: a form that
@@ -350,7 +371,34 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         position: 'sidebar',
       },
-      hooks: { beforeChange: [leaveUnchangedOut(sameDocument)] },
+      hooks: {
+        beforeChange: [leaveUnchangedOut(sameDocument)],
+        beforeValidate: [
+          // The link to the invoice is part of what a collected payment records: the invoice
+          // points back at it as the payment that paid it. It is emptied under the same rule
+          // as leaving the status (see `mayUndoSettlement`), so that a document sent back
+          // from a copy made before the link existed does not take it away.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            const status: unknown = originalDoc?.status
+            const linked: unknown = originalDoc?.invoice
+            if (
+              operation !== 'update' ||
+              (value !== null && value !== '') ||
+              linked === null ||
+              linked === undefined ||
+              typeof status !== 'string' ||
+              !MONEY_RECEIVED.includes(status)
+            ) {
+              return undefined
+            }
+            if (!mayUndoSettlement(args)) {
+              throw settlementKept('payment', status, 'removing its invoice')
+            }
+            return undefined
+          },
+        ],
+      },
       relationTo: invoicesSlug,
     },
     {
@@ -520,8 +568,11 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
     },
     hooks: {
       afterChange: [
-        async ({ context, doc, operation, req, previousDoc }) => {
+        async (args) => {
+          const { context, doc, operation, req, previousDoc } = args
           const logger = createContextLogger(req.payload, 'Payments Collection')
+
+          await keepUpdatedAtMoving(paymentsSlug)(args as never)
 
           if (operation === 'create') {
             // The document is inserted, so the provider payment started for it is no longer
@@ -531,8 +582,15 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
 
           const paymentSucceeded = doc.status === 'succeeded'
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
+          // An update that says `succeeded` of a payment that already is: the provider's
+          // message delivered again, a sync, or the same update sent a second time. The
+          // invoice is looked at again all the same. It is normally settled by then and
+          // nothing is written (see `settleInvoice`). When the earlier attempt to settle it
+          // failed on a database without transactions (a hook of the host that threw after
+          // the payment had been stored), this is what settles it after all.
+          const reportedAgain = operation === 'update' && reportedSucceeded.get(req)?.delete(String(doc.id)) === true
 
-          if (paymentSucceeded && (operation === 'create' || statusChanged)) {
+          if (paymentSucceeded && (operation === 'create' || statusChanged || reportedAgain)) {
             // A payment that succeeds settles its linked invoice, provided it covers it.
             // `req` keeps the invoice update in this request's transaction, so the invoice
             // changes exactly when the payment's new status is committed.
@@ -567,7 +625,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                   if (settlement.warning) {
                     logger.warn(settlement.warning)
                   }
-                  if (settlement.duplicateOf !== null) {
+                  // The host is told once about a double payment, when the second payment
+                  // succeeds, and not again each time that payment is reported.
+                  if (settlement.duplicateOf !== null && (operation === 'create' || statusChanged)) {
                     await reportDuplicatePayment(req, pluginConfig, paymentsSlug, doc, invoice, settlement.duplicateOf)
                   }
                   if (!settlement.data) {
@@ -590,11 +650,16 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                       : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
                   )
                 }, inTransaction ? 'callers' : 'none')
-              }, (error) => logger.error(`Failed to update invoice status: ${error}`))
+              }, (error) =>
+                logger.error(
+                  `Failed to update invoice status: ${error}. Payment ${doc.id} is stored as succeeded; its invoice ${invoiceId} ` +
+                    'is settled when the payment is reported or saved as succeeded again',
+                ))
             }
           }
         },
       ] satisfies CollectionAfterChangeHook<Payment>[],
+      afterOperation: [answerWithStoredUpdatedAt(paymentsSlug)],
       afterError: [
         // Payload calls this for a REST or GraphQL request on the collection that failed. On a
         // database without transactions it is the only place where a create that failed after
@@ -609,7 +674,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       ],
       beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
       // Text in `amount` is judged as the caller sent it, before Payload reads it as a number.
-      beforeOperation: [refuseNumberTextHook(['amount'])],
+      beforeOperation: [noteSentUpdatedAt, refuseNumberTextHook(['amount'])],
     },
     timestamps: true,
   }

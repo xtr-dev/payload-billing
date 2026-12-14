@@ -1,5 +1,5 @@
 import type { Payload } from 'payload'
-import { resolveSqlTable, toSnakeCase } from '@xtr-dev/payload-tx'
+import { resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
 import { collectionSlugByRole } from './collections/roles'
 import { createContextLogger } from './utils/logger'
 
@@ -7,7 +7,9 @@ import { createContextLogger } from './utils/logger'
 type MongoModel = {
   collection: {
     countDocuments: (filter: Record<string, unknown>) => Promise<number>
+    find: (filter: Record<string, unknown>, options?: Record<string, unknown>) => { toArray: () => Promise<Record<string, unknown>[]> }
     updateMany: (filter: Record<string, unknown>, update: Record<string, unknown>) => Promise<{ modifiedCount: number }>
+    updateOne: (filter: Record<string, unknown>, update: Record<string, unknown>) => Promise<{ modifiedCount: number }>
   }
 }
 
@@ -219,9 +221,139 @@ export const repairUnreadableInvoiceFigures: UpgradeStep = {
   sinceVersion: '0.17.0',
 }
 
+/** MongoDB's error code for a write that would store a unique value a second time. */
+const MONGO_DUPLICATE_KEY = 11000
+
+/**
+ * The white space the step below removes from around an invoice number: a space, a tab, a
+ * line feed and a carriage return. That is what typing, pasting and a CSV import leave behind,
+ * and what all three databases can be asked for in the same way.
+ */
+const NUMBER_PADDING = ' \t\n\r'
+
+/** `number` without the white space of {@link NUMBER_PADDING} around it. */
+const withoutPadding = (number: string): string => number.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '')
+
+/** The SQL expression for the same, on Postgres and on SQLite. */
+const SQL_NUMBER_WITHOUT_PADDING = `trim("number", ' ' || char(9) || char(10) || char(13))`
+
+/** The SQL function `char` under the name Postgres has for it. */
+const sqlForDatabase = (payload: Payload, statement: string): string =>
+  (payload.db as { name?: string }).name === 'postgres' ? statement.replace(/char\(/g, 'chr(') : statement
+
+/** The MongoDB filter for a number with such white space around it. */
+const MONGO_PADDED_NUMBER = { number: { $regex: `^[${NUMBER_PADDING}]|[${NUMBER_PADDING}]$` } }
+
+/** The invoices whose stored number has white space around it: their id and that number. */
+const paddedInvoiceNumbers = async (payload: Payload): Promise<{ id: unknown; number: string }[]> => {
+  const { model, sql } = invoiceStore(payload)
+  if (model) {
+    const found = await model.collection.find(MONGO_PADDED_NUMBER, { projection: { number: 1 } }).toArray()
+    return found.map((invoice) => ({ id: invoice._id, number: String(invoice.number) }))
+  }
+  if (!sql) {
+    return []
+  }
+  const result = await sql.db.execute({
+    drizzle: sql.db.drizzle,
+    raw: sqlForDatabase(payload, `SELECT "id", "number" FROM ${sql.table} WHERE "number" <> ${SQL_NUMBER_WITHOUT_PADDING} ORDER BY "id"`),
+  })
+  return (result.rows ?? []).map((row) => ({ id: (row as { id: unknown }).id, number: String((row as { number: unknown }).number) }))
+}
+
+/**
+ * Upgrade step for invoices whose stored number has white space around it (`"INV-2026-0007 "`).
+ * Versions up to 0.16.0 stored a number exactly as it was sent, so a number that was typed or
+ * pasted with a space, or imported from a file with the line ending still on it, is stored
+ * that way. This version trims a number when it is written.
+ *
+ * Such an invoice works without the step: it can be read, saved and paid, and its number is
+ * trimmed by the first update that sends the number without the white space. What the step
+ * changes is what the invoice shows and prints, and what a search for the number finds.
+ *
+ * - `check` returns how many invoices have such a number. One query over the invoices.
+ * - `run` stores the number without the white space, one invoice at a time, and returns how
+ *   many it changed. A number that another invoice already has in its trimmed form is not
+ *   written, because two invoices would share a number then. It is left as it is and logged
+ *   as a warning that names both invoices, and `check` keeps counting it until one of the two
+ *   has been given another number. Only `number` is written, straight to the database: no hook
+ *   runs, `updatedAt` stays as it is, and stored versions of invoices (the `versions` option)
+ *   are not touched. It runs outside of any transaction of the caller.
+ *
+ * Only a space, a tab, a line feed and a carriage return are removed. The step may run while
+ * instances of 0.16.0 are still up. They can store new such numbers, so run it again once
+ * they are gone.
+ */
+export const trimInvoiceNumbers: UpgradeStep = {
+  id: 'trim-invoice-numbers',
+  check: async (payload) => (await paddedInvoiceNumbers(payload)).length,
+  run: async (payload) => {
+    const { model, sql } = invoiceStore(payload)
+    const logger = createContextLogger(payload, 'Upgrade')
+    let changed = 0
+    for (const { id, number } of await paddedInvoiceNumbers(payload)) {
+      const trimmed = withoutPadding(number)
+      // A number of white space only has no trimmed form; the invoice keeps what it has.
+      if (trimmed === '') {
+        logger.warn(`Invoice ${String(id)} has a number of white space only; it was left as it is`)
+        continue
+      }
+      let written = false
+      let holder: unknown
+      if (model) {
+        // Looked up first: on MongoDB the unique index on `number` can be missing (it cannot
+        // be built while two invoices share a number), and then nothing else would refuse.
+        holder = (await model.collection.find({ number: trimmed }, { projection: { _id: 1 } }).toArray())[0]?._id
+        if (holder === undefined) {
+          try {
+            written = (await model.collection.updateOne({ _id: id, number }, { $set: { number: trimmed } })).modifiedCount === 1
+          } catch (error) {
+            // Another invoice got the number between the lookup and the write.
+            if ((error as { code?: unknown } | null)?.code !== MONGO_DUPLICATE_KEY) {
+              throw error
+            }
+            holder = 'another invoice'
+          }
+        }
+      } else if (sql) {
+        const literal = (text: string) => sqlLiteral(payload, text)
+        const taken = await sql.db.execute({
+          drizzle: sql.db.drizzle,
+          raw: `SELECT "id" FROM ${sql.table} WHERE "number" = ${literal(trimmed)}`,
+        })
+        holder = (taken.rows?.[0] as { id?: unknown } | undefined)?.id
+        if (holder === undefined) {
+          // The statement itself looks once more, so a number taken since the lookup is not
+          // written either; the unique index on `number` stands behind both.
+          const result = await sql.db.execute({
+            drizzle: sql.db.drizzle,
+            raw:
+              `UPDATE ${sql.table} SET "number" = ${literal(trimmed)} ` +
+              `WHERE "id" = ${sqlIdLiteral(payload, id as number | string)} AND "number" = ${literal(number)} ` +
+              `AND NOT EXISTS (SELECT 1 FROM ${sql.table} WHERE "number" = ${literal(trimmed)}) RETURNING "id"`,
+          })
+          written = (result.rows?.length ?? 0) === 1
+        }
+      }
+      if (written) {
+        changed += 1
+      } else if (holder !== undefined) {
+        logger.warn(
+          `Invoice ${String(id)} keeps the number ${JSON.stringify(number)}: without the white space around it, ` +
+            `it is the number of invoice ${String(holder)}. Give one of the two another number.`,
+        )
+      }
+    }
+    return changed
+  },
+  safeWhileOldInstancesRun: true,
+  sinceVersion: '0.17.0',
+}
+
 /** The upgrade steps a start checks, with the call the warning tells the host to make. */
 const UPGRADE_STEPS: { call: string; step: UpgradeStep }[] = [
   { call: 'repairUnreadableInvoiceFigures.run(payload)', step: repairUnreadableInvoiceFigures },
+  { call: 'trimInvoiceNumbers.run(payload)', step: trimInvoiceNumbers },
 ]
 
 /**

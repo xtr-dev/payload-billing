@@ -1,5 +1,5 @@
 import { LOST_TO_ANOTHER_REQUEST } from './transientError'
-import type { Payload, PayloadRequest } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 
 import { createHash, randomUUID } from 'crypto'
 import {
@@ -9,6 +9,7 @@ import {
   runAfterCommit,
   sqlLiteral,
   toSnakeCase,
+  sqlIdLiteral,
 } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
@@ -705,11 +706,6 @@ interface ReplaceUniqueTextArgs {
   field: string
   /** The value to store in its place. */
   value: string
-  /**
-   * For a field whose value is not unique: another top-level text field, and the value it
-   * has in the one document that is meant.
-   */
-  where?: { field: string; value: string }
 }
 
 /**
@@ -724,14 +720,14 @@ interface ReplaceUniqueTextArgs {
  */
 export async function replaceUniqueText(
   req: PayloadRequest,
-  { collection, expected, field, value, where }: ReplaceUniqueTextArgs,
+  { collection, expected, field, value }: ReplaceUniqueTextArgs,
 ): Promise<boolean> {
   const { payload } = req
   const session = await getTransactionSession<{ db?: unknown }>(payload, req)
   if (isMongo(payload)) {
     try {
       const result = await mongoCollection(payload, collection).updateOne(
-        { [field]: expected, ...(where ? { [where.field]: where.value } : {}) },
+        { [field]: expected },
         { $set: { [field]: value } },
         session ? { session } : {},
       )
@@ -746,20 +742,98 @@ export async function replaceUniqueText(
     }
   }
   const column = toSnakeCase(field)
-  const whereColumn = where ? toSnakeCase(where.field) : undefined
-  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column, ...(whereColumn ? [whereColumn] : [])])
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column])
   const db = internals(payload)
   if (!table || typeof db.execute !== 'function') {
     throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
   }
-  const only = where && whereColumn ? ` AND "${whereColumn}" = ${sqlLiteral(payload, where.value)}` : ''
   const result = await withLockWaitLimit(payload, session, 'this document', () =>
     db.execute!({
       db: session,
       drizzle: db.drizzle,
       raw:
         `UPDATE ${table} SET "${column}" = ${sqlLiteral(payload, value)} ` +
-        `WHERE "${column}" = ${sqlLiteral(payload, expected)}${only} RETURNING "id"`,
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)} RETURNING "id"`,
+    }),
+  )
+  return (result?.rows?.length ?? 0) === 1
+}
+
+interface ReplaceTextWithMoreArgs {
+  /** Slug of the collection that holds the document. */
+  collection: string
+  /** Top-level date fields to store with the same statement: ISO text, or `null` to empty one. */
+  dates?: Record<string, null | string>
+  /** A top-level text field with a unique value per document, and its value in the document that is meant. */
+  document: { field: string; value: string }
+  /** The value `field` must still have for the write to happen. */
+  expected: string
+  /** Name of the top-level text field to replace. */
+  field: string
+  /** Top-level relationship fields (to one collection) to store with the same statement: an id, or `null`. */
+  relationships?: Record<string, null | number | string>
+  /** The value to store in `field`. */
+  value: string
+}
+
+/**
+ * Replaces the value of a text field of one document, and stores dates and relationships
+ * along with it, in one statement that only applies while the field still holds `expected`.
+ * Tells whether it did. The write joins the request's transaction when it has one.
+ *
+ * One statement, so that no reader and no failure in between finds part of it: an invoice's
+ * status `paid` is stored together with the date it was paid and the payment that paid it, or
+ * none of the three is.
+ */
+export async function replaceTextWithMore(
+  req: PayloadRequest,
+  { collection, dates = {}, document, expected, field, relationships = {}, value }: ReplaceTextWithMoreArgs,
+): Promise<boolean> {
+  const { payload } = req
+  if (isMongo(payload)) {
+    // Payload's adapter turns this into one `findOneAndUpdate` with the conditions in its
+    // filter, and stores the dates and ids in the types the collection uses.
+    try {
+      const written = await payload.db.updateOne({
+        collection: collection as CollectionSlug,
+        data: { ...dates, ...relationships, [field]: value },
+        req,
+        where: { and: [{ [document.field]: { equals: document.value } }, { [field]: { equals: expected } }] },
+      })
+      return Boolean(written)
+    } catch (error) {
+      if (isMongoRetryable(error)) {
+        throw refusal('Another request changed this document at the same moment. Try again.', { status: 503 })
+      }
+      throw error
+    }
+  }
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  const column = toSnakeCase(field)
+  const documentColumn = toSnakeCase(document.field)
+  const assignments: [string, string][] = [
+    [column, sqlLiteral(payload, value)],
+    ...Object.entries(dates).map(([name, date]): [string, string] => [
+      toSnakeCase(name),
+      sqlLiteral(payload, date === null ? null : new Date(date)),
+    ]),
+    ...Object.entries(relationships).map(([name, id]): [string, string] => [
+      `${toSnakeCase(name)}_id`,
+      id === null ? sqlLiteral(payload, null) : sqlIdLiteral(payload, id),
+    ]),
+  ]
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', documentColumn, ...assignments.map(([name]) => name)])
+  const db = internals(payload)
+  if (!table || typeof db.execute !== 'function') {
+    throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
+  }
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `UPDATE ${table} SET ${assignments.map(([name, literal]) => `"${name}" = ${literal}`).join(', ')} ` +
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)} AND "${documentColumn}" = ${sqlLiteral(payload, document.value)} RETURNING "id"`,
     }),
   )
   return (result?.rows?.length ?? 0) === 1

@@ -29,6 +29,8 @@ import { ensureUniqueIndex, holdSequenceTurn, replaceUniqueText } from '../utils
 import { wait } from '../utils/transientError'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
+import { refuseNumberText } from '../utils/numberText'
+import { refuseRowIdsInUse } from '../utils/lineRowIds'
 import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxFields'
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
@@ -65,6 +67,29 @@ const isApiCaller = (req: PayloadRequest): boolean =>
  * one number and one write; on a database without transactions that takes milliseconds.
  */
 const FINALIZE_WAIT_MS = 5_000
+
+/**
+ * Every number field of an invoice, as paths for `refuseNumberText`. The totals the plugin
+ * calculates (`subtotal`, `amount`, a line's `totalAmount`, the breakdown) are among them
+ * although a value sent for them is overwritten: one rule for all number fields is easier to
+ * rely on than a list of fields in which text happens to be ignored.
+ */
+const INVOICE_NUMBER_FIELDS = [
+  'items.*.quantity',
+  'items.*.unitAmount',
+  'items.*.taxRate',
+  'items.*.totalAmount',
+  'discountAmount',
+  'taxAmount',
+  'subtotal',
+  'amount',
+  'taxBreakdown.*.rate',
+  'taxBreakdown.*.netAmount',
+  'taxBreakdown.*.taxAmount',
+]
+
+/** Whether a stored figure is "not a number", which 0.16.0 stored for text sent as a figure. */
+const isUnreadable = (value: unknown): boolean => typeof value === 'number' && Number.isNaN(value)
 
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
@@ -854,6 +879,17 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('The invoice number must be text', { path: 'number' })
           }
 
+          // `items` has to be a list of lines. Payload's array field takes a number as a count
+          // of rows: it stores the invoice without lines, with totals that were never
+          // calculated (on create) or that belong to the lines it has just removed (on update).
+          const sentLines: unknown = data?.items
+          if (sentLines !== undefined && sentLines !== null && !Array.isArray(sentLines)) {
+            throw refusal('items must be a list of invoice lines', { path: 'items' })
+          }
+
+          // Text in a figure is judged as the caller sent it, before Payload reads it as a number.
+          refuseNumberText(data, INVOICE_NUMBER_FIELDS)
+
           // On MongoDB with transactions, requests that will draw a number from the series take
           // turns, and they have to line up before their transaction runs its first operation
           // (see `holdSequenceTurn`). This hook is the one place that early. It cannot see the
@@ -879,7 +915,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         },
       ] satisfies CollectionBeforeOperationHook[],
       beforeValidate: [
-        ({ data, operation, originalDoc }) => {
+        async ({ data, operation, originalDoc, req }) => {
           if (!data) {return}
 
           // With a customer collection an invoice is billed either to a customer record or to a
@@ -917,7 +953,27 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // figure are all here whatever the request sent, and the stored totals always agree
           // with the stored lines. A total the caller sends is overwritten.
           const storedItems = stored?.items
+          // Checked in `beforeOperation` for what a caller sends; once more here, for data
+          // that a hook of the host changed since, because the code below relies on it.
+          if (data.items !== undefined && data.items !== null && !Array.isArray(data.items)) {
+            throw refusal('items must be a list of invoice lines', { path: 'items' })
+          }
           const sentItems: unknown[] | undefined = Array.isArray(data.items) ? data.items : undefined
+          if (sentItems) {
+            await refuseRowIdsInUse(req, { collection: invoicesSlug, documentId: stored?.id, field: 'items', rows: sentItems, storedRows: storedItems })
+          }
+          // 0.16.0 stored "not a number" in these two figures when it was sent text for them,
+          // and counted the figure as 0 in the amount. Payload has filled the stored value
+          // in where the request left the field out, so it is still unreadable here. It
+          // counts as 0, as before, and 0 is what this update stores for it; the update is not
+          // refused for a value it did not send. (An empty `taxAmount` is "no figure from
+          // the host", which the calculation below turns into 0 for an invoice without rates.)
+          if (stored && isUnreadable(stored.discountAmount) && isUnreadable(data.discountAmount)) {
+            data.discountAmount = 0
+          }
+          if (stored && isUnreadable(stored.taxAmount) && isUnreadable(data.taxAmount)) {
+            data.taxAmount = null
+          }
           if (!sentItems && !Array.isArray(storedItems)) {
             // No lines at all: the `items` field's own `required` validation reports it.
             return
@@ -1086,7 +1142,15 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             if (!(error instanceof APIError) || !stored || !inputsUnchanged) {
               throw error
             }
-            data.items = storedItems
+            // The lines keep their stored figures and tax fields. What the request changed
+            // of a line besides those (its description, a field the host added) is kept.
+            data.items = sentItems
+              ? sentItems.map((raw, index) => {
+                  const storedItem = storedItems[index]
+                  const { taxCategory, taxLabel, taxRate, taxReason, totalAmount } = storedItem
+                  return { ...storedItem, ...(typeof raw === 'object' && raw !== null ? raw : {}), taxCategory, taxLabel, taxRate, taxReason, totalAmount }
+                })
+              : storedItems
             data.subtotal = stored.subtotal
             data.taxAmount = stored.taxAmount
             data.taxOverridden = stored.taxOverridden

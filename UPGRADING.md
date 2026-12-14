@@ -122,6 +122,10 @@ Other things that changed with it:
   refused with a 409 when it would take the invoice back (to `open` after a payment marked it
   `paid`). Read the invoice again and decide then
   ([Changes at the same moment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#changes-at-the-same-moment)).
+  On SQLite without `transactionOptions` and on MongoDB without a replica set, a new status is
+  written by a statement of its own after the other fields of the update: an `afterChange` hook
+  on a field of the invoice still gets the old status there, and when the status change is
+  refused the other fields of that update have been stored.
 - A number is never replaced by a `DRAFT-` placeholder, and never removed: such an update is
   refused (409, or 400 for an empty number), also through the Local API. Code of yours that
   resets an invoice to a placeholder passes `context: { billingReleaseInvoiceNumber: true }`.
@@ -138,6 +142,53 @@ Other things that changed with it:
 [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
 describes every option, numbering drafts on finalizing (`assign: 'finalize'`), and what each
 database guarantees.
+
+### Breaking: a paid invoice or a collected payment is not set back by an old form
+
+In 0.16.0 and before, an admin who had an invoice open while its payment arrived, and saved the
+form afterwards, set the invoice back to `open` and emptied `paidAt`: the form sent back the
+status it had been opened with. The same happened to a payment's form, which set a `succeeded`
+payment back to `pending`. The provider had been answered and did not report the payment again.
+
+Two rules now hold for REST, GraphQL, the admin panel and the Local API with
+`overrideAccess: false`:
+
+- An update that sends an `updatedAt` older than the stored one is refused with a 409 ("changed
+  after you opened it. Reload it and make your change again"), on invoices and payments. The
+  admin panel sends `updatedAt` with every save. An admin who gets this message reloads the
+  page and makes the change again.
+- An invoice leaves `paid`, and a payment leaves `succeeded`, `partially_refunded` or
+  `refunded`, only by an update that sends the document's current `updatedAt`. Without it the
+  update is refused with a 400. The same holds for emptying `paidAt` or `payment` of an invoice.
+
+What to change:
+
+- **Reopening a paid invoice in the admin panel** works as before on a page that is up to date:
+  change the status and save.
+- **A client of your own that sets a paid invoice back** (`PATCH { status: 'open' }`) has to
+  read the invoice first and send its `updatedAt` along:
+  `PATCH { status: 'open', updatedAt: '<as read>' }`. The same for a payment.
+- **A bulk update** (`PATCH /api/invoices?where=...`) can no longer take paid invoices out of
+  `paid`. Do it per invoice, or in your own code.
+- **Your own code through the Local API** is not affected: `payload.update` overrides access by
+  default. If you call it with `overrideAccess: false`, pass
+  `context: { billingAllowStatusBack: true }` for the update that may set the status back.
+- **A client that sends `updatedAt` it did not read** (a fixed value, or one from a cache) gets
+  the 409 when that value is older than the stored one. Leave the field out or send the one you
+  read.
+
+To find invoices this has happened to under 0.16.0, look for invoices that are not `paid` while
+a `succeeded` payment of the same amount points at them:
+
+```sql
+SELECT i.id, i.number, i.status, p.id AS payment
+FROM invoices i JOIN payments p ON p.invoice_id = i.id
+WHERE p.status = 'succeeded' AND i.status <> 'paid' AND p.amount = i.amount;
+```
+
+and for payments that your provider's dashboard shows as paid while the site says `pending`.
+[A form saved after the payment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#a-form-saved-after-the-payment)
+has the details.
 
 ### Breaking: tax rates on invoice lines, and new columns in the schema
 

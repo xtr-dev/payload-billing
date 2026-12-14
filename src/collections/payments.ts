@@ -27,6 +27,7 @@ import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
+import { mayUndoSettlement, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
@@ -191,6 +192,9 @@ const PAYMENT_STATUS_OPTIONS = [
 ]
 const PAYMENT_STATUSES = PAYMENT_STATUS_OPTIONS.map((option) => option.value)
 
+/** The payment statuses that say money was received, in full or with part or all of it refunded. */
+const MONEY_RECEIVED: string[] = ['succeeded', 'partially_refunded', 'refunded']
+
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
@@ -247,7 +251,31 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       },
       options: PAYMENT_STATUS_OPTIONS,
       defaultValue: 'pending',
-      hooks: { beforeChange: [leaveUnchangedOut()] },
+      hooks: {
+        beforeChange: [leaveUnchangedOut()],
+        beforeValidate: [
+          // A save made from an older copy of the payment is refused as a whole.
+          refuseStaleSave('payment'),
+          // These statuses say that money was received (and what of it went back). An update
+          // takes a payment out of them only when the caller decided that on the payment as
+          // it is now, not when a client sends along the status it read earlier: a form that
+          // was opened while the payment was pending would set a collected payment back.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            const stored: unknown = originalDoc?.status
+            if (operation !== 'update' || typeof stored !== 'string' || !MONEY_RECEIVED.includes(stored)) {
+              return undefined
+            }
+            if (typeof value !== 'string' || MONEY_RECEIVED.includes(value)) {
+              return undefined
+            }
+            if (!mayUndoSettlement(args)) {
+              throw settlementKept('payment', stored, `setting its status to ${value}`)
+            }
+            return undefined
+          },
+        ],
+      },
       required: true,
       // What Payload checks for a required select, with one exception: an update that leaves
       // the status as it is does not write it and so has no value here.

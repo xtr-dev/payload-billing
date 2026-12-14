@@ -81,6 +81,22 @@ const holdsUp = (field: 'description' | 'notes' | 'status') => (collection: Coll
         return data
       },
     ],
+    // The same before the update has read the document: `holdNext` with 'sent: ' in front.
+    // That is a request that was sent but had to wait for the database, as on SQLite while
+    // another server process writes.
+    beforeOperation: [
+      ...(collection.hooks?.beforeOperation ?? []),
+      async ({ args }) => {
+        const key = `sent: ${String((args as { data?: Record<string, unknown> } | undefined)?.data?.[field])}`
+        const hold = holds.get(key)
+        if (hold) {
+          holds.delete(key)
+          hold.enter()
+          await hold.released
+        }
+        return args
+      },
+    ],
   },
 })
 
@@ -283,6 +299,33 @@ describe('a save that sets a status and has only its write left when the payment
     if (saved instanceof Error) {
       expect((saved as { status?: number }).status).toBe(409)
     }
+  })
+})
+
+describe('a save that was sent before the payment and reads the invoice after it', () => {
+  test.each(['create', 'finalize'] as const)('does not take the invoice back from paid (assign: %s)', async (assign) => {
+    const payload = await start(`paid-kept-sent-${assign}`, assign)
+    const invoice = await createInvoice(payload, assign === 'finalize' ? 'draft' : 'open')
+    const payment = await createPayment(payload, invoice)
+    const key = `sent first ${String(invoice.id)}`
+    const hold = holdNext(`sent: ${key}`)
+
+    // With assign 'finalize' the save opens the draft; otherwise it voids the open invoice.
+    const wanted = assign === 'finalize' ? 'open' : 'void'
+    const save = updateInvoice(payload, invoice.id, { notes: key, status: wanted }).catch((error: unknown) => error)
+    await hold.entered
+    await pause(5)
+    await succeed(payload, payment)
+    hold.release()
+    const saved = await save
+
+    expect(saved).toBeInstanceOf(Error)
+    expect((saved as { status?: number }).status).toBe(409)
+    expectPaidInFull(await readInvoice(payload, invoice.id), await readPayment(payload, payment.id))
+
+    // The same change, made by somebody who has seen that the invoice is paid, goes through.
+    const again = await updateInvoice(payload, invoice.id, { status: 'void' })
+    expect(again.status).toBe('void')
   })
 })
 

@@ -287,8 +287,19 @@ would leave a collected payment on an invoice that says `open`.
   the invoice back or sideways: to `open` or `void` when a payment has just marked it `paid`.
   It goes through when it takes the invoice further (a draft that was opened in the meantime
   can still be marked paid) or asks for the status the invoice already got.
+- The same holds for a save that was sent before the payment and got to read the invoice only
+  after it (on SQLite a request waits while another server process writes): an update of one
+  invoice that began before the invoice was last changed may take it further, not back or
+  sideways. The two moments are compared as the servers' clocks give them. With several
+  servers whose clocks differ, a status change made right after another change can get the 409
+  as well; sent again, it goes through.
 - The plugin's own update of the invoice after a payment reads the invoice again when it meets
   that 409, and settles it as it is then.
+
+On SQLite with several server processes, a request can wait so long for the database that it
+only starts after the payment has been stored. To the plugin that is a request made after the
+payment, and the rules of [A form saved after the payment](#a-form-saved-after-the-payment)
+decide: it cannot take the invoice out of `paid` without the current `updatedAt`.
 
 On Postgres and on MongoDB as a replica set the check holds until the request has written:
 Postgres makes the second request wait for the first, and MongoDB ends one of the two (see
@@ -309,10 +320,50 @@ Invoices with `versions` are the exception. Payload stores a version right after
 write, so the status is part of that write there, and a status change that arrives in the few
 milliseconds between another request's last check and its write can still be written over.
 
-This is about requests that overlap. A form that was opened before the payment arrived and is
-saved after it, with the old status still in it, is a change like any other for now: it sets a
-paid invoice back to `open`, as in 0.16.0. Send only the fields you change from your own
-clients; `lockTotals` does not cover the status.
+### A form saved after the payment
+
+The other case is a form that was opened before the payment arrived and is saved after it. The
+save carries the invoice as it was when the form was opened, with `status: 'open'` in it. In
+0.16.0 that save set the paid invoice back to `open` and emptied `paidAt`. Two rules prevent
+it, for callers of the API: REST, GraphQL, the admin panel, and the Local API with
+`overrideAccess: false`.
+
+**A save made from an older copy is refused.** When an update sends an `updatedAt` that is
+older than the invoice's stored `updatedAt`, it is answered with a 409, "This invoice was
+changed after you opened it. Reload it and make your change again", and nothing is written.
+The admin panel's edit form sends `updatedAt` with every save, so this is what an admin sees
+who saves a form that a payment has overtaken. An update that sends no `updatedAt` is not
+refused by this rule, and one that sends a newer `updatedAt` than the stored one is not either.
+
+**`paid` is left only on purpose.** An update that takes a `paid` invoice to another status, or
+empties `paidAt` or `payment`, has to show that it was decided on the invoice as it is now: it
+sends the invoice's current `updatedAt` along. Without `updatedAt` it is refused with a 400.
+That is the case of a client of your own that sends a whole document back, or a bulk update
+(`PATCH /api/invoices?where=...`) that sets a status: neither can take a paid invoice back.
+
+```ts
+// Reopen a paid invoice from your own front end: read it, then send what you read it at.
+const { updatedAt } = await fetch(`/api/invoices/${id}`).then((response) => response.json())
+await fetch(`/api/invoices/${id}`, {
+  body: JSON.stringify({ status: 'open', updatedAt }),
+  headers: { 'Content-Type': 'application/json' },
+  method: 'PATCH',
+})
+```
+
+Your own code is not held to either rule: the Local API overrides access by default, so
+`payload.update({ collection: 'invoices', id, data: { status: 'open' } })` reopens a paid
+invoice as before. Code that calls the Local API with `overrideAccess: false` for a user can
+allow the change for one update with `context: { billingAllowStatusBack: true }`. The plugin's
+own writes after a payment or a refund are never refused by these rules.
+
+The same two rules hold for payments: a save with an older `updatedAt` gets the 409, and a
+payment that is `succeeded`, `partially_refunded` or `refunded` leaves those statuses only
+with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
+
+Restoring a version (with Payload's `versions` on) is a save of old data by definition. It is
+not refused as an older copy, but it cannot take an invoice out of `paid` for a caller of the
+API. `lockTotals` does not cover the status.
 
 ### Copies
 

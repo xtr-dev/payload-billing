@@ -6,6 +6,7 @@ import type {
   CollectionConfig,
   CollectionSlug,
   Field,
+  FieldHook,
   Payload,
   PayloadRequest,
 } from 'payload'
@@ -49,6 +50,7 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
+import { mayUndoSettlement, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -72,6 +74,26 @@ const clearOnDuplicate = () => null
  * object than the one it was given.
  */
 const forApiCaller = ({ overrideAccess }: { overrideAccess?: boolean }): boolean => overrideAccess !== true
+
+/**
+ * A `beforeValidate` hook for `paidAt` and `payment`: what a payment recorded on an invoice is
+ * not emptied by an update that may have been put together from an older copy of the invoice
+ * (see `mayUndoSettlement`). Only an update that sends the field empty is looked at; the
+ * plugin's own clearing of the date, when an invoice leaves `paid`, happens in a later hook.
+ */
+const keepWhatThePaymentRecorded =
+  (field: 'paidAt' | 'payment', change: string): FieldHook =>
+  (args) => {
+    const { operation, originalDoc, value } = args
+    const stored: unknown = originalDoc?.[field]
+    if (operation !== 'update' || (value !== null && value !== '') || stored === null || stored === undefined) {
+      return undefined
+    }
+    if (!mayUndoSettlement(args)) {
+      throw settlementKept('invoice', String(originalDoc?.status), change)
+    }
+    return undefined
+  }
 
 /**
  * Where the request's context keeps, per invoice id, whether an update of that invoice in
@@ -372,6 +394,13 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     })) as null | Partial<Invoice>
 
   /** The refusal of a status change that rests on a status the invoice no longer has. */
+  /**
+   * When each update of one invoice by id began, per request and invoice id, in milliseconds:
+   * noted in `beforeOperation`, which runs before the update reads anything. A request that
+   * updates the same invoice again notes the new moment.
+   */
+  const updateBeganAt = new WeakMap<PayloadRequest, Map<string, number>>()
+
   const staleStatus = (current: unknown) =>
     Object.assign(
       refusal(
@@ -451,6 +480,24 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     }
     if (!mayStillSetStatus(originalDoc.status, current, status)) {
       throw staleStatus(current)
+    }
+    // The other request can also have finished before this one read the invoice, while this
+    // one was already on its way: on SQLite a request waits for the database while another
+    // server process writes. Its status wish was then made for an invoice as it was before
+    // (open a draft), and it read an invoice that a payment had marked paid in the meantime.
+    // That shows in the invoice having been changed after this update began. Such an update
+    // is held to the same rule: it may take the invoice further, not back or sideways. The
+    // two moments come from the clocks of the servers involved; with clocks that differ, an
+    // update that began just after the other one can be refused too, and can be sent again.
+    const began = updateBeganAt.get(req)?.get(String(originalDoc.id))
+    const changedAt = typeof originalDoc.updatedAt === 'string' ? Date.parse(originalDoc.updatedAt) : Number.NaN
+    if (
+      began !== undefined &&
+      changedAt > began &&
+      status !== originalDoc.status &&
+      statusStage(status) <= statusStage(originalDoc.status)
+    ) {
+      throw staleStatus(originalDoc.status)
     }
   }
 
@@ -813,6 +860,22 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           leaveUnchangedOut(),
         ],
         beforeValidate: [
+          // Before any other rule on the status: a save made from an older copy of the
+          // invoice is refused as a whole.
+          refuseStaleSave('invoice'),
+          // `paid` says that money was received. An update leaves it only when the caller
+          // decided that on the invoice as it is now, not when a client sends along the
+          // status it read at some earlier moment.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            if (operation !== 'update' || originalDoc?.status !== 'paid' || typeof value !== 'string' || value === 'paid') {
+              return undefined
+            }
+            if (!mayUndoSettlement(args)) {
+              throw settlementKept('invoice', 'paid', `setting its status to ${value}`)
+            }
+            return undefined
+          },
           // A caller of the API who takes a draft out of `draft` issues it with the date the
           // draft has, or the one sent along. That date has to pass the same rule as a date
           // sent on a create: a draft that was dated last year and is finalized now would
@@ -1090,6 +1153,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         // A save that overlaps the payment's arrival read the invoice without this date, and
         // must not write that emptiness back over it.
         beforeChange: [leaveUnchangedOut(sameMoment)],
+        beforeValidate: [keepWhatThePaymentRecorded('paidAt', 'removing the date it was paid')],
         // The payment was made on the original, not on its copy.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -1106,6 +1170,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       hooks: {
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
         beforeChange: [leaveUnchangedOut(sameDocument)],
+        beforeValidate: [keepWhatThePaymentRecorded('payment', 'removing its payment')],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -1189,7 +1254,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               await req.payload.db.updateOne({
                 id: doc.id,
                 collection: invoicesSlug,
-                data: { issuedAt: issued.issuedAt },
+                // With the `updatedAt` of the write just made: the caller is answered with that
+                // one, and a later save that sends it back must not look older than the invoice.
+                data: { issuedAt: issued.issuedAt, updatedAt: doc.updatedAt },
                 req,
                 returning: false,
               })
@@ -1456,6 +1523,11 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               await claimByUniqueText(req, { collection: invoicesSlug, field: 'id', read: 'status', value: id })
             }
             return args
+          }
+          if (operation === 'update' && (args as { id?: number | string }).id !== undefined) {
+            const began = updateBeganAt.get(req) ?? new Map<string, number>()
+            updateBeganAt.set(req, began)
+            began.set(String((args as { id?: number | string }).id), Date.now())
           }
           if (operation !== 'create' && operation !== 'update') {
             return args

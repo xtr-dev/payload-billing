@@ -90,6 +90,24 @@ status: after a declined attempt the PaymentIntent is back in `requires_payment_
 the error in `last_payment_error` until the customer tries again. The webhook knows the attempt
 failed from the event's type, and `syncPaymentFromProvider` from that error.
 
+### A form saved after the provider's message
+
+An admin who has a payment's form open while the provider reports that the payment succeeded
+holds a form with `status: 'pending'` in it. Saving it does not set the payment back, for
+callers of the API (REST, GraphQL, the admin panel, the Local API with `overrideAccess: false`):
+
+- An update that sends an `updatedAt` older than the stored one is refused with a 409, "This
+  payment was changed after you opened it. Reload it and make your change again". The admin
+  panel's form sends `updatedAt` with every save.
+- A payment that is `succeeded`, `partially_refunded` or `refunded` is set to a status outside
+  those three only by an update that sends the payment's current `updatedAt`. Without it the
+  update is refused with a 400. A bulk update cannot do it.
+
+Your own code through the Local API is not held to this, and neither are the plugin's own
+writes. With `overrideAccess: false`, pass `context: { billingAllowStatusBack: true }` to allow
+it for one update. The same rules protect a paid invoice, see
+[A form saved after the payment](./invoices.md#a-form-saved-after-the-payment).
+
 `requires_capture` is the status of a PaymentIntent that is authorised and waits for you to
 capture it: the amount is held on the customer's payment method and no money has moved. The
 plugin's own PaymentIntents capture automatically, so a payment reaches this status only when you

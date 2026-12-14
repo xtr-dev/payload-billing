@@ -280,6 +280,61 @@ describe("lockTotals: 'issued'", () => {
     expect(changed.status).toBe(400)
   })
 
+  test('an invoice that 0.16.0 stored without a tax or discount figure (null) can still get notes and a status', async () => {
+    const legacy = (await payload.db.create({
+      collection: 'invoices',
+      data: {
+        amount: 1000,
+        billingAddress: invoiceData.billingAddress,
+        currency: 'EUR',
+        customerInfo: invoiceData.customerInfo,
+        discountAmount: null,
+        items: [{ id: '6750a0a0a0a0a0a0a0a0b002', description: 'Old work', quantity: 1, totalAmount: 1000, unitAmount: 1000 }],
+        number: `INV-17100000${Date.now() % 100000}`,
+        status: 'open',
+        subtotal: 1000,
+        taxAmount: null,
+      },
+    })) as Doc
+
+    const notes = await rest('PATCH', `/invoices/${legacy.id}`, { notes: 'Reminder sent' })
+    expect(notes.body.errors).toBeUndefined()
+    const zero = await rest('PATCH', `/invoices/${legacy.id}`, { notes: 'Checked', taxAmount: 0 })
+    expect(zero.body.errors).toBeUndefined()
+    const whole = (await rest('GET', `/invoices/${legacy.id}?depth=0`)).body
+    const paid = await rest('PATCH', `/invoices/${legacy.id}`, { ...whole, status: 'paid' })
+    expect(paid.body.errors).toBeUndefined()
+    expect(await stored(legacy.id)).toMatchObject({ amount: 1000, notes: 'Checked', status: 'paid' })
+
+    // A real change of the figure is still refused.
+    const changed = await rest('PATCH', `/invoices/${legacy.id}`, { taxAmount: 210 })
+    expect(changed.status).toBe(400)
+    expect(errorPaths(changed)).toEqual(['taxAmount'])
+  })
+
+  // 0.16.0 could store "not a number" in a figure on Postgres and SQLite; MongoDB refused it.
+  // REST shows such a figure as an empty field, and the admin panel's form sends it back so.
+  test.skipIf(testAdapterName() === 'mongodb')(
+    'an invoice with a discount that 0.16.0 stored as "not a number" can be saved whole, as the admin form sends it',
+    async () => {
+      const issued = await invoice('open')
+      const before = await stored(issued.id)
+      const db = payload.db as unknown as { drizzle: unknown; execute: (args: { drizzle: unknown; raw: string }) => Promise<unknown> }
+      await db.execute({ drizzle: db.drizzle, raw: `UPDATE "invoices" SET "discount_amount" = 'NaN' WHERE "id" = ${Number(issued.id)}` })
+
+      const whole = (await rest('GET', `/invoices/${issued.id}?depth=0`)).body
+      expect(whole.discountAmount).toBeNull()
+      const saved = await rest('PATCH', `/invoices/${issued.id}`, { ...whole, notes: 'Saved from the form' })
+      expect(saved.body.errors).toBeUndefined()
+      // The empty discount the form sent is what is stored now: no discount, as before.
+      expect(await stored(issued.id)).toMatchObject({ amount: before.amount, discountAmount: null, notes: 'Saved from the form' })
+
+      const changed = await rest('PATCH', `/invoices/${issued.id}`, { discountAmount: 100 })
+      expect(changed.status).toBe(400)
+      expect(errorPaths(changed)).toEqual(['discountAmount'])
+    },
+  )
+
   test('a payment that succeeds still marks its issued invoice paid, and a refund is still recorded', async () => {
     const issued = await invoice('open')
     const amount = (await stored(issued.id)).amount as number

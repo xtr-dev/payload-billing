@@ -80,7 +80,8 @@ const comparable = (value: unknown, isRelation = false): unknown => {
     return id === undefined || id === null ? null : String(id as number | string)
   }
   if (Array.isArray(value)) {
-    return value.map((entry) => comparable(entry))
+    // A list without entries and no list are the same content.
+    return value.length > 0 ? value.map((entry) => comparable(entry)) : null
   }
   if (typeof value === 'object') {
     const result: Record<string, unknown> = {}
@@ -95,10 +96,21 @@ const comparable = (value: unknown, isRelation = false): unknown => {
   return value
 }
 
+/**
+ * The money figures among the locked fields. An empty one counts as 0: 0.16.0 stored `null`
+ * for a `taxAmount` or `discountAmount` it was sent as `null`, the plugin calculates with 0 for
+ * it and writes 0 on the next save. Without this, every save of such an invoice (a note, a
+ * status) would look like a change of the figure and be refused.
+ */
+const FIGURES = new Set(['amount', 'discountAmount', 'subtotal', 'taxAmount'])
+
 /** Whether a locked field has the same content in the stored invoice and in the update. */
 const sameContent = (field: string, stored: unknown, next: unknown): boolean => {
   const normal = (value: unknown) => {
     const result = comparable(value, field === 'customer')
+    if (result === null && FIGURES.has(field)) {
+      return 0
+    }
     // An unticked checkbox is stored as `false` or not at all.
     return (field === 'pricesIncludeTax' || field === 'taxOverridden') && result === null ? false : result
   }

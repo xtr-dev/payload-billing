@@ -10,7 +10,7 @@ import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
-import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from '../utils/transientError'
+import { isRetryableTransactionError, TRANSIENT_RETRY_DELAYS_MS, waitBeforeRetry } from '../utils/transientError'
 
 type RefundStatus = Refund['status']
 
@@ -303,6 +303,10 @@ export async function processRefund(
  * short wait the refund is read again. If the other call has stored its outcome meanwhile
  * (the provider gives both the same answer for one idempotency key), that refund is the result;
  * otherwise the write is repeated.
+ *
+ * Postgres ends the write's transaction in the same situations when the host runs Payload at
+ * `repeatable read` or `serializable` (a serialization failure), and it is answered the same
+ * way. At the default level, `read committed`, the second transaction waits instead.
  */
 async function storeRefundOutcome(
   payload: Payload,
@@ -319,8 +323,8 @@ async function storeRefundOutcome(
       })) as Refund
     } catch (error) {
       const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
-      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
-      await wait(delay)
+      if (!isRetryableTransactionError(error) || delay === undefined) {throw error}
+      await waitBeforeRetry(delay)
 
       const current = (await payload.findByID({ id: toPayloadId(refundId), collection: refundsSlug, depth: 0 })) as Refund
       if (current.providerId || current.status !== 'pending') {
@@ -367,7 +371,8 @@ export async function processPendingRefunds(payload: Payload, pluginConfig: Bill
  * settles at that moment, because both requests write the payment before deriving its status.
  * Nothing was stored then, so the whole step is run again after a short wait, starting with
  * the lookup. The webhook that calls this answers the provider with success either way, so an
- * error here would not make the provider report the refund again.
+ * error here would not make the provider report the refund again. A serialization failure of
+ * Postgres at `repeatable read` or `serializable` is handled in the same way.
  */
 export async function applyProviderRefund(
   payload: Payload,
@@ -380,8 +385,8 @@ export async function applyProviderRefund(
       return await applyProviderRefundOnce(payload, pluginConfig, payment, reported)
     } catch (error) {
       const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
-      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
-      await wait(delay)
+      if (!isRetryableTransactionError(error) || delay === undefined) {throw error}
+      await waitBeforeRetry(delay)
     }
   }
 }
@@ -516,7 +521,10 @@ const MAX_STATUS_ROUNDS = 5
  *
  * - Postgres makes the second transaction wait at this write for the row lock of the first.
  *   Under read committed (the adapter's default) the statements after the wait see what the
- *   first one committed, so the second sum includes both refunds.
+ *   first one committed, so the second sum includes both refunds. Under `repeatable read` and
+ *   `serializable` the second transaction would go on reading the database as it was when it
+ *   started; Postgres ends it at this write instead (a serialization failure), and the caller
+ *   runs the request again, as on MongoDB.
  * - MongoDB aborts the second transaction with a write conflict, whether the first is still
  *   open or committed after the second one's snapshot was taken. The caller runs the request
  *   again (`storeRefundOutcome` does), and that run reads both refunds.

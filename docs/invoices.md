@@ -494,7 +494,9 @@ On a locked invoice, a request through REST, GraphQL or the admin panel (and the
   set the status back.
 
 A request that sends these fields back as they are stored is not a change: the admin panel's
-edit form sends the whole invoice on every save, and that keeps working. Still editable are
+edit form sends the whole invoice on every save, and that keeps working. A figure that an
+invoice from before 0.17 stored empty (`taxAmount: null`) counts as 0 in that comparison, so
+such an invoice can still be annotated and marked paid. Still editable are
 `status` within the locked statuses (`open` to `paid` or `void`), `notes`, `customerNotes`,
 `dueDate`, `issuedAt` (within [its own rules](#the-year-and-the-date-of-issue)), `paidAt`,
 `payment` and `metadata`.

@@ -612,17 +612,17 @@ describe('an update that overlaps the finalizing of the same draft', () => {
 
     const first = update(payload, draft.id, { notes: 'slow finalize', status: 'open' })
     await new Promise((resolve) => setTimeout(resolve, 150))
-    const second = await update(payload, draft.id, { status: 'paid' }).catch((error: unknown) => error as { status?: number })
-    const winner = await first
+    const results = await Promise.allSettled([first, update(payload, draft.id, { status: 'paid' })])
 
-    expect(winner.number).toBe(numbered(next))
-    if ('number' in second) {
-      expect(second.number).toBe(numbered(next))
-    } else {
-      // On MongoDB with transactions the second request is refused and can be sent again.
-      expect(mongoWithTransactions).toBe(true)
-      expect(second.status).toBe(409)
+    const answered = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value.number] : []))
+    const refused = results.flatMap((result) => (result.status === 'rejected' ? [result.reason as { status?: number }] : []))
+    expect(answered.length).toBeGreaterThan(0)
+    for (const number of answered) {
+      expect(number).toBe(numbered(next))
     }
+    // On MongoDB with transactions one of the two is refused and can be sent again; which
+    // one depends on which reached the draft first.
+    expect(refused.map((error) => error.status)).toEqual(mongoWithTransactions ? [409] : [])
     const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
     expect(stored.number).toBe(numbered(next))
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: next })

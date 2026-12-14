@@ -54,8 +54,10 @@ jobs:
           - name: Build and verify packed exports
             run: pnpm test:pack
           # The upgrade UPGRADING.md documents, run for real: a SQLite database made by the
-          # previous release (from npm) is migrated with this build and read back. The tests
-          # start on empty databases and cannot show a migration that fails on existing data.
+          # previous release (from npm) is migrated with this build and read back, and the
+          # repair migration printed in UPGRADING.md is run with `payload migrate`. The tests
+          # start on empty databases and cannot show a migration that fails on existing data,
+          # nor code that fails inside `payload migrate`.
           - name: Upgrade from the previous release (SQLite)
             run: pnpm test:upgrade
     steps:
@@ -131,4 +133,13 @@ jobs:
         env:
           # Only used to reach the server: the tests create their own databases on it and
           # drop them afterwards (dev/helpers/globalSetup.ts).
+          DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+      # The same upgrade as "Upgrade from the previous release (SQLite)" above, on this job's
+      # Postgres server: the two databases differ in how they store the figures the repair
+      # migration is for, and in how a migration is run (in a transaction here).
+      - name: Upgrade from the previous release (Postgres)
+        run: pnpm test:upgrade
+        env:
+          DATABASE_ADAPTER: postgres
           DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres

@@ -15,6 +15,7 @@ import { calculateRefundTax, MAX_AMOUNT, rateUnits } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { holdRefundSplitTurn, passRefundSplitTurn } from '../utils/refundSplitTurn'
+import { refundConflictAnswer } from '../utils/transientError'
 import { taxBreakdownField, taxRateMessage } from './taxFields'
 
 /**
@@ -351,6 +352,10 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
           }
         },
       ],
+      // Payload calls this for a REST or GraphQL request on the collection that failed. A
+      // request the database ended because another one wrote the same payment or refund at
+      // that moment is answered with a 503 that says to try again, not with a 500.
+      afterError: [({ error }) => refundConflictAnswer(error)],
       beforeChange: [
         async ({ data, operation, originalDoc, req }) => {
           // The split's rows have to be a list. Payload's array field takes a number as a

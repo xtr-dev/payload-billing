@@ -6,7 +6,7 @@ import { useBillingPlugin } from './plugin/index'
 import { extractSlug, toPayloadId } from './plugin/utils'
 import * as core from './providers/refunds'
 import { SKIP_REFUND_JOB_CONTEXT } from './plugin/jobs'
-import { isTransientTransactionError, TRANSIENT_RETRY_DELAYS_MS, wait } from './utils/transientError'
+import { isRetryableTransactionError, TRANSIENT_RETRY_DELAYS_MS, waitBeforeRetry } from './utils/transientError'
 
 /** The second argument of `refundPayment`: which payment to refund, and how much of it. */
 export type RefundPaymentArgs = {
@@ -102,9 +102,12 @@ export async function refundPayment(payload: Payload, args: RefundPaymentArgs): 
       // is not visible yet. Nothing was stored, so the reservation is tried again after a short
       // wait: by then it either meets the committed refund (found above on the next round) or,
       // when the winner failed after all, goes through.
+      //
+      // Postgres ends the reservation's transaction in the same way at `repeatable read` and
+      // `serializable`, when another refund of the payment was stored after it started.
       const delay = TRANSIENT_RETRY_DELAYS_MS[attempt]
-      if (!isTransientTransactionError(error) || delay === undefined) {throw error}
-      await wait(delay)
+      if (!isRetryableTransactionError(error) || delay === undefined) {throw error}
+      await waitBeforeRetry(delay)
     }
   }
   // The reservation has committed; now verify it against concurrent refunds and send it

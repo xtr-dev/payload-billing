@@ -1,5 +1,5 @@
 import { LOST_TO_ANOTHER_REQUEST } from './transientError'
-import type { Payload, PayloadRequest } from 'payload'
+import type { CollectionSlug, Payload, PayloadRequest } from 'payload'
 
 import { createHash, randomUUID } from 'crypto'
 import {
@@ -9,6 +9,7 @@ import {
   runAfterCommit,
   sqlLiteral,
   toSnakeCase,
+  sqlIdLiteral,
 } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
@@ -229,20 +230,29 @@ const isSqliteBusy = (error: unknown): boolean => {
 
 const SQLITE_BUSY_MESSAGE =
   'The SQLite file was locked by another program at this moment (a backup, a dump, a second server process), so ' +
-  'the invoice could not be written. Nothing of the request was stored; send it again. A busyTimeout on ' +
-  'sqliteAdapter (for example 20000) makes the server wait for the file instead of failing.'
+  'the invoice could not be written. Nothing of this request was stored. If the other program only reads the ' +
+  'file, send the request again; a busyTimeout on sqliteAdapter (for example 20000) makes the server wait for ' +
+  'such a program instead of failing. If the other program writes to the file, restart this server process ' +
+  "first: after this error Payload's SQLite adapter can answer later writes without storing them."
 
 /**
  * The answer to a request that failed because the SQLite file was locked: a 503 that says what
- * happened and that the request can be sent again, in place of Payload's 500 without a reason.
+ * happened and when the request can be sent again, in place of Payload's 500 without a reason.
  * `undefined` for every other error and on other databases.
  *
- * The error fails this one request only. SQLite reports a locked file when another connection
- * holds it: a backup or a dump that reads the file, a tool with a transaction open, or a
- * second server process. The next request finds the file free again in the first cases. An
- * earlier version stopped numbering for good after one such error, because a second server
- * process on the file can lose writes; that also stopped a server whose file was only being
- * backed up, and it could not tell the two apart.
+ * SQLite reports a locked file when another connection holds it: a backup or a dump that reads
+ * the file, a tool with a transaction open, or a second server process. What follows depends
+ * on what that connection did, and the plugin cannot see which it was:
+ *
+ * - It only read. The error fails this one request, and the next request finds the file free.
+ * - It wrote. Payload's SQLite adapter then leaves the server's connection inside a
+ *   transaction that is never committed: later writes are answered with success and are not
+ *   in the file, a retry of this request included, until the server process is restarted. The
+ *   counter of a series is lost with them, so after the restart their numbers are drawn again.
+ *   A `busyTimeout` does not prevent this.
+ *
+ * An earlier version stopped numbering for good after one such error, because of the second
+ * case; that also stopped a server whose file was only being backed up.
  */
 export const sqliteBusyAnswer = (
   payload: Payload,
@@ -255,14 +265,17 @@ export const sqliteBusyAnswer = (
 /**
  * Tells the host at start, once, that its SQLite adapter does not wait for a locked file: any
  * other program that holds the file for a moment then fails the invoice request that meets it.
+ * The warning also names the limit that a `busyTimeout` does not lift: the server process has
+ * to be the only program that writes to the file.
  */
 export const warnIfSqliteDoesNotWait = (payload: Payload): void => {
   if (sqliteDoesNotWait(payload)) {
     payload.logger.warn(
       '[@xtr-dev/payload-billing] The SQLite adapter has no busyTimeout. A request that writes while another ' +
-        'program holds the file (a backup, a dump, a second server process) then fails at once with a 503. Set ' +
-        'busyTimeout (for example 20000) on sqliteAdapter to make it wait. Several server processes on one SQLite ' +
-        'file are not supported: writes can be lost and invoice numbers issued twice; use Postgres for that.',
+        'program reads the file (a backup, a dump) then fails at once with a 503. Set busyTimeout (for example ' +
+        '20000) on sqliteAdapter to make it wait. Another program that writes to the file while the server runs ' +
+        '(a second server process, a migration, a tool) is not supported, with or without busyTimeout: writes ' +
+        'can be lost and invoice numbers issued twice; use Postgres for that.',
     )
   }
 }
@@ -705,11 +718,6 @@ interface ReplaceUniqueTextArgs {
   field: string
   /** The value to store in its place. */
   value: string
-  /**
-   * For a field whose value is not unique: another top-level text field, and the value it
-   * has in the one document that is meant.
-   */
-  where?: { field: string; value: string }
 }
 
 /**
@@ -724,14 +732,14 @@ interface ReplaceUniqueTextArgs {
  */
 export async function replaceUniqueText(
   req: PayloadRequest,
-  { collection, expected, field, value, where }: ReplaceUniqueTextArgs,
+  { collection, expected, field, value }: ReplaceUniqueTextArgs,
 ): Promise<boolean> {
   const { payload } = req
   const session = await getTransactionSession<{ db?: unknown }>(payload, req)
   if (isMongo(payload)) {
     try {
       const result = await mongoCollection(payload, collection).updateOne(
-        { [field]: expected, ...(where ? { [where.field]: where.value } : {}) },
+        { [field]: expected },
         { $set: { [field]: value } },
         session ? { session } : {},
       )
@@ -746,20 +754,98 @@ export async function replaceUniqueText(
     }
   }
   const column = toSnakeCase(field)
-  const whereColumn = where ? toSnakeCase(where.field) : undefined
-  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column, ...(whereColumn ? [whereColumn] : [])])
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column])
   const db = internals(payload)
   if (!table || typeof db.execute !== 'function') {
     throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
   }
-  const only = where && whereColumn ? ` AND "${whereColumn}" = ${sqlLiteral(payload, where.value)}` : ''
   const result = await withLockWaitLimit(payload, session, 'this document', () =>
     db.execute!({
       db: session,
       drizzle: db.drizzle,
       raw:
         `UPDATE ${table} SET "${column}" = ${sqlLiteral(payload, value)} ` +
-        `WHERE "${column}" = ${sqlLiteral(payload, expected)}${only} RETURNING "id"`,
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)} RETURNING "id"`,
+    }),
+  )
+  return (result?.rows?.length ?? 0) === 1
+}
+
+interface ReplaceTextWithMoreArgs {
+  /** Slug of the collection that holds the document. */
+  collection: string
+  /** Top-level date fields to store with the same statement: ISO text, or `null` to empty one. */
+  dates?: Record<string, null | string>
+  /** A top-level text field with a unique value per document, and its value in the document that is meant. */
+  document: { field: string; value: string }
+  /** The value `field` must still have for the write to happen. */
+  expected: string
+  /** Name of the top-level text field to replace. */
+  field: string
+  /** Top-level relationship fields (to one collection) to store with the same statement: an id, or `null`. */
+  relationships?: Record<string, null | number | string>
+  /** The value to store in `field`. */
+  value: string
+}
+
+/**
+ * Replaces the value of a text field of one document, and stores dates and relationships
+ * along with it, in one statement that only applies while the field still holds `expected`.
+ * Tells whether it did. The write joins the request's transaction when it has one.
+ *
+ * One statement, so that no reader and no failure in between finds part of it: an invoice's
+ * status `paid` is stored together with the date it was paid and the payment that paid it, or
+ * none of the three is.
+ */
+export async function replaceTextWithMore(
+  req: PayloadRequest,
+  { collection, dates = {}, document, expected, field, relationships = {}, value }: ReplaceTextWithMoreArgs,
+): Promise<boolean> {
+  const { payload } = req
+  if (isMongo(payload)) {
+    // Payload's adapter turns this into one `findOneAndUpdate` with the conditions in its
+    // filter, and stores the dates and ids in the types the collection uses.
+    try {
+      const written = await payload.db.updateOne({
+        collection: collection as CollectionSlug,
+        data: { ...dates, ...relationships, [field]: value },
+        req,
+        where: { and: [{ [document.field]: { equals: document.value } }, { [field]: { equals: expected } }] },
+      })
+      return Boolean(written)
+    } catch (error) {
+      if (isMongoRetryable(error)) {
+        throw refusal('Another request changed this document at the same moment. Try again.', { status: 503 })
+      }
+      throw error
+    }
+  }
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  const column = toSnakeCase(field)
+  const documentColumn = toSnakeCase(document.field)
+  const assignments: [string, string][] = [
+    [column, sqlLiteral(payload, value)],
+    ...Object.entries(dates).map(([name, date]): [string, string] => [
+      toSnakeCase(name),
+      sqlLiteral(payload, date === null ? null : new Date(date)),
+    ]),
+    ...Object.entries(relationships).map(([name, id]): [string, string] => [
+      `${toSnakeCase(name)}_id`,
+      id === null ? sqlLiteral(payload, null) : sqlIdLiteral(payload, id),
+    ]),
+  ]
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', documentColumn, ...assignments.map(([name]) => name)])
+  const db = internals(payload)
+  if (!table || typeof db.execute !== 'function') {
+    throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
+  }
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `UPDATE ${table} SET ${assignments.map(([name, literal]) => `"${name}" = ${literal}`).join(', ')} ` +
+        `WHERE "${column}" = ${sqlLiteral(payload, expected)} AND "${documentColumn}" = ${sqlLiteral(payload, document.value)} RETURNING "id"`,
     }),
   )
   return (result?.rows?.length ?? 0) === 1

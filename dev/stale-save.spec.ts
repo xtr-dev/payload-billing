@@ -4,7 +4,7 @@
 // does not send it again.
 //
 // Two rules, tested here through REST, GraphQL, a bulk update and the Local API:
-// - a save that sends an `updatedAt` older than the stored one is refused with a 409;
+// - a save that sends another `updatedAt` than the stored one is refused with a 409;
 // - `paid` (invoice) and `succeeded`, `partially_refunded`, `refunded` (payment) are left only
 //   by a caller who sends the current `updatedAt`, or by the host's own code.
 import type { Payload } from 'payload'
@@ -253,11 +253,12 @@ describe('a deliberate change on the document as it is now', () => {
     expect((await rest('PATCH', `/invoices/${invoice.id}`, { notes: 'a third', status: 'paid' })).status).toBe(200)
   })
 
-  test('a save that sends a newer updatedAt than the stored one is not refused', async () => {
+  test('a save that sends a newer updatedAt than the stored one is refused like an older one', async () => {
     const invoice = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'open' } as never })) as unknown as Doc
 
     const response = await rest('PATCH', `/invoices/${invoice.id}`, { notes: 'a note', updatedAt: new Date(Date.now() + 60_000).toISOString() })
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(409)
+    expect((await readInvoice(invoice.id)).notes ?? null).toBeNull()
   })
 })

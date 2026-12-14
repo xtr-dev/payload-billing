@@ -392,7 +392,9 @@ missing, is not `https://` or points at localhost.
 
 ## Go live with Stripe
 
-1. `pnpm add stripe`, and in your frontend `@stripe/stripe-js`, the package that loads Stripe.js.
+1. `pnpm add stripe@22`, and in your frontend `@stripe/stripe-js`, the package that loads
+   Stripe.js. The plugin supports `stripe` 18.5 up to and including 22; without a version,
+   `pnpm add stripe` installs a newer major and pnpm warns about the peer dependency.
 2. In the Stripe dashboard, under Developers > Webhooks, add the endpoint
    `https://<your site>/api/payload-billing/stripe/webhook` with the events
    `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` and
@@ -682,6 +684,16 @@ options, the hook with examples, fonts for other scripts and what was not tested
   drawn uses the number up on MongoDB and on SQLite without transactions. On Postgres the
   number is given back. See
   [What a series without gaps needs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-a-series-without-gaps-needs).
+- **On SQLite, one server process has to be the only program that writes to the database
+  file.** After another program has written to it while the server runs, Payload's SQLite
+  adapter can answer writes that are not stored, and after a restart invoice numbers are
+  handed out a second time. Use Postgres, or `invoiceNumbers: 'timestamp'`, when you cannot
+  rule that out. See
+  [What each database guarantees](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-each-database-guarantees).
+- On MongoDB without a replica set, a `void` that an admin saves in the same milliseconds in
+  which the provider reports the payment can be answered with success and still end up
+  `paid` (5 of 400 measured rounds). A replica set of one node prevents it. See
+  [What each database guarantees](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-each-database-guarantees).
 - The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is
   served under `/api`. With another `routes.api`, pass Mollie's `webhookUrl` option yourself. The
   test provider's checkout page has no such option.
@@ -704,7 +716,7 @@ options, the hook with examples, fonts for other scripts and what was not tested
   with `enabled: false`.
 - **`The Stripe provider needs the "stripe" package, which is not installed`**, or the same for
   Mollie and `@mollie/api-client`. Payload fails to start with this error when a provider is in
-  `providers` and its SDK is not in your project. Run `pnpm add stripe` or
+  `providers` and its SDK is not in your project. Run `pnpm add stripe@22` or
   `pnpm add @mollie/api-client`.
 - **Payload fails to start with an error about `testProvider`.** The test provider is enabled
   while `NODE_ENV` is `production`.

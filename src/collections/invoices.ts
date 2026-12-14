@@ -33,6 +33,7 @@ import {
   ensureUniqueIndex,
   isUniqueViolation,
   releaseMarker,
+  replaceTextWithMore,
   replaceUniqueText,
   sqliteBusyAnswer,
   takeMarker,
@@ -50,7 +51,7 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
-import { mayUndoSettlement, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -399,14 +400,33 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       trash: true,
     })) as null | Partial<Invoice>
 
-  /** The refusal of a status change that rests on a status the invoice no longer has. */
   /**
-   * When each update of one invoice by id began, per request and invoice id, in milliseconds:
-   * noted in `beforeOperation`, which runs before the update reads anything. A request that
-   * updates the same invoice again notes the new moment.
+   * The status each update of one invoice by id found stored when it began, per request and
+   * invoice id: read in `beforeOperation`, before the update's own read of the invoice. A
+   * request that updates the same invoice again notes the status anew.
+   *
+   * `committed` says that the status was read outside of the request's transaction, which is
+   * done on MongoDB. A MongoDB transaction sees the database as it was at its first read: a
+   * read inside it at this point would fix that moment before the update's own read, and an
+   * update that another request overtook would end in MongoDB's write conflict (a 503 that
+   * says to try again) in place of the refusal that says what happened.
    */
-  const updateBeganAt = new WeakMap<PayloadRequest, Map<string, number>>()
+  const statusAtStart = new WeakMap<PayloadRequest, Map<string, { committed: boolean; status: unknown }>>()
 
+  /** The stored status of an invoice, inside the request's transaction or as committed. */
+  const readStatus = async (req: PayloadRequest, id: number | string, committed: boolean): Promise<unknown> =>
+    (
+      await req.payload.db
+        .findOne<{ id: number | string; status?: unknown }>({
+          collection: invoicesSlug,
+          req: committed ? undefined : req,
+          select: { status: true },
+          where: { id: { equals: id } },
+        })
+        .catch(() => null)
+    )?.status
+
+  /** The refusal of a status change that rests on a status the invoice no longer has. */
   const staleStatus = (current: unknown) =>
     Object.assign(
       refusal(
@@ -487,32 +507,117 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     if (!mayStillSetStatus(originalDoc.status, current, status)) {
       throw staleStatus(current)
     }
-    // The other request can also have finished before this one read the invoice, while this
-    // one was already on its way: on SQLite a request waits for the database while another
-    // server process writes. Its status wish was then made for an invoice as it was before
-    // (open a draft), and it read an invoice that a payment had marked paid in the meantime.
-    // That shows in the invoice having been changed after this update began. Such an update
-    // is held to the same rule: it may take the invoice further, not back or sideways. The
-    // two moments come from the clocks of the servers involved; with clocks that differ, an
-    // update that began just after the other one can be refused too, and can be sent again.
-    const began = updateBeganAt.get(req)?.get(String(originalDoc.id))
-    const changedAt = typeof originalDoc.updatedAt === 'string' ? Date.parse(originalDoc.updatedAt) : Number.NaN
-    if (
-      began !== undefined &&
-      changedAt > began &&
-      status !== originalDoc.status &&
-      statusStage(status) <= statusStage(originalDoc.status)
-    ) {
+    // The other request can also have finished before this update read the invoice, while
+    // this one was already on its way (it waited for the database, or in a hook that runs
+    // before the read). Its status wish was then made for the invoice as it was before, and it
+    // read an invoice that a payment had marked paid in the meantime. That shows in the
+    // status the invoice had when this update began, which is compared with the one the
+    // update read: two readings of the stored invoice, not two clocks. Such an update is held
+    // to the same rule: it may take the invoice further, not back or sideways.
+    const starts = statusAtStart.get(req)
+    const key = String(originalDoc.id)
+    if (starts?.has(key)) {
+      const atStart = starts.get(key)!
+      starts.delete(key)
+      if (atStart.status === originalDoc.status || mayStillSetStatus(atStart.status, originalDoc.status, status)) {
+        return
+      }
+      // A status that was read as committed also differs from the one the update read when
+      // this request changed the invoice itself, earlier in its transaction. That is no
+      // other request's change: the committed status is still the one from the start then.
+      if (atStart.committed && (await readStatus(req, originalDoc.id as number | string, true)) !== originalDoc.status) {
+        return
+      }
       throw staleStatus(originalDoc.status)
     }
+  }
+
+  /** What an update on a database without transactions still has to write, see `pendingStatus`. */
+  interface PendingStatus {
+    /** The date the invoice was paid, when the update changes it: ISO text, or `null` to empty it. */
+    paidAt?: null | string
+    /** The payment the invoice records, when the update changes it: an id, or `null` to empty it. */
+    payment?: null | number | string
+    /** The status the update read. */
+    read: string
+    /** The status the update asks for. */
+    wanted: string
   }
 
   /**
    * Status changes that are still to be written, per request and invoice id: on a database
    * without transactions the `status` field's hook takes a new status out of the update and
-   * notes it here, and `writePendingStatus` stores it after the update's own write.
+   * notes it here, the hooks of `paidAt` and `payment` add a new value of theirs, and
+   * `writePendingStatus` stores them after the update's own write.
    */
-  const pendingStatus = new WeakMap<PayloadRequest, Map<string, { read: string; wanted: string }>>()
+  const pendingStatus = new WeakMap<PayloadRequest, Map<string, PendingStatus>>()
+
+  /**
+   * Per request and invoice id: a promise that settles when the `status` field's `beforeChange`
+   * hook of the running update has decided whether the status is written apart.
+   *
+   * Payload runs the hooks of all fields of a document at the same time, each field's own
+   * hooks in a row. The hooks of `paidAt` and `payment` depend on what the hook of `status`
+   * decides, and that hook asks the database adapter first, so they wait for this promise
+   * instead of relying on which hook happens to get there first. It is made by the
+   * collection's `beforeChange` hook, which runs before any field hook.
+   */
+  const statusDecisions = new WeakMap<PayloadRequest, Map<string, { decided: () => void; promise: Promise<void> }>>()
+
+  const awaitStatusDecision = (req: PayloadRequest, id: unknown): void => {
+    let decided = () => {}
+    const promise = new Promise<void>((resolve) => {
+      decided = resolve
+    })
+    const decisions = statusDecisions.get(req) ?? new Map<string, { decided: () => void; promise: Promise<void> }>()
+    statusDecisions.set(req, decisions)
+    decisions.set(String(id), { decided, promise })
+  }
+
+  /**
+   * A `beforeChange` hook for `paidAt` and `payment`: when the update's new status is written
+   * by a statement of its own (see `pendingStatus`), a new date or payment is written by that
+   * statement too and taken out of the update's own write. The three say one thing together.
+   * Written apart, a reader between the two writes, or a hook that fails between them, finds
+   * an invoice with the date it was paid and the status of before.
+   */
+  const writeWithPendingStatus =
+    (field: 'paidAt' | 'payment'): FieldHook =>
+    async ({ operation, originalDoc, req, siblingData }) => {
+      if (operation !== 'update' || !originalDoc) {
+        return undefined
+      }
+      await statusDecisions.get(req)?.get(String(originalDoc.id))?.promise
+      const pending = pendingStatus.get(req)?.get(String(originalDoc.id))
+      const value: unknown = siblingData[field]
+      if (!pending || value === undefined) {
+        return undefined
+      }
+      const empty = value === null || value === ''
+      if (field === 'paidAt') {
+        // A value that is no date stays in the data, where the field's validation refuses it.
+        if (!empty && (typeof value !== 'string' || Number.isNaN(new Date(value).getTime()))) {
+          return undefined
+        }
+        pending.paidAt = empty ? null : new Date(value).toISOString()
+      } else {
+        const id: unknown = typeof value === 'object' && !empty ? (value as { id?: unknown }).id : value
+        if (!empty && typeof id !== 'number' && typeof id !== 'string') {
+          return undefined
+        }
+        // Payload checks that a relationship points at a document only for a value that is
+        // still in the data when this hook has run, so the check is made here.
+        if (!empty && !(await findSideEffectTarget(req, paymentsSlug, id as number | string).catch(() => null))) {
+          throw refusal(`The payment ${String(id)} does not exist`, { path: 'payment' })
+        }
+        pending.payment = empty ? null : (id as number | string)
+      }
+      delete siblingData[field]
+      return undefined
+    }
+
+  /** How often the statement that stores a status is tried against a status that keeps changing. */
+  const STATUS_WRITE_ROUNDS = 10
 
   /**
    * Stores the status an update asked for, on a database without transactions, and puts it in
@@ -522,6 +627,11 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
    * may still go on when it takes the invoice further (see `mayStillSetStatus`), and is
    * refused with a 409 otherwise. The other fields of a refused update have been written by
    * then; there is no transaction to take them back.
+   *
+   * The statement also stores the date the invoice was paid and its payment, when the update
+   * changes them, and a new `updatedAt`. The new `updatedAt` is what makes a form stale that
+   * read the invoice between the update's own write and this statement: it holds the old
+   * status, and without it would hold the stored `updatedAt` as well.
    */
   const writePendingStatus = async (req: PayloadRequest, doc: Invoice): Promise<void> => {
     const pending = pendingStatus.get(req)?.get(String(doc.id))
@@ -530,19 +640,23 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     }
     pendingStatus.get(req)?.delete(String(doc.id))
     let expected = pending.read
+    const written = Date.parse(doc.updatedAt)
+    const updatedAt = new Date(Number.isNaN(written) ? Date.now() : Math.max(Date.now(), written + 1)).toISOString()
     // The update's other fields are stored by now, so this statement has to get through: a
     // database that is busy for a moment (SQLite while another process writes) would
-    // otherwise leave an invoice with the date it was paid and the status of before. It is
-    // tried again for about two seconds before the error goes to the caller.
+    // otherwise leave the update half done. It is tried again for about two seconds before
+    // the error goes to the caller.
     const replace = async (): Promise<boolean> => {
       for (let attempt = 0; ; attempt += 1) {
         try {
-          return await replaceUniqueText(req, {
+          return await replaceTextWithMore(req, {
             collection: invoicesSlug,
+            dates: { ...(pending.paidAt === undefined ? {} : { paidAt: pending.paidAt }), updatedAt },
+            document: { field: 'number', value: doc.number },
             expected,
             field: 'status',
+            relationships: pending.payment === undefined ? {} : { payment: pending.payment },
             value: pending.wanted,
-            where: { field: 'number', value: doc.number },
           })
         } catch (error) {
           const delay = STATUS_WRITE_RETRY_DELAYS_MS[attempt]
@@ -553,23 +667,27 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         }
       }
     }
-    for (;;) {
-      if (await replace()) {
-        break
-      }
+    for (let round = 1; !(await replace()); round += 1) {
       const current: unknown = (await readStored(req, doc.id))?.status
       if (typeof current !== 'string') {
         throw refusal('The invoice was deleted while it was being saved', { status: 409 })
       }
-      if (current === pending.wanted) {
-        break
-      }
-      if (!mayStillSetStatus(pending.read, current, pending.wanted)) {
+      // Another request stored a status in between. When it is the one this update asks for,
+      // or one this update may still go on from, the statement is sent again for that status,
+      // so that the date and the payment of this update are stored as well.
+      if (!mayStillSetStatus(pending.read, current, pending.wanted) || round >= STATUS_WRITE_ROUNDS) {
         throw staleStatus(current)
       }
       expected = current
     }
     doc.status = pending.wanted as Invoice['status']
+    doc.updatedAt = updatedAt
+    if (pending.paidAt !== undefined) {
+      doc.paidAt = pending.paidAt
+    }
+    if (pending.payment !== undefined) {
+      doc.payment = pending.payment as Invoice['payment']
+    }
   }
 
   const fields: Field[] = [
@@ -658,8 +776,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             // lie anywhere in this or a later series (next year's first number, taken today),
             // look like a number of the series without being one, or replace the number an
             // invoice was sent out with. The host's own code can still write any number, which
-            // is how invoices from another system are imported.
-            if (numbering && forApiCaller(args) && value.trim() !== stored) {
+            // is how invoices from another system are imported. Both sides are compared without
+            // the white space around them: versions up to 0.16.0 stored a number as it was
+            // sent, and an invoice whose stored number ends in a space must still be saved.
+            if (numbering && forApiCaller(args) && value.trim() !== (typeof stored === 'string' ? stored.trim() : stored)) {
               throw refusal(
                 operation === 'update'
                   ? 'The number of an invoice cannot be changed'
@@ -847,36 +967,45 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // payment's `paid` lost under a form's `open`). So a new status is not part of the
           // update's write there. It is taken out of the data here and written by the
           // `afterChange` hook with a statement that only applies while the invoice still has
-          // the status this request read (see `writePendingStatus`). With a transaction the
-          // invoice was claimed by the first check and the status is written as usual.
+          // the status this request read (see `writePendingStatus`), together with a new date
+          // of payment and a new payment (see `writeWithPendingStatus`). With a transaction
+          // the invoice was claimed by the first check and the status is written as usual.
           async ({ collection, operation, originalDoc, req, siblingData, value }) => {
-            if (operation !== 'update' || !originalDoc || value === originalDoc.status) {
-              return undefined
-            }
-            // Anything that is not a status stays in the data for the validator to refuse.
-            if (typeof value !== 'string' || !INVOICE_STATUSES.includes(value) || typeof originalDoc.status !== 'string') {
-              return undefined
-            }
-            if ((await getTransactionID(req.payload, req)) !== undefined) {
-              return undefined
-            }
-            // Payload stores a version of the invoice between the update's write and the
-            // `afterChange` hooks. With versions the status therefore stays in the update's
-            // own write, or every version would be stored with the status of the one before.
-            // The status is read once more instead, as late as a hook can, which leaves the
-            // moment of the write itself.
-            if (collection?.versions) {
-              const current = (await readStored(req, originalDoc.id))?.status
-              if (current !== undefined && !mayStillSetStatus(originalDoc.status, current, value)) {
-                throw staleStatus(current)
+            const decide = async (): Promise<undefined> => {
+              if (operation !== 'update' || !originalDoc || value === originalDoc.status) {
+                return undefined
               }
+              // Anything that is not a status stays in the data for the validator to refuse.
+              if (typeof value !== 'string' || !INVOICE_STATUSES.includes(value) || typeof originalDoc.status !== 'string') {
+                return undefined
+              }
+              if ((await getTransactionID(req.payload, req)) !== undefined) {
+                return undefined
+              }
+              // Payload stores a version of the invoice between the update's write and the
+              // `afterChange` hooks. With versions the status therefore stays in the update's
+              // own write, or every version would be stored with the status of the one before.
+              // The status is read once more instead, as late as a hook can, which leaves the
+              // moment of the write itself.
+              if (collection?.versions) {
+                const current = (await readStored(req, originalDoc.id))?.status
+                if (current !== undefined && !mayStillSetStatus(originalDoc.status, current, value)) {
+                  throw staleStatus(current)
+                }
+                return undefined
+              }
+              const pending = pendingStatus.get(req) ?? new Map<string, PendingStatus>()
+              pendingStatus.set(req, pending)
+              pending.set(String(originalDoc.id), { read: originalDoc.status, wanted: value })
+              delete siblingData.status
               return undefined
             }
-            const pending = pendingStatus.get(req) ?? new Map<string, { read: string; wanted: string }>()
-            pendingStatus.set(req, pending)
-            pending.set(String(originalDoc.id), { read: originalDoc.status, wanted: value })
-            delete siblingData.status
-            return undefined
+            try {
+              return await decide()
+            } finally {
+              // The hooks of `paidAt` and `payment` wait for this (see `statusDecisions`).
+              statusDecisions.get(req)?.get(String(originalDoc?.id))?.decided()
+            }
           },
           leaveUnchangedOut(),
         ],
@@ -1173,7 +1302,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       hooks: {
         // A save that overlaps the payment's arrival read the invoice without this date, and
         // must not write that emptiness back over it.
-        beforeChange: [leaveUnchangedOut(sameMoment)],
+        beforeChange: [leaveUnchangedOut(sameMoment), writeWithPendingStatus('paidAt')],
         beforeValidate: [keepWhatThePaymentRecorded('paidAt', 'removing the date it was paid')],
         // The payment was made on the original, not on its copy.
         beforeDuplicate: [clearOnDuplicate],
@@ -1190,7 +1319,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       },
       hooks: {
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
-        beforeChange: [leaveUnchangedOut(sameDocument)],
+        beforeChange: [leaveUnchangedOut(sameDocument), writeWithPendingStatus('payment')],
         beforeValidate: [keepWhatThePaymentRecorded('payment', 'removing its payment')],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
@@ -1240,12 +1369,14 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       // another program. Both are answered with a 503 that says so, see the two functions.
       afterError: [({ error, req }) => writeConflictAnswer(error) ?? sqliteBusyAnswer(req.payload, error)],
       afterChange: [
-        async ({ doc, operation, req }) => {
+        async (args) => {
+          const { doc, operation, req } = args
           const logger = createContextLogger(req.payload, 'Invoices Collection')
 
+          await keepUpdatedAtMoving(invoicesSlug)(args)
           await writePendingStatus(req, doc)
 
-          // An invoice that is not a draft never keeps a draft's placeholder. The plugin's
+          // An invoice that is not a draft should not keep a draft's placeholder. The plugin's
           // `beforeChange` hook numbers a draft when the update takes it out of `draft`, but
           // it can only see the status as it is when that hook runs: a hook of the host that
           // runs later (one added after the plugin's, or a hook on the `status` field) can
@@ -1257,7 +1388,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // the same moment) the request fails. With a transaction that takes the stored
           // status back with it. Without one the write has happened, so the invoice is set
           // back to `draft` first: it is a draft again, as before the request, and not an
-          // issued invoice without a number.
+          // issued invoice without a number. (What this cannot reach is an update that never
+          // gets here: with `versions` on, on a database without transactions, a hook of the
+          // host that throws after the write and before this hook leaves the status stored
+          // with the placeholder.)
           if (numbering?.assign === 'finalize' && doc.status !== 'draft' && isDraftPlaceholder(doc.number)) {
             try {
               const issued = await issue(req, doc, doc.issuedAt)
@@ -1340,8 +1474,13 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           return doc
         },
       ] satisfies CollectionAfterChangeHook<Invoice>[],
+      afterOperation: [answerWithStoredDocument(invoicesSlug)],
       beforeChange: [
         async ({ data, operation, req, originalDoc }) => {
+          if (operation === 'update' && originalDoc) {
+            awaitStatusDecision(req, originalDoc.id)
+          }
+
           // Sync customer info from relationship if extractor is provided
           if (customerRelationSlug && customerInfoExtractor && data.customer) {
             // Check if customer changed or this is a new invoice
@@ -1525,6 +1664,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         },
       ] satisfies CollectionBeforeChangeHook<Invoice>[],
       beforeOperation: [
+        noteSentUpdatedAt,
         async ({ args, operation, req }) => {
           // A delete of one invoice first waits for a request that is changing that invoice's
           // status, and Payload reads the invoice only after that. Otherwise a delete that
@@ -1545,15 +1685,38 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             }
             return args
           }
-          if (operation === 'update' && (args as { id?: number | string }).id !== undefined) {
-            const began = updateBeganAt.get(req) ?? new Map<string, number>()
-            updateBeganAt.set(req, began)
-            began.set(String((args as { id?: number | string }).id), Date.now())
+          // An update of one invoice that sets a status: the status that is stored now, before
+          // anything else of the update runs, is what the caller's wish is measured against
+          // when the update comes to read another one (see `refuseStaleStatus`).
+          const updated = args as { data?: { status?: unknown }; id?: number | string }
+          if (operation === 'update' && updated.id !== undefined) {
+            const starts = statusAtStart.get(req) ?? new Map<string, { committed: boolean; status: unknown }>()
+            statusAtStart.set(req, starts)
+            // What an earlier update of this invoice in the same request noted says nothing
+            // about this one.
+            starts.delete(String(updated.id))
+            if (typeof updated.data?.status === 'string') {
+              // An id that matches no invoice is Payload's to report, when it reads the invoice.
+              const committed = req.payload.db.name === 'mongoose' && (await getTransactionID(req.payload, req)) !== undefined
+              const stored = await readStatus(req, updated.id, committed)
+              if (stored !== undefined) {
+                starts.set(String(updated.id), { committed, status: stored })
+              }
+            }
           }
           if (operation !== 'create' && operation !== 'update') {
             return args
           }
           const { data } = args as { data?: Partial<Invoice> }
+
+          // A copy made with Payload's duplicate starts as a draft (see the `status` field's
+          // `beforeDuplicate` hook). Data sent along with the duplicate is laid over the copy
+          // after that hook has run, so a status in it is taken out here: the copy of a paid
+          // invoice would otherwise be a paid invoice that nobody paid.
+          const { duplicateFromID } = args as { duplicateFromID?: unknown }
+          if (operation === 'create' && duplicateFromID !== undefined && duplicateFromID !== null && data && 'status' in data) {
+            delete data.status
+          }
 
           // The hooks below and Payload's unique check both treat `number` as text. A number
           // or an object from a JSON body is refused here, as a fault in the request.

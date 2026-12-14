@@ -33,8 +33,10 @@ but not this package, and gets the engines message above from the plugin alone.
 
 An invoice created without a `number` used to get `INV-<unix time in ms>-<three random digits>`
 (`INV-1797001548698-790`). It now gets the next number of a series that starts at 1 each calendar
-year: `INV-2026-0001`, `INV-2026-0002`. Invoices that exist keep their number. A `number` you pass
-yourself is stored as before.
+year: `INV-2026-0001`, `INV-2026-0002`. Invoices that exist keep their number. A `number` that
+your own code passes through the Local API is still stored, now without the white space around
+it: `' PAD-1 '` is stored as `PAD-1`. REST, GraphQL and the admin panel can no longer set a
+number, see "Other things that changed with it" below.
 
 What you have to do:
 
@@ -87,8 +89,9 @@ What you have to do:
    If you passed numbers of the form `INV-2026-0042` yourself, the counter steps over those that
    exist: with `INV-2026-0001` to `INV-2026-1200` stored, the first invoice the plugin numbers is
    `INV-2026-1201`. Only with more than 10,000 of them in a row is a create refused, with a 409
-   that says to send the request again; the series has moved 10,000 numbers ahead by then. Set
-   `startAt` to the first free number to avoid that.
+   that says to send the request again; the series has moved past the numbers that request
+   looked at by then, 10,001 or a few hundred more. Set `startAt` to the first free number to
+   avoid that.
 
 4. **Set the time zone of your bookkeeping**, `invoiceNumbers: { timeZone: 'Europe/Amsterdam' }`.
    The year of an invoice is read in UTC by default, so an invoice created in the first hour of
@@ -98,7 +101,9 @@ Other things that changed with it:
 
 - `issuedAt` is set on new invoices when they get their number. Existing invoices have none; use
   `createdAt` for those. An existing draft is dated when it leaves `draft`. An issued invoice
-  that has a date cannot lose it again (`issuedAt: null` is a 400).
+  that has a date cannot lose it while it stays issued (`issuedAt: null` is a 400). An update
+  that sets it back to `draft` can empty the date in the same request; the invoice keeps its
+  number and is dated again when it leaves `draft`.
 - Code that parsed the timestamp out of a generated number no longer finds one. Read `issuedAt`
   or `createdAt`.
 - On Postgres (and SQLite with `transactionOptions`) a create that fails gives its number back.
@@ -123,21 +128,36 @@ Other things that changed with it:
   `paid`). Read the invoice again and decide then
   ([Changes at the same moment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#changes-at-the-same-moment)).
   On SQLite without `transactionOptions` and on MongoDB without a replica set, a new status is
-  written by a statement of its own after the other fields of the update: an `afterChange` hook
-  on a field of the invoice still gets the old status there, and when the status change is
-  refused the other fields of that update have been stored.
+  written by a statement of its own after the other fields of the update, together with a new
+  `paidAt` and `payment`: an `afterChange` hook on a field of the invoice still gets the old
+  status, `paidAt` and `payment` there, and when the status change is refused the other fields
+  of that update have been stored. When a hook of yours throws before that statement, the
+  invoice keeps its old status and gets no paid date; a payment that had succeeded settles it
+  the next time it is reported or saved as `succeeded`.
 - A number is never replaced by a `DRAFT-` placeholder, and never removed: such an update is
   refused (409, or 400 for an empty number), also through the Local API. Code of yours that
-  resets an invoice to a placeholder passes `context: { billingReleaseInvoiceNumber: true }`.
+  resets an invoice to a placeholder passes `context: { billingReleaseInvoiceNumber: true }`
+  and sets `status: 'draft'` in the same update. Do that with `assign: 'finalize'` only: the
+  number that was given up is a gap in the series, and with the default `assign: 'create'`
+  the invoice keeps the placeholder as its number when it is opened again
+  ([A number that was assigned stays](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#a-number-that-was-assigned-stays)).
 - `versions: { drafts: true }` on the invoices collection is not supported; the plugin warns at
   start when it is on.
-- On Postgres a create that has waited 30 seconds for its number is refused with a 503.
-- On SQLite the plugin warns at start when the adapter has no `busyTimeout`: several server
-  processes on one file lose writes without it, and a create that meets a backup or another
-  reader of the file is refused with a 503 that can be sent again
+- On Postgres a create that has waited 30 seconds for its number is refused with a 503. So is
+  a status change of an invoice that has waited 30 seconds for another transaction that holds
+  that invoice's row.
+- On SQLite the plugin warns at start when the adapter has no `busyTimeout`. A create that
+  meets a backup or another reader of the file is then refused with a 503 and can be sent
+  again. SQLite is supported with one server process that is the only program writing to the
+  file. After any other program has written to it while the server runs (a second server
+  process, `payload migrate` next to the running server, a tool that writes), Payload's SQLite
+  adapter can answer writes that it never stores, with or without `busyTimeout`, and after a
+  restart the series hands out the numbers of the lost invoices again. If you cannot rule
+  such writers out, use Postgres or `invoiceNumbers: 'timestamp'`
   ([What each database guarantees](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-each-database-guarantees)).
 - A copy made with Payload's duplicate used to get the original's number with ` - Copy` added,
-  and its status, `paidAt` and `payment`. It is now a draft with a number of its own.
+  and its status, `paidAt` and `payment`. It is now a draft with a number of its own, also
+  when the duplicate request sends a `status` in its body.
 
 [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
 describes every option, numbering drafts on finalizing (`assign: 'finalize'`), and what each
@@ -153,13 +173,16 @@ payment back to `pending`. The provider had been answered and did not report the
 Two rules now hold for REST, GraphQL, the admin panel and the Local API with
 `overrideAccess: false`:
 
-- An update that sends an `updatedAt` older than the stored one is refused with a 409 ("changed
-  after you opened it. Reload it and make your change again"), on invoices and payments. The
-  admin panel sends `updatedAt` with every save. An admin who gets this message reloads the
-  page and makes the change again.
+- An update that sends another `updatedAt` than the stored one, older or later, is refused
+  with a 409 ("changed after you opened it. Reload it and make your change again"), on
+  invoices and payments. The admin panel sends `updatedAt` with every save, and holds the one
+  the last save answered with. An admin who gets this message reloads the page and makes the
+  change again. The comparison is for the same moment, to the millisecond, and does not depend
+  on the servers' clocks.
 - An invoice leaves `paid`, and a payment leaves `succeeded`, `partially_refunded` or
   `refunded`, only by an update that sends the document's current `updatedAt`. Without it the
-  update is refused with a 400. The same holds for emptying `paidAt` or `payment` of an invoice.
+  update is refused with a 400. The same holds for emptying `paidAt` or `payment` of an
+  invoice, and `invoice` of such a payment.
 
 What to change:
 
@@ -168,25 +191,39 @@ What to change:
 - **A client of your own that sets a paid invoice back** (`PATCH { status: 'open' }`) has to
   read the invoice first and send its `updatedAt` along:
   `PATCH { status: 'open', updatedAt: '<as read>' }`. The same for a payment.
-- **A bulk update** (`PATCH /api/invoices?where=...`) can no longer take paid invoices out of
-  `paid`. Do it per invoice, or in your own code.
+- **A bulk update** (`PATCH /api/invoices?where=...`) that sets a status no longer takes paid
+  invoices out of `paid`: it sends no `updatedAt`, or one that matches at most the invoice it
+  was read from. Do it per invoice, or in your own code.
 - **Your own code through the Local API** is not affected: `payload.update` overrides access by
   default. If you call it with `overrideAccess: false`, pass
   `context: { billingAllowStatusBack: true }` for the update that may set the status back.
-- **A client that sends `updatedAt` it did not read** (a fixed value, or one from a cache) gets
-  the 409 when that value is older than the stored one. Leave the field out or send the one you
-  read.
+- **A client that sends `updatedAt` it did not read** (a fixed value, the present time, one
+  from a cache, one cut down to whole seconds) gets the 409 unless that value happens to be the
+  stored one. Leave the field out or send the one you read. A client that saves twice sends
+  the `updatedAt` of the first save's answer with the second.
+- **A hook of yours that updates the invoice or payment it was called for** needs no change:
+  the save answers with the document as it is stored after your hook's write.
+- **A document without a readable `updatedAt`** (a MongoDB document whose field was removed by
+  hand) is never refused with the 409 and can be saved; it gets an `updatedAt` with that save.
+  It cannot leave `paid` through the API before that.
 
-To find invoices this has happened to under 0.16.0, look for invoices that are not `paid` while
-a `succeeded` payment of the same amount points at them:
+To find invoices this has happened to under 0.16.0 on SQLite and Postgres, look for invoices
+that are not `paid` and have no paid date while a `succeeded` payment of the same amount
+points at them:
 
 ```sql
-SELECT i.id, i.number, i.status, p.id AS payment
+SELECT i.id, i.number, i.status, i.updated_at, p.id AS payment
 FROM invoices i JOIN payments p ON p.invoice_id = i.id
-WHERE p.status = 'succeeded' AND i.status <> 'paid' AND p.amount = i.amount;
+WHERE p.status = 'succeeded' AND i.status <> 'paid' AND i.paid_at IS NULL AND p.amount = i.amount;
 ```
 
-and for payments that your provider's dashboard shows as paid while the site says `pending`.
+`paid_at IS NULL` tells a lost invoice from one that an admin reopened on purpose: the old
+form emptied the date, a reopening from an up-to-date page keeps it. The statement does not
+find an invoice whose payment's form was saved as well (that payment says `pending`), nor one
+whose payment was refunded since (`refunded` or `partially_refunded`). On MongoDB the old form
+left `paidAt` on the invoice, so there a lost invoice and a reopened one look the same: look
+for invoices that are not `paid` with a `succeeded` payment of the same amount. Look also for
+payments that your provider's dashboard shows as paid while the site says `pending`.
 [A form saved after the payment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#a-form-saved-after-the-payment)
 has the details.
 
@@ -199,8 +236,12 @@ An invoice without rates behaves as before: you pass `taxAmount`, and
 
 What you have to do:
 
-1. **On Postgres and SQLite, create and run a migration.** If you have not yet run the one for
-   the invoice numbers above, one migration covers both.
+1. **On Postgres and SQLite, create and run a migration.** One migration covers this entry and
+   the invoice numbers above: `migrate:create` writes every schema change of the installed
+   version into the file it creates. If you created `invoice_numbers` above with this version,
+   skip this step. A second `migrate:create` finds nothing to add, asks whether to create a
+   blank migration, and without a terminal to answer on creates no file; the
+   `pnpm payload migrate` after it has nothing to run.
 
    ```bash
    pnpm payload migrate:create invoice_tax
@@ -331,6 +372,27 @@ SELECT id, number FROM invoices WHERE tax_amount IS NULL;
 An empty `discountAmount` is not a leftover. It is stored today as well when a request sends
 `discountAmount: null`, and means no discount.
 
+**Invoices whose number has white space around it.** 0.16.0 stored a number exactly as it
+was sent, so a number that was typed or pasted with a space, or imported from a file with its
+line ending, is stored that way (`"INV-2026-0007 "`). This version trims a number when it is
+written. Such an invoice works as before: it can be read, saved, paid and voided, and a save
+that sends the number without the white space stores it trimmed. To find them on SQLite or
+Postgres (plain spaces; the step below also finds tabs and line endings):
+
+```sql
+SELECT id, number FROM invoices WHERE number <> trim(number);
+```
+
+The upgrade step `trimInvoiceNumbers` stores these numbers without the white space (a space, a
+tab, a line feed, a carriage return), on SQLite, Postgres and MongoDB. It writes only
+`number`, one invoice at a time, straight to the database: no hook runs, `updatedAt` stays,
+and stored versions of invoices are not touched. A number that another invoice already has in
+its trimmed form is not written, because two invoices would share a number then: the step
+logs a warning that names both invoices, leaves the number as it is, and `check` keeps
+counting it until you have given one of the two another number (from your own code:
+`payload.update({ collection: 'invoices', id, data: { number } })`). `run` returns how many
+numbers it changed. The step is optional; the migration below runs it after the figures.
+
 **Repairing both kinds at once.** The upgrade step `repairUnreadableInvoiceFigures` writes 0
 into every `taxAmount` and `discountAmount` that is not a number and into every empty
 `taxAmount`, and changes nothing else: no total moves, no hook runs, `updatedAt` stays. The
@@ -344,16 +406,19 @@ To run it as a migration, create an empty migration file with
 `pnpm payload migrate:create repair_invoice_figures --force-accept-warning` and replace its
 content with the code below. Without `--force-accept-warning` Payload asks "No schema changes
 detected. Would you like to create a blank migration file?", and without a terminal to answer
-on, as in CI, the command ends with exit code 13 and creates no file.
+on, as in CI, the command creates no file. It ends with exit code 13 on Payload 3.96 and with
+exit code 0 on Payload 3.37, where a CI step therefore passes without a file.
 
 ```typescript
 import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
 
-import { repairUnreadableInvoiceFigures } from '@xtr-dev/payload-billing'
+import { repairUnreadableInvoiceFigures, trimInvoiceNumbers } from '@xtr-dev/payload-billing'
 
 export async function up({ payload }: MigrateUpArgs): Promise<void> {
   const repaired = await repairUnreadableInvoiceFigures.run(payload)
   payload.logger.info(`Repaired ${repaired} invoice(s) with an empty or unreadable figure`)
+  const trimmed = await trimInvoiceNumbers.run(payload)
+  payload.logger.info(`Trimmed the number of ${trimmed} invoice(s)`)
 }
 
 export async function down(_args: MigrateDownArgs): Promise<void> {
@@ -361,10 +426,11 @@ export async function down(_args: MigrateDownArgs): Promise<void> {
 }
 ```
 
-Then run `pnpm payload migrate`. It logs how many invoices were repaired and records the
-migration as done, so the next `pnpm payload migrate` has nothing to run. The step writes
-outside the migration's transaction: if the migration fails for another reason after the step
-has run, the repaired figures stay repaired, and the next run of the migration repairs 0.
+Then run `pnpm payload migrate`. It logs how many invoices were repaired and how many numbers
+were trimmed, and records the migration as done, so the next `pnpm payload migrate` has
+nothing to run. The steps write outside the migration's transaction: if the migration fails
+for another reason after a step has run, what it repaired stays repaired, and the next run of
+the migration repairs 0.
 `pnpm test:upgrade` in the plugin's repository runs exactly this, the command and the file
 above, on a database that 0.16.0 filled, on SQLite and on Postgres.
 
@@ -480,6 +546,24 @@ Three things to know before customers use the endpoint:
 Everything for PDFs is exported from `@xtr-dev/payload-billing/pdf`, and only that entry point's
 types use pdfmake's. Install `@types/pdfmake` as a dev dependency when you import it. A project
 that does not use the PDFs needs neither package, also with `skipLibCheck: false`.
+
+### Going back to 0.16.0
+
+Installing 0.16.0 again on a database that has the migrations of this version works on SQLite
+and Postgres without undoing them: 0.16.0 ignores the new tables and columns. Measured after
+this version had created invoices: 0.16.0 listed and read the invoices, payments and refunds,
+created an invoice (with a timestamp number again), updated notes, created a payment and
+refunded it. Not measured: what 0.16.0 does when it saves an invoice that this version stored
+with tax rates (it knows no rates and calculates `amount` from the stored `taxAmount`), and
+going back on MongoDB.
+
+`pnpm payload migrate:down` is not needed for that. On SQLite it ran and left the data equal
+to the dump from before the upgrade. On Postgres the `down` that Payload generates for the
+`invoice_numbers` migration fails (`constraint
+payload_locked_documents_rels_billing_sequences_fk does not exist`: it drops the table with
+`CASCADE` and then the constraint that went with it); the transaction is rolled back and
+schema and data stay as they were. Payload generates the same `down` for any added
+collection, without this plugin too.
 
 ## To 0.16.0
 

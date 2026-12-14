@@ -154,7 +154,9 @@ const figures = ({ amount, discountAmount, number, status, subtotal, taxAmount }
 })
 const allInvoices = async () => (await payload.find({ collection: 'invoices', limit: 100, sort: 'createdAt' })).docs
 // The invoices `seed` stores after the first six, by what the previous version left in them.
-const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, taxUnreadable: 8 }
+const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, paddedNumber: 10, taxUnreadable: 8 }
+// A number with a space behind it, outside of the series: the previous version stored it as sent.
+const PADDED_NUMBER = 'LEGACY-7 '
 
 /**
  * An update as a caller of the API makes it: a signed-in user, with access control. The
@@ -195,9 +197,11 @@ if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, discountAmount: null, items, status: 'open', taxAmount: null } })
   await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open', taxAmount: Number.NaN } })
   await payload.create({ collection: 'invoices', data: { ...base, discountAmount: Number.NaN, items, status: 'open', taxAmount: 100 } })
+  await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_NUMBER } })
   await payload.create({ collection: 'users', data: { email: 'staff@example.com', password: 'upgrade-check-password' } })
   const seeded = (await allInvoices()).map(figures)
-  assert.equal(seeded.length, 10)
+  assert.equal(seeded.length, 11)
+  assert.equal(seeded[LEGACY.paddedNumber].number, PADDED_NUMBER, 'the previous version did not store the number with its space')
   assert.deepEqual(
     [LEGACY.emptyTaxA, LEGACY.emptyTaxB, LEGACY.taxUnreadable, LEGACY.discountUnreadable].map((index) => [seeded[index].taxAmount, seeded[index].discountAmount]),
     [[null, 0], [null, null], ['NaN', 0], [100, 'NaN']],
@@ -259,7 +263,7 @@ if (process.argv[2] === 'seed') {
   // counts as the 0 it was calculated with, so a save that leaves the figures alone goes
   // through, before the repair step has run as well as after it. A real change is refused.
   assert.equal(process.env.LOCK_TOTALS, 'issued')
-  const { repairUnreadableInvoiceFigures } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
+  const { repairUnreadableInvoiceFigures, trimInvoiceNumbers } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
   const seeded = JSON.parse(await readFile('seeded.json', 'utf8'))
   const invoices = await allInvoices()
   const markPaid = async (index) => {
@@ -288,6 +292,11 @@ if (process.argv[2] === 'seed') {
     await saveWhole(LEGACY.discountUnreadable)
     // Each save stored 0 in place of the empty or unreadable figure.
     assert.equal(await repairUnreadableInvoiceFigures.check(payload), 3)
+    // The invoice whose number has a space behind it can be saved by a user as it is, and
+    // keeps that number until the trimming step has run.
+    assert.equal(await trimInvoiceNumbers.check(payload), 1)
+    const noted = await asUser(invoices[LEGACY.paddedNumber].id, { notes: 'Saved with its old number' })
+    assert.deepEqual([noted.notes, noted.number], ['Saved with its old number', PADDED_NUMBER])
   } else {
     assert.equal(await repairUnreadableInvoiceFigures.check(payload), 0, 'the repair migration left invoices behind')
     assert.deepEqual(
@@ -299,6 +308,9 @@ if (process.argv[2] === 'seed') {
     assert.equal(invoices[LEGACY.emptyTaxB].discountAmount, null)
     await markPaid(LEGACY.emptyTaxB)
     await markPaid(LEGACY.taxUnreadable)
+    assert.equal(await trimInvoiceNumbers.check(payload), 0, 'the repair migration left a number with white space behind')
+    assert.equal(invoices[LEGACY.paddedNumber].number, PADDED_NUMBER.trim())
+    assert.equal(invoices[LEGACY.paddedNumber].notes, 'Saved with its old number')
   }
   console.log(`Saved issued invoices of the previous version with lockTotals on (${process.argv[2]})`)
 }
@@ -397,6 +409,12 @@ printf '%s\n' "$repair_output"
 if ! printf '%s\n' "$repair_output" | grep -q "Repaired 3 invoice(s)"; then
   printf '%s\n' "$repair_output" >&2
   echo "The repair migration did not report the three invoices it had to repair" >&2
+  exit 1
+fi
+# The one invoice whose number the previous version stored with a space behind it.
+if ! printf '%s\n' "$repair_output" | grep -q "Trimmed the number of 1 invoice(s)"; then
+  printf '%s\n' "$repair_output" >&2
+  echo "The repair migration did not report the one invoice number it had to trim" >&2
   exit 1
 fi
 

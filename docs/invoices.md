@@ -232,7 +232,10 @@ A server that stops while it finalizes a draft:
 - **Without transactions:** the marker stays behind, and finalizing that draft answers 409 for
   60 seconds, after which the marker is taken over. The draft keeps a number it had drawn and
   uses it then. On MongoDB the 60 seconds are counted on the database's clock, so servers whose
-  clocks differ do not take each other's markers over.
+  clocks differ do not take each other's markers over. A server that stopped after it had
+  stored the number on the draft holds nobody up: the draft is finalized with that number at
+  once, and the stopped server's marker stays in the sequences collection, where it does no
+  harm and can be deleted.
 
 Nothing stops your own code from setting an issued invoice back to `draft`. It keeps its number.
 
@@ -332,6 +335,13 @@ project:
      },
    }
    ```
+
+   A delete that arrives while the same draft is being finalized: on Postgres it waits for
+   the finalize and is then judged by this rule on the invoice as issued, so it is refused. On
+   MongoDB as a replica set one of the two requests is refused. On SQLite and on MongoDB
+   without a replica set the delete can still remove the invoice that was issued a moment
+   before. A delete of several invoices by a query (`DELETE /api/invoices?where=...`) is not
+   held up on any database.
 
 4. **Do not change a number afterwards from your own code.** Callers of the API cannot set or
    change a number; the Local API can change it into another number.

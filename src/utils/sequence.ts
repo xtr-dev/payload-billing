@@ -1,3 +1,4 @@
+import { LOST_TO_ANOTHER_REQUEST } from './transientError'
 import type { Payload, PayloadRequest } from 'payload'
 
 import { createHash, randomUUID } from 'crypto'
@@ -607,7 +608,7 @@ interface ClaimByUniqueTextArgs {
   /** Name of the top-level field whose stored value is returned. */
   read: string
   /** The value of `field` the document had when the request read it. */
-  value: string
+  value: number | string
 }
 
 /**
@@ -661,6 +662,7 @@ export async function claimByUniqueText(
       if (isMongoRetryable(error)) {
         throw Object.assign(refusal('Another request changed this document at the same moment. Try again.', { status: 503 }), {
           claimLost: true,
+          [LOST_TO_ANOTHER_REQUEST]: true,
         })
       }
       throw error

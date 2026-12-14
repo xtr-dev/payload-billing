@@ -9,6 +9,7 @@ import type { ProviderData } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
+import { retryTransient } from '../utils/transientError'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 
@@ -278,13 +279,29 @@ export interface ApplyPaymentStatusOptions {
  * bump and the status write (two writes, so hooks still see the status change): a writer
  * that reads the payment inside that window can still overwrite it.
  */
-export async function applyPaymentStatus(
+export function applyPaymentStatus(
   payload: Payload,
   paymentId: string | number,
   status: Payment['status'],
   providerData: ProviderData<any>,
   pluginConfig: BillingPluginConfig,
   options: ApplyPaymentStatusOptions = {},
+): Promise<PaymentStatusOutcome> {
+  // MongoDB ends one of two transactions that write the same payment or invoice at the same
+  // moment: this one, when somebody saves the payment's or the invoice's form just then.
+  // Nothing of it is stored, so it is run again from the read on, a few times, before the
+  // error is given to the webhook handler (which answers the provider with an error status).
+  return retryTransient(() => applyPaymentStatusOnce(payload, paymentId, status, providerData, pluginConfig, options))
+}
+
+/** One attempt of {@link applyPaymentStatus}, in a transaction of its own where there are transactions. */
+async function applyPaymentStatusOnce(
+  payload: Payload,
+  paymentId: string | number,
+  status: Payment['status'],
+  providerData: ProviderData<any>,
+  pluginConfig: BillingPluginConfig,
+  options: ApplyPaymentStatusOptions,
 ): Promise<PaymentStatusOutcome> {
   const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const logger = createContextLogger(payload, 'Payment Update')
@@ -487,7 +504,7 @@ export async function updateInvoiceOnPaymentSuccess(
       id: toPayloadId(invoiceId),
       data: { ...settlement.data, payment: toPayloadId(payment.id) },
     })
-  })
+  }, { ownsTransaction: true })
 }
 
 /**

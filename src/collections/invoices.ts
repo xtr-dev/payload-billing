@@ -39,7 +39,7 @@ import {
 import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
 import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
-import { wait, writeConflictAnswer  } from '../utils/transientError'
+import { LOST_TO_ANOTHER_REQUEST, wait, writeConflictAnswer } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
@@ -428,10 +428,20 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           throw refusal('The invoice was deleted while it was being finalized', { status: 409 })
         }
         if (!isDraftPlaceholder(seen.number)) {
-          throw refusal(`Another request finalized this invoice at the same moment; its number is ${seen.number!}.`, { status: 409 })
+          throw Object.assign(
+            refusal(`Another request finalized this invoice at the same moment; its number is ${seen.number!}.`, { status: 409 }),
+            { [LOST_TO_ANOTHER_REQUEST]: true },
+          )
+        }
+        // The other request has stored its change and it was not a number (a note, a line):
+        // there is nothing left to wait for, and this request can be sent again at once.
+        if (!sameMoment(seen.updatedAt, originalDoc.updatedAt)) {
+          throw error
         }
         if (Date.now() > deadline) {
-          throw refusal('Another request is changing this invoice. Try again.', { status: 409 })
+          throw Object.assign(refusal('Another request is changing this invoice. Try again.', { status: 409 }), {
+            [LOST_TO_ANOTHER_REQUEST]: true,
+          })
         }
         await wait(50)
       }
@@ -1356,6 +1366,25 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       ] satisfies CollectionBeforeChangeHook<Invoice>[],
       beforeOperation: [
         async ({ args, operation, req }) => {
+          // A delete of one invoice first waits for a request that is changing that invoice's
+          // status, and Payload reads the invoice only after that. Otherwise a delete that
+          // found a draft (and passed an access rule that allows deleting drafts only) removes
+          // the invoice a moment after another request issued it, and its number is gone
+          // from the series. Now the access rule is applied to the invoice as issued. Only
+          // where the database can hold a row for a transaction, which is Postgres; a delete
+          // of several invoices by a query is not held up.
+          if (operation === 'delete') {
+            const { id } = args as { id?: number | string }
+            if (
+              numbering &&
+              id !== undefined &&
+              req.payload.db.name === 'postgres' &&
+              (await getTransactionID(req.payload, req)) !== undefined
+            ) {
+              await claimByUniqueText(req, { collection: invoicesSlug, field: 'id', read: 'status', value: id })
+            }
+            return args
+          }
           if (operation !== 'create' && operation !== 'update') {
             return args
           }

@@ -14,6 +14,7 @@ import { buildConfig, getPayload } from 'payload'
 import { afterAll, describe, expect, test } from 'vitest'
 
 import { billingPlugin } from '../src/plugin'
+import { applyPaymentStatus } from '../src/providers/utils'
 import { testProvider } from '../src/providers/test'
 import { usesMongoDB } from './helpers/databaseAdapter'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
@@ -54,6 +55,20 @@ const holdsUp = (field: 'description' | 'notes' | 'status') => (collection: Coll
   ...collection,
   hooks: {
     ...collection.hooks,
+    // The same after the write, while the request's transaction is still open: `holdNext`
+    // with the text 'written: ' in front.
+    afterChange: [
+      ...(collection.hooks?.afterChange ?? []),
+      async ({ doc }: { doc: Record<string, unknown> }) => {
+        const hold = holds.get(`written: ${String(doc[field])}`)
+        if (hold) {
+          holds.delete(`written: ${String(doc[field])}`)
+          hold.enter()
+          await hold.released
+        }
+        return doc
+      },
+    ],
     beforeChange: [
       ...(collection.hooks?.beforeChange ?? []),
       async ({ data }: { data: Record<string, unknown> }) => {
@@ -241,5 +256,62 @@ describe('a save of a payment that overlaps the provider reporting it paid', () 
       await succeed(payload, payment)
     }
     expectPaidInFull(await readInvoice(payload, invoice.id), await readPayment(payload, payment.id))
+  })
+})
+
+describe("the provider's report of a paid payment, while a save of that payment has written and not yet finished", () => {
+  test('is stored without the provider having to send it again', async () => {
+    const pluginConfig = { providers: [testProvider({ enabled: true })] }
+    const payload = await start('paid-kept-provider', 'create')
+    const invoice = await createInvoice(payload, 'open')
+    const payment = await createPayment(payload, invoice)
+    const key = `saving ${String(payment.id)}`
+    const hold = holdNext(`written: ${key}`)
+
+    const save = (
+      payload.update({ id: payment.id, collection: 'payments', data: { description: key } as never }) as unknown as Promise<Doc>
+    ).catch((error: unknown) => error)
+    await hold.entered
+    // What a webhook handler does with the provider's message. On MongoDB with transactions
+    // the first attempts meet the save's unfinished write and are ended by the database.
+    const reported = applyPaymentStatus(payload, payment.id, 'succeeded', { provider: 'test', raw: { paid: true }, timestamp: new Date().toISOString() }, pluginConfig).catch(
+      (error: unknown) => error,
+    )
+    await pause(150)
+    hold.release()
+    const [saved, outcome] = await Promise.all([save, reported])
+
+    expect(saved).not.toBeInstanceOf(Error)
+    expect(outcome).toBe('updated')
+    const stored = await readPayment(payload, payment.id)
+    expect(stored.description).toBe(key)
+    expectPaidInFull(await readInvoice(payload, invoice.id), stored)
+  })
+
+  test('also when a save is opening the draft the payment belongs to at that moment', async () => {
+    const pluginConfig = { providers: [testProvider({ enabled: true })] }
+    const payload = await start('paid-kept-provider-finalize', 'finalize')
+    const invoice = await createInvoice(payload, 'draft')
+    const payment = await createPayment(payload, invoice)
+    const key = `opening ${String(invoice.id)}`
+    const hold = holdNext(key)
+
+    const opening = updateInvoice(payload, invoice.id, { notes: key, status: 'open' }).catch((error: unknown) => error)
+    await hold.entered
+    const reported = applyPaymentStatus(
+      payload,
+      payment.id,
+      'succeeded',
+      { provider: 'test', raw: { paid: true }, timestamp: new Date().toISOString() },
+      pluginConfig,
+    ).catch((error: unknown) => error)
+    await pause(150)
+    hold.release()
+    const [, outcome] = await Promise.all([opening, reported])
+
+    expect(outcome).toBe('updated')
+    const stored = await readInvoice(payload, invoice.id)
+    expectPaidInFull(stored, await readPayment(payload, payment.id))
+    expect(stored.number).toMatch(/^INV-/)
   })
 })

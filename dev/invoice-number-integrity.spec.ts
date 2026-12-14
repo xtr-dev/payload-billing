@@ -655,6 +655,32 @@ describe('an update that overlaps the finalizing of the same draft', () => {
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: next })
   })
 
+  // Only where a request can hold the invoice's row until it commits.
+  test.runIf(testAdapterName() === 'postgres')(
+    'a delete that is allowed for drafts only waits for a finalize in progress, and then leaves the issued invoice alone',
+    async () => {
+      const draftsOnly = (collection: CollectionConfig): CollectionConfig => ({
+        ...slowSaves(collection),
+        access: { ...collection.access, delete: ({ req }) => (req.user ? { status: { equals: 'draft' } } : false) },
+      })
+      const payload = await start({ database: 'integrity-overlap', extend: draftsOnly, instance: 'd', invoiceNumbers: { assign: 'finalize' } })
+      const asUser = await adminUser(payload)
+      const draft = await create(payload)
+
+      const finalizing = update(payload, draft.id, { notes: 'slow finalize', status: 'open' })
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      const deleted = await payload
+        .delete({ id: draft.id, collection: 'invoices', ...asUser })
+        .then(() => 'deleted', (error: { status?: number }) => error.status)
+      const finalized = await finalizing
+
+      expect([403, 404]).toContain(deleted)
+      const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
+      expect(stored.number).toBe(finalized.number)
+      expect(stored.status).toBe('open')
+    },
+  )
+
   test('a finalize that fails leaves an invoice that can be finalized again, and no number is lost', async () => {
     const payload = await start({ database: 'integrity-overlap', extend: slowSaves, instance: 'c', invoiceNumbers: { assign: 'finalize' } })
     const draft = await create(payload)

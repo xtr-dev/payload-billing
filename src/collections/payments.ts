@@ -33,6 +33,7 @@ import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
+import { writeConflictAnswer } from '../utils/transientError'
 
 /**
  * Field hook of the `refunds` join: takes a stored value out of the document being read.
@@ -564,6 +565,10 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         ({ context, req }) => {
           reportStartedPaymentOnError(req.payload, context)
         },
+        // A save of a payment that MongoDB ended because the provider's report of the same
+        // payment was written at that moment: nothing of it is stored, and a 503 that says to
+        // send it again tells the caller more than Payload's 500.
+        ({ error }) => writeConflictAnswer(error, 'payment'),
       ],
       beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
       // Text in `amount` is judged as the caller sent it, before Payload reads it as a number.

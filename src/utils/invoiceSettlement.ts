@@ -1,6 +1,8 @@
 import type { Invoice } from '../plugin/types/invoices'
 import type { Payment } from '../plugin/types/payments'
 
+import { retryTransient } from './transientError'
+
 /** The fields of a payment that decide whether it settles an invoice. */
 type SettlingPayment = Pick<Payment, 'amount' | 'currency' | 'id'>
 
@@ -196,11 +198,17 @@ const SETTLE_ATTEMPTS = 5
  * update (a form that sets a draft to open while the payment arrives). The provider's word
  * that the payment was collected counts whatever the form did, so the invoice is read again
  * and settled as it is now, instead of leaving a paid payment on an invoice that is not.
+ *
+ * `ownsTransaction` says that `settle` does not run inside a transaction of its caller. Only
+ * then can a write conflict be answered by running it again; inside a caller's transaction
+ * MongoDB has ended that whole transaction, and the caller has to start over.
  */
-export async function settleAgainWhenStale(settle: () => Promise<void>): Promise<void> {
+export async function settleAgainWhenStale(settle: () => Promise<void>, { ownsTransaction = false } = {}): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await settle()
+      // On MongoDB the other request shows as a write conflict when both write at the same
+      // moment; the update is repeated for that too, when it runs in a transaction of its own.
+      await (ownsTransaction ? retryTransient(settle) : settle())
       return
     } catch (error) {
       if (!isStaleInvoiceStatus(error) || attempt >= SETTLE_ATTEMPTS) {

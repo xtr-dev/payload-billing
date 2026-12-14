@@ -78,8 +78,13 @@ that Mollie can reach, see [Go live with Mollie](#go-live-with-mollie).
 in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The repository has a
 [demo app](https://github.com/xtr-dev/payload-billing/tree/main/dev).
 
+## Live demo
+
+[Kiln](https://kiln.xtr.dev/) is a demo site for a made-up ceramics studio, built on Payload with this plugin and five other xtr-dev plugins. Paying for a workshop seat on [/workshops](https://kiln.xtr.dev/workshops), a membership on [/membership](https://kiln.xtr.dev/membership) or a shop order on [/shop](https://kiln.xtr.dev/shop) goes through this plugin's test provider, so no money moves. A signed-in member sees their payments and invoices in My studio; [/login](https://kiln.xtr.dev/login) has a demo account picker. [/showcase#billing](https://kiln.xtr.dev/showcase#billing) shows how it is wired, and the plugin is configured in [`src/plugins/billing.ts`](https://github.com/xtr-dev/payload-showcase/blob/main/src/plugins/billing.ts).
+
 ## Contents
 
+- [Live demo](#live-demo)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Set `access` before customers can sign in](#set-access-before-customers-can-sign-in)

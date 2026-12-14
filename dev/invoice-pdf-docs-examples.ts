@@ -72,7 +72,7 @@ billingPlugin({
 // Many requests at once
 billingPlugin({
   invoicePdf: defineInvoicePdf({
-    queue: { waiting: 50 },
+    queue: { waiting: 50, perRequester: 10 },
   }),
 })
 

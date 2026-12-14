@@ -25,7 +25,7 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 describe('the render queue', () => {
   test('runs one render at a time, in the order they came', async () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 10 })
     const events: string[] = []
     let running = 0
     let mostAtOnce = 0
@@ -47,7 +47,7 @@ describe('the render queue', () => {
   })
 
   test('between two renders the event loop gets a turn, so other requests are served', async () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 10 })
     const events: string[] = []
     const render = (name: string) => () => {
       // What a request that arrived during the render is: a callback waiting for the thread.
@@ -62,7 +62,7 @@ describe('the render queue', () => {
   })
 
   test('after a render the queue rests, so that a request of several steps is answered before the next render', async () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 10 })
     const events: string[] = []
     /** A render that keeps the thread for 200 ms, as laying out a large invoice does. */
     const render = (name: string) => () => {
@@ -89,8 +89,46 @@ describe('the render queue', () => {
     expect(events).toEqual(['render a', 'other request answered', 'render b', 'render c'])
   })
 
+  test('after a render the event loop goes round once per 20 ms the render took before the next one starts', async () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    /** Keeps the thread for `ms`, as a render does and as a round of the loop on a busy server does. */
+    const busy = (ms: number) => {
+      const until = performance.now() + ms
+      while (performance.now() < until) {
+        // Nothing: the point is the time.
+      }
+    }
+    // Other work that takes 10 ms in every round of the loop, counted from the end of the first render to the start of the second.
+    let counting = false
+    let rounds = 0
+    const otherWork = () => {
+      if (counting) {
+        rounds++
+        busy(10)
+        setImmediate(otherWork)
+      }
+    }
+
+    await Promise.all([
+      queue.run(() => {
+        busy(200)
+        counting = true
+        setImmediate(otherWork)
+        return Promise.resolve()
+      }),
+      queue.run(() => {
+        counting = false
+        return Promise.resolve()
+      }),
+    ])
+
+    // A render of 200 ms owes ten rounds. The rest alone, 50 ms, would have let five such rounds pass.
+    expect(rounds).toBeGreaterThanOrEqual(9)
+    expect(rounds).toBeLessThanOrEqual(14)
+  })
+
   test('a render that comes while the queue rests waits for the end of the rest', async () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 10 })
     await queue.run(() => {
       const until = performance.now() + 100
       while (performance.now() < until) {
@@ -107,7 +145,7 @@ describe('the render queue', () => {
   })
 
   test('a render that fails gives its place to the next', async () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 10 })
     const failing = queue.run(() => Promise.reject(new Error('no font')))
     const next = queue.run(() => Promise.resolve('next'))
 
@@ -116,7 +154,7 @@ describe('the render queue', () => {
   })
 
   test('concurrent: 2 lets two run together and no more', async () => {
-    const queue = new RenderQueue({ concurrent: 2, waiting: 10 })
+    const queue = new RenderQueue({ concurrent: 2, perRequester: 100, waiting: 10 })
     let running = 0
     let mostAtOnce = 0
     const render = async () => {
@@ -133,12 +171,12 @@ describe('the render queue', () => {
   })
 
   test('admits as many endpoint requests as render and wait, and refuses the next with the seconds to wait', () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 2 })
-    const leave = [queue.admit(), queue.admit(), queue.admit()]
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 2 })
+    const leave = [queue.admit('a'), queue.admit('b'), queue.admit('c')]
 
     let refusal: unknown
     try {
-      queue.admit()
+      queue.admit('d')
     } catch (error) {
       refusal = error
     }
@@ -150,15 +188,124 @@ describe('the render queue', () => {
     // A request that left makes room for one, also when it reports leaving twice.
     leave[0]!()
     leave[0]!()
-    leave.push(queue.admit())
-    expect(() => queue.admit()).toThrow(InvoicePdfBusyError)
+    leave.push(queue.admit('d'))
+    expect(() => queue.admit('e')).toThrow(InvoicePdfBusyError)
   })
 
   test('waiting: 0 admits only what is rendered at once', () => {
-    const queue = new RenderQueue({ concurrent: 1, waiting: 0 })
-    queue.admit()
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 100, waiting: 0 })
+    queue.admit('a')
 
-    expect(() => queue.admit()).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
+    expect(() => queue.admit('b')).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
+  })
+
+  test('one requester holds at most perRequester places, and is told so while others are let in', () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    const leave = [queue.admit('user:customers:1'), queue.admit('user:customers:1')]
+
+    expect(() => queue.admit('user:customers:1')).toThrow('The server is already rendering other invoice PDFs for you. Try again in a moment.')
+    // Others have their own two places each, up to the places there are in all.
+    for (let other = 2; other <= 10; other++) {
+      queue.admit(`user:customers:${other}`)
+      queue.admit(`user:customers:${other}`)
+      expect(() => queue.admit(`user:customers:${other}`)).toThrow('for you')
+    }
+    queue.admit('anonymous')
+    expect(() => queue.admit('user:users:1')).toThrow('The server is rendering other invoice PDFs. Try again in a moment.')
+
+    // A place that was given back can be taken again by the same requester.
+    leave[0]!()
+    queue.admit('user:customers:1')
+    expect(() => queue.admit('user:customers:1')).toThrow(InvoicePdfBusyError)
+  })
+
+  test('work that is shared under a key runs once for everyone who joins while it is under way, and again afterwards', async () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    let runs = 0
+    let finish!: (value: string) => void
+    const work = () =>
+      new Promise<string>((resolve) => {
+        runs++
+        finish = resolve
+      })
+
+    expect(queue.joining('key')).toBeUndefined()
+    const first = queue.share('key', work)
+    const joined = queue.joining<string>('key')
+    expect(joined).toBeDefined()
+    expect(queue.joining('other key')).toBeUndefined()
+    finish('result')
+
+    expect(await Promise.all([first, joined])).toEqual(['result', 'result'])
+    expect(runs).toBe(1)
+    expect(queue.joining('key')).toBeUndefined()
+
+    // A failure is shared too, and is not kept either.
+    const failing = queue.share('key', () => Promise.reject(new Error('failed')))
+    await expect(queue.joining('key')).rejects.toThrow('failed')
+    await expect(failing).rejects.toThrow('failed')
+    expect(queue.joining('key')).toBeUndefined()
+  })
+
+  test('the reads of one requester run four at a time and in the order they came, and hold up nobody else', async () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    const running = new Map<string, () => void>()
+    const started: string[] = []
+    const read = (requester: string, name: string) =>
+      queue.reading(requester, () => {
+        started.push(name)
+        return new Promise<string>((resolve) => running.set(name, () => resolve(name)))
+      })
+
+    const many = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((name) => read('a', name))
+    const other = read('b', 'b1')
+    await nextTurn()
+    // Four of the six, and the other requester's at once.
+    expect(started).toEqual(['a1', 'a2', 'a3', 'a4', 'b1'])
+
+    running.get('a2')!()
+    await nextTurn()
+    expect(started).toEqual(['a1', 'a2', 'a3', 'a4', 'b1', 'a5'])
+
+    // A read that fails gives its turn on like one that succeeds.
+    const failing = expect(queue.reading('a', () => Promise.reject(new Error('not found')))).rejects.toThrow('not found')
+    for (const name of ['a1', 'a3', 'a4', 'b1']) {
+      running.get(name)!()
+    }
+    await nextTurn()
+    expect(started).toEqual(['a1', 'a2', 'a3', 'a4', 'b1', 'a5', 'a6'])
+    await failing
+    running.get('a5')!()
+    running.get('a6')!()
+    expect(await Promise.all([...many, other])).toEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'b1'])
+
+    // Nothing is left behind: the requester gets four at a time again.
+    const again = ['a7', 'a8', 'a9', 'a10', 'a11'].map((name) => read('a', name))
+    await nextTurn()
+    expect(started.slice(7)).toEqual(['a7', 'a8', 'a9', 'a10'])
+    for (const name of ['a7', 'a8', 'a9', 'a10']) {
+      running.get(name)!()
+    }
+    await nextTurn()
+    running.get('a11')!()
+    await Promise.all(again)
+  })
+
+  test('renders of the endpoint and of host code take turns, each lane in the order its renders came', async () => {
+    const queue = new RenderQueue({ concurrent: 1, perRequester: 2, waiting: 20 })
+    const order: string[] = []
+    const render = (name: string) => async () => {
+      order.push(name)
+      await nextTurn()
+    }
+
+    await Promise.all([
+      ...['job 1', 'job 2', 'job 3', 'job 4', 'job 5'].map((name) => queue.run(render(name), 'host')),
+      ...['request 1', 'request 2'].map((name) => queue.run(render(name), 'endpoint')),
+      queue.run(render('job 6')),
+    ])
+
+    expect(order).toEqual(['job 1', 'request 1', 'job 2', 'request 2', 'job 3', 'job 4', 'job 5', 'job 6'])
   })
 })
 
@@ -194,6 +341,7 @@ describe('GET /api/invoices/:id/pdf when more is asked than the queue holds', ()
         billingPlugin({
           collections: { invoices: { access: { read: ({ req }) => Boolean(req.user) } } },
           // One render at a time and two requests waiting: the fourth request of a burst is refused.
+          // All requests of this file come from one user, so that user may take every place.
           invoicePdf: defineInvoicePdf({
             hooks: {
               beforeRender: [
@@ -202,7 +350,7 @@ describe('GET /api/invoices/:id/pdf when more is asked than the queue holds', ()
                 },
               ],
             },
-            queue: { concurrent: 1, waiting: 2 },
+            queue: { concurrent: 1, perRequester: 3, waiting: 2 },
             seller: { name: 'Seller' },
           }),
         }),
@@ -226,13 +374,18 @@ describe('GET /api/invoices/:id/pdf when more is asked than the queue holds', ()
   })
 
   test('three of eight requests at once get the PDF, five get 503 with Retry-After, and then the endpoint answers again', async () => {
+    // Eight invoices: requests of one user for the same invoice would be answered from one render.
+    const invoices: Invoice[] = []
+    for (let index = 0; index < 8; index++) {
+      invoices.push((await payload.create({ collection: 'invoices', data: { ...customer, items: [{ description: 'Line', quantity: 1, unitAmount: 100 }] } as never })) as unknown as Invoice)
+    }
     let open!: () => void
     gate = new Promise<void>((resolve) => {
       open = resolve
     })
     const answered: number[] = []
-    const requests = Array.from({ length: 8 }, () =>
-      get(`/invoices/${invoice.id}/pdf`, adminToken).then((answer) => {
+    const requests = invoices.map((each) =>
+      get(`/invoices/${each.id}/pdf`, adminToken).then((answer) => {
         answered.push(answer.status)
         return answer
       }),
@@ -252,12 +405,12 @@ describe('GET /api/invoices/:id/pdf when more is asked than the queue holds', ()
         expect(Buffer.from(await answer.arrayBuffer()).subarray(0, 5).toString()).toBe('%PDF-')
       } else {
         expect(answer.headers.get('Retry-After')).toMatch(/^[1-9]\d*$/)
-        expect(await answer.json()).toEqual({ errors: [{ message: 'The server is rendering other invoice PDFs. Try again in a moment.' }] })
+        expect(await answer.json()).toEqual({ errors: [{ message: 'The server is already rendering other invoice PDFs for you. Try again in a moment.' }] })
       }
     }
 
     // Every request has left the queue: the next burst of three is served whole.
-    const after = await Promise.all(Array.from({ length: 3 }, () => get(`/invoices/${invoice.id}/pdf`, adminToken)))
+    const after = await Promise.all(invoices.slice(0, 3).map((each) => get(`/invoices/${each.id}/pdf`, adminToken)))
     expect(after.map((answer) => answer.status)).toEqual([200, 200, 200])
   })
 

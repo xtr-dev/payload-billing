@@ -85,6 +85,7 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 ## Contents
 
 - [Live demo](#live-demo)
+- [Works with](#works-with)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Set `access` before customers can sign in](#set-access-before-customers-can-sign-in)
@@ -100,6 +101,14 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 - [Limits and known caveats](#limits-and-known-caveats)
 - [Troubleshooting](#troubleshooting)
 - [More documentation](#more-documentation)
+
+## Works with
+
+- [`@xtr-dev/payload-ecommerce`](https://plugins.xtr.dev/ecommerce/): this plugin takes the payments for its orders. A hook on the payments collection moves the order to processing, cancelled or refunded as the payment changes; [Kiln](https://kiln.xtr.dev/shop)'s shop works this way.
+- [`@xtr-dev/payload-mailing`](https://plugins.xtr.dev/mailing/): attach an invoice PDF to an email in its `beforeSend` hook, see [Attach the PDF to an email](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#attach-the-pdf-to-an-email).
+- [`@xtr-dev/payload-tx`](https://plugins.xtr.dev/tx/) is installed with this plugin and handles its database transactions.
+
+All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 
 ## Requirements
 

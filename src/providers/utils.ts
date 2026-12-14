@@ -8,7 +8,8 @@ import type { BillingPluginConfig } from '../plugin/config'
 import type { ProviderData } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
-import { settleInvoice } from '../utils/invoiceSettlement'
+import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
+import { retryTransient } from '../utils/transientError'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 
@@ -278,13 +279,29 @@ export interface ApplyPaymentStatusOptions {
  * bump and the status write (two writes, so hooks still see the status change): a writer
  * that reads the payment inside that window can still overwrite it.
  */
-export async function applyPaymentStatus(
+export function applyPaymentStatus(
   payload: Payload,
   paymentId: string | number,
   status: Payment['status'],
   providerData: ProviderData<any>,
   pluginConfig: BillingPluginConfig,
   options: ApplyPaymentStatusOptions = {},
+): Promise<PaymentStatusOutcome> {
+  // MongoDB ends one of two transactions that write the same payment or invoice at the same
+  // moment: this one, when somebody saves the payment's or the invoice's form just then.
+  // Nothing of it is stored, so it is run again from the read on, a few times, before the
+  // error is given to the webhook handler (which answers the provider with an error status).
+  return retryTransient(() => applyPaymentStatusOnce(payload, paymentId, status, providerData, pluginConfig, options))
+}
+
+/** One attempt of {@link applyPaymentStatus}, in a transaction of its own where there are transactions. */
+async function applyPaymentStatusOnce(
+  payload: Payload,
+  paymentId: string | number,
+  status: Payment['status'],
+  providerData: ProviderData<any>,
+  pluginConfig: BillingPluginConfig,
+  options: ApplyPaymentStatusOptions,
 ): Promise<PaymentStatusOutcome> {
   const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const logger = createContextLogger(payload, 'Payment Update')
@@ -450,40 +467,44 @@ export async function updateInvoiceOnPaymentSuccess(
     : payment.invoice
   const logger = createContextLogger(payload, 'Payment Update')
 
-  // The webhook that reports a paid payment must be handled to the end (refund sync, the
-  // provider's acknowledgement) even when the invoice was deleted, so a missing invoice is
-  // looked for first instead of letting the update throw NotFound.
-  const invoice = await payload.findByID({
-    id: toPayloadId(invoiceId),
-    collection: invoicesCollection,
-    depth: 0,
-    disableErrors: true,
-  }) as Invoice | null
-  if (!invoice) {
-    logger.warn(
-      `Payment ${payment.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`,
-    )
-    return
-  }
+  // Read and update together, so that an update that another request's change of the
+  // invoice's status got in front of starts over from what is stored now.
+  await settleAgainWhenStale(async () => {
+    // The webhook that reports a paid payment must be handled to the end (refund sync, the
+    // provider's acknowledgement) even when the invoice was deleted, so a missing invoice is
+    // looked for first instead of letting the update throw NotFound.
+    const invoice = await payload.findByID({
+      id: toPayloadId(invoiceId),
+      collection: invoicesCollection,
+      depth: 0,
+      disableErrors: true,
+    }) as Invoice | null
+    if (!invoice) {
+      logger.warn(
+        `Payment ${payment.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`,
+      )
+      return
+    }
 
-  // A warning is not an error for the webhook: the payment was collected and is recorded as
-  // such. A provider reports a paid payment more than once (Mollie calls its webhook again for
-  // every change on the payment, and any provider delivers an event again when the first
-  // delivery was answered with an error); an invoice this payment has already settled comes
-  // back without data, so its hooks, and a host's that may send a receipt, run once.
-  const settlement = settleInvoice(payment, invoice)
-  if (settlement.warning) {
-    logger.warn(settlement.warning)
-  }
-  if (!settlement.data) {
-    return
-  }
+    // A warning is not an error for the webhook: the payment was collected and is recorded as
+    // such. A provider reports a paid payment more than once (Mollie calls its webhook again for
+    // every change on the payment, and any provider delivers an event again when the first
+    // delivery was answered with an error); an invoice this payment has already settled comes
+    // back without data, so its hooks, and a host's that may send a receipt, run once.
+    const settlement = settleInvoice(payment, invoice)
+    if (settlement.warning) {
+      logger.warn(settlement.warning)
+    }
+    if (!settlement.data) {
+      return
+    }
 
-  await payload.update({
-    collection: invoicesCollection,
-    id: toPayloadId(invoiceId),
-    data: { ...settlement.data, payment: toPayloadId(payment.id) },
-  })
+    await payload.update({
+      collection: invoicesCollection,
+      id: toPayloadId(invoiceId),
+      data: { ...settlement.data, payment: toPayloadId(payment.id) },
+    })
+  }, 'own')
 }
 
 /**

@@ -131,7 +131,8 @@ numbers on a database that already holds `INV-2026-0001` to `INV-2026-1200`: it 
 `INV-2026-1201`. The numbers in use are looked up a hundred to a thousand at a time, so a run of
 a few thousand costs that one request a few lookups.
 
-One request steps over at most 10,000 numbers in a row. Past that, the create is refused with a
+One request steps over at most 10,000 numbers in a row: with exactly 10,000 in use it still gets
+the one after them. Past that, the create is refused with a
 409 whose message says to send the request again. By the time the 409 arrives the series has
 been moved past the numbers that request looked at (also when it had no counter before), so the
 next request continues from there. To pass a longer run without any refusal, raise `startAt`.
@@ -181,37 +182,188 @@ With `assign: 'finalize'` an invoice gets its number when it is issued:
 - An invoice created with another status gets its number at once.
 - A draft your code gave a number of its own keeps it, and is dated when it leaves `draft`.
 
+A draft is also numbered when a hook of yours takes it out of `draft` after the plugin's own
+hooks have run: a `beforeChange` hook you added behind the plugin's with
+`collections.invoices.extend`, or a hook on the `status` field. The plugin looks at the invoice
+once more after it was stored, and an invoice that is no longer a draft and still has a
+placeholder gets its number and `issuedAt` then, in the same transaction where the database has
+them. If that fails, the request fails; without transactions the invoice is set back to `draft`
+first. An invoice is never left with another status than `draft` and a `DRAFT-` number.
+
 Two requests that finalize the same draft at the same moment (a double click, a webhook next to
-a user) draw one number between them, and both answer with it. The first one draws the number
-and stores it on the invoice at once, before the rest of its update; the second waits for that:
-on Postgres for the first request's commit, on a database without transactions up to 5
-seconds, after which it is refused with a 409 and can be sent again. On MongoDB as a replica set
-the second request is refused with a 409 that names the number the invoice got: MongoDB does
-not let a transaction write a document that another one changed after it began. Nothing of the
-refused request is stored and no number is drawn for it.
+a user) draw one number between them. What the second one gets depends on the database:
+
+| Database | The second request |
+|---|---|
+| Postgres | Waits for the first one's commit and answers with the number the invoice got |
+| MongoDB as a replica set | Waits up to 5 seconds for the first one, and is then refused with a 409: one that names the number the invoice got, or, when the first request is still at work, one that says to try again |
+| SQLite, MongoDB without a replica set | Waits up to 5 seconds for the first one and answers with its number; after that it is refused with a 409 and can be sent again |
+
+On MongoDB as a replica set a request writes to the draft before it draws the number, inside its
+transaction. MongoDB lets one transaction at a time write a document, so a request that cannot
+have the draft is refused before any number exists for it: neither the refused request nor any
+retry while the first one is still at work uses a number. On a database without transactions
+the first request puts a marker in the sequences collection (`key: 'finalizing:invoices:<id>'`)
+for the time it works, draws the number and stores it on the invoice at once, before the rest of
+its update.
 
 A request that only saves something else on the draft at that moment (a note, a line) does not
-undo the finalizing. An update writes `number`, `issuedAt` and `status` only when it changes
-them, so the slower request cannot put back the placeholder, the empty date or `draft` that it
-read before the invoice was issued; it answers with the invoice as it is stored. This does not
-apply when you turn on `versions: { drafts: true }` for the collection.
+undo the finalizing. An update writes `number`, `issuedAt`, `status`, `paidAt` and `payment`
+only when it changes them, so the slower request cannot put back the placeholder, the empty
+date or `draft` that it read before the invoice was issued; it answers with the invoice as it
+is stored.
 
 If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): on
 Postgres the number goes back to the series with everything else. Without transactions the
 draft keeps the number it drew, stays a draft, and uses that number when it is finalized again,
 so no number is lost. On MongoDB as a replica set the draft gets its placeholder back and the
-number is used up: a gap. While a request is finalizing a draft, the sequences collection holds
-a marker for it (`key: 'finalizing:invoices:<id>'`). A server that stops at that moment, on
-MongoDB or on a database without transactions, leaves the marker behind; finalizing that draft
-answers 409 for one minute, after which the marker is taken over.
+number is used up: a gap.
 
-Nothing stops you from setting an issued invoice back to `draft`. It keeps its number.
+A server that stops while it finalizes a draft:
 
-Do not turn on Payload's `versions` for the invoices collection together with
-`assign: 'finalize'`: restoring a version from before the invoice was issued puts the
-placeholder back, and the next status change draws a second number. (On Postgres,
-`versions: { drafts: true }` does not work with this collection at all: Payload's own `_status`
-and the invoice's `status` get the same enum name.)
+- **Postgres:** the database ends the transaction when the connection is gone; the draft can be
+  finalized at once and the number is back in the series.
+- **MongoDB as a replica set:** MongoDB keeps the stopped server's transaction until it is 60
+  seconds old (its `transactionLifetimeLimitSeconds`) and looks for such transactions every 30
+  seconds, so the draft is held for 60 to 90 seconds (71 and 86 seconds when measured). Until
+  then, finalizing that draft is refused with a 409 that says to try again, and uses no number;
+  after that it works. Other invoices are not held up. If the server had drawn its number
+  already, that number is a gap.
+- **Without transactions:** the marker stays behind, and finalizing that draft answers 409 for
+  60 seconds, after which the marker is taken over. The draft keeps a number it had drawn and
+  uses it then. On MongoDB the 60 seconds are counted on the database's clock, so servers whose
+  clocks differ do not take each other's markers over. A server that stopped after it had
+  stored the number on the draft holds nobody up: the draft is finalized with that number at
+  once, and the stopped server's marker stays in the sequences collection, where it does no
+  harm and can be deleted.
+
+Nothing stops your own code from setting an issued invoice back to `draft`. It keeps its number.
+
+#### A number that was assigned stays
+
+Once an invoice has a number of the series, or one your code gave it, no write replaces it with
+a placeholder: not a save of a document that was read while the invoice was a draft, not a
+restored version, not the Local API. Such an update is refused with a 409 that names the
+number. Leave `number` out of the update, or read the invoice again. An update that sets
+`number` to nothing (`null`, `''`) is refused with a 400, also as a draft save with
+`?draft=true`.
+
+Your own code can still change a number into another number through the Local API. To give a
+number up for a placeholder on purpose, say so:
+
+```typescript
+await payload.update({
+  collection: 'invoices',
+  id,
+  data: { number: 'DRAFT-1766000000000-001', status: 'draft' },
+  context: { billingReleaseInvoiceNumber: true },
+})
+```
+
+#### Versions
+
+`versions` without drafts works: every save is kept, and restoring a version does not bring
+back another number or date of issue for callers of the API (the restore is refused with a
+400), nor a placeholder over a number for anyone.
+
+`versions: { drafts: true }` is not supported for the invoices collection, and the plugin logs a
+warning at start when it is on. An invoice has its own `draft` status; with Payload's drafts
+next to it, a draft version can hold another number, date and status than the invoice itself,
+`?draft=true` skips the field checks, and every update writes back all the fields it read, so
+the protection against overlapping saves described above does not apply. (On Postgres it does
+not start at all: Payload's own `_status` and the invoice's `status` get the same enum name.)
+
+### Changes at the same moment
+
+A payment that arrives while somebody saves the invoice it belongs to is the case that matters
+most here: the provider is told once that its message was received, so a save that undoes it
+would leave a collected payment on an invoice that says `open`.
+
+- A save that read the invoice before the payment and writes after it does not put back the old
+  `status`, `paidAt` or `payment`: an update only writes those when it changes them. The same
+  holds on the payment for `status`, `providerId`, `providerData` and `invoice`.
+- A save that changes the status itself, based on a status the invoice no longer has, is
+  refused with a 409 ("changed by another request, its status is now paid") when it would take
+  the invoice back or sideways: to `open` or `void` when a payment has just marked it `paid`.
+  It goes through when it takes the invoice further (a draft that was opened in the meantime
+  can still be marked paid) or asks for the status the invoice already got.
+- The same holds for a save that was sent before the payment and got to read the invoice only
+  after it (on SQLite a request waits while another server process writes): an update of one
+  invoice that began before the invoice was last changed may take it further, not back or
+  sideways. The two moments are compared as the servers' clocks give them. With several
+  servers whose clocks differ, a status change made right after another change can get the 409
+  as well; sent again, it goes through.
+- The plugin's own update of the invoice after a payment reads the invoice again when it meets
+  that 409, and settles it as it is then.
+
+On SQLite with several server processes, a request can wait so long for the database that it
+only starts after the payment has been stored. To the plugin that is a request made after the
+payment, and the rules of [A form saved after the payment](#a-form-saved-after-the-payment)
+decide: it cannot take the invoice out of `paid` without the current `updatedAt`.
+
+On Postgres and on MongoDB as a replica set the check holds until the request has written:
+Postgres makes the second request wait for the first, and MongoDB ends one of the two (see
+[What each database guarantees](#what-each-database-guarantees)). On SQLite and on MongoDB
+without a replica set nothing can hold the invoice between a check and a write, so a new status
+is written there with a statement of its own, after the other fields of the update, that only
+applies while the invoice still has the status the request read. Of two status changes at the
+same moment the database applies one, and the other is judged by what that one stored. Two
+things follow from that on those databases:
+
+- When the status change is refused with the 409, the other fields of that update have been
+  stored already. There is no transaction to take them back.
+- An `afterChange` hook on a field of the invoice runs before that statement: it is given the
+  old status and finds the old one in the database. The collection's `afterChange` hooks that
+  you add get the new status.
+
+Invoices with `versions` are the exception. Payload stores a version right after the update's
+write, so the status is part of that write there, and a status change that arrives in the few
+milliseconds between another request's last check and its write can still be written over.
+
+### A form saved after the payment
+
+The other case is a form that was opened before the payment arrived and is saved after it. The
+save carries the invoice as it was when the form was opened, with `status: 'open'` in it. In
+0.16.0 that save set the paid invoice back to `open` and emptied `paidAt`. Two rules prevent
+it, for callers of the API: REST, GraphQL, the admin panel, and the Local API with
+`overrideAccess: false`.
+
+**A save made from an older copy is refused.** When an update sends an `updatedAt` that is
+older than the invoice's stored `updatedAt`, it is answered with a 409, "This invoice was
+changed after you opened it. Reload it and make your change again", and nothing is written.
+The admin panel's edit form sends `updatedAt` with every save, so this is what an admin sees
+who saves a form that a payment has overtaken. An update that sends no `updatedAt` is not
+refused by this rule, and one that sends a newer `updatedAt` than the stored one is not either.
+
+**`paid` is left only on purpose.** An update that takes a `paid` invoice to another status, or
+empties `paidAt` or `payment`, has to show that it was decided on the invoice as it is now: it
+sends the invoice's current `updatedAt` along. Without `updatedAt` it is refused with a 400.
+That is the case of a client of your own that sends a whole document back, or a bulk update
+(`PATCH /api/invoices?where=...`) that sets a status: neither can take a paid invoice back.
+
+```ts
+// Reopen a paid invoice from your own front end: read it, then send what you read it at.
+const { updatedAt } = await fetch(`/api/invoices/${id}`).then((response) => response.json())
+await fetch(`/api/invoices/${id}`, {
+  body: JSON.stringify({ status: 'open', updatedAt }),
+  headers: { 'Content-Type': 'application/json' },
+  method: 'PATCH',
+})
+```
+
+Your own code is not held to either rule: the Local API overrides access by default, so
+`payload.update({ collection: 'invoices', id, data: { status: 'open' } })` reopens a paid
+invoice as before. Code that calls the Local API with `overrideAccess: false` for a user can
+allow the change for one update with `context: { billingAllowStatusBack: true }`. The plugin's
+own writes after a payment or a refund are never refused by these rules.
+
+The same two rules hold for payments: a save with an older `updatedAt` gets the 409, and a
+payment that is `succeeded`, `partially_refunded` or `refunded` leaves those statuses only
+with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
+
+Restoring a version (with Payload's `versions` on) is a save of old data by definition. It is
+not refused as an older copy, but it cannot take an invoice out of `paid` for a caller of the
+API. `lockTotals` does not cover the status.
 
 ### Copies
 
@@ -249,8 +401,15 @@ project:
    }
    ```
 
+   A delete that arrives while the same draft is being finalized: on Postgres it waits for
+   the finalize and is then judged by this rule on the invoice as issued, so it is refused. On
+   MongoDB as a replica set one of the two requests is refused. On SQLite and on MongoDB
+   without a replica set the delete can still remove the invoice that was issued a moment
+   before. A delete of several invoices by a query (`DELETE /api/invoices?where=...`) is not
+   held up on any database.
+
 4. **Do not change a number afterwards from your own code.** Callers of the API cannot set or
-   change a number; the Local API can.
+   change a number; the Local API can change it into another number.
 5. **Do not pass explicit numbers** in the form of the series, or accept that they are yours to
    keep in order.
 6. **Keep hooks on invoices short** on Postgres. A request holds the series from the moment it
@@ -274,7 +433,7 @@ Whether a number can go unused is another matter, and that depends on transactio
 |---|---|---|---|
 | Postgres | Never | All succeed, numbered in a row. A request waits for the one before it to commit | The number is given back |
 | SQLite with `transactionOptions` | Never | SQLite allows one write transaction at a time and Payload does not wait for it: most of several creates at once fail with `SQLITE_BUSY`, also with `'timestamp'` numbers. Those that succeed are numbered in a row | The number is given back |
-| SQLite without transactions (Payload's default) | One server process: never. Several processes on one file: not supported, answered invoices can be lost and their numbers issued again, see below | One server process: all succeed, numbered in a row | The number is used up: a gap. That includes a create that Payload's own validation refuses, because the number is drawn before the fields are checked |
+| SQLite without transactions (Payload's default) | One server process: never. Several processes on one file: not supported, answered invoices can be lost and their numbers issued again, see below | One server process: all succeed, numbered in a row. While another program holds the file (a backup, a dump, a reporting query), a create is refused with a 503 and can be sent again | The number is used up: a gap. That includes a create that Payload's own validation refuses, because the number is drawn before the fields are checked |
 | MongoDB, as a replica set or without one | Never | All succeed, each with a number of its own. No request waits for another, so the order of the numbers can differ from the order in which the invoices are stored | The number is used up: a gap, also for a create that validation refuses |
 
 So for a series without gaps under load, use Postgres. On MongoDB numbers are unique and
@@ -291,12 +450,16 @@ those rare. SQLite fits one server process.
   `sqliteAdapter` makes the error rare, and four processes creating invoices at once stored all
   of them, numbered in a row, in four measured runs of 1,200; in two others one request
   waited longer than the 20 seconds, and 51 and 115 answered invoices were lost.
-  What the plugin can detect, and does: at start it logs a warning when the SQLite adapter has
-  no `busyTimeout` (it cannot see how many processes use the file). A process that gets the
-  locked-file error where the plugin can see it logs an error and answers every later request
-  for an invoice number with a 503 until it is restarted. The plugin sees that error when
-  it draws a number, and in an invoice request over REST or GraphQL that failed with it; it
-  does not see it in other collections or in a write your own code makes through the Local API.
+  What the plugin does about it: at start it logs a warning when the SQLite adapter has no
+  `busyTimeout` (it cannot see how many processes use the file).
+- **SQLite, one server process and another program on the file.** A backup, `sqlite3 .dump` or a
+  reporting query holds the file for as long as it reads. With the adapter's default
+  `busyTimeout` (0) a create at that moment cannot be written. The plugin answers that one
+  request with a 503 that says so and can be sent again; no number is used, and the next request
+  is handled as usual. Set `busyTimeout` (for example `5000`) to have SQLite wait for the reader
+  instead. The plugin sees the locked file when it draws a number, and in an invoice request
+  over REST that failed with it; a write your own code makes through the Local API gets the
+  adapter's own error.
 - **Postgres, waiting.** A request waits for the request before it to end its transaction, for
   at most 30 seconds (Postgres' `lock_timeout`, set for the statement that draws the number and
   put back afterwards; a shorter one of your own is kept). After that it is refused with a 503
@@ -326,9 +489,9 @@ those rare. SQLite fits one server process.
   moment, one is ended with a write conflict and nothing of it is stored. Over REST the plugin
   answers it with a 503 that says to try again, in place of Payload's 500; the Local API throws
   MongoDB's error, and GraphQL reports it as Payload does. When the request that is ended had
-  drawn a number, that number is a gap. For two requests that finalize the same
-  draft the plugin sees it coming: the second is refused with a 409 that names the number the
-  invoice got, before it draws one itself.
+  drawn a number, that number is a gap. A request that takes a draft out of `draft` does not
+  get that far: it writes to the invoice before it draws, so the one that is ended has no
+  number yet, and is refused with a 409 that names the number the invoice got.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself
@@ -382,7 +545,9 @@ On a locked invoice, a request through REST, GraphQL or the admin panel (and the
   set the status back.
 
 A request that sends these fields back as they are stored is not a change: the admin panel's
-edit form sends the whole invoice on every save, and that keeps working. Still editable are
+edit form sends the whole invoice on every save, and that keeps working. A figure that an
+invoice from before 0.17 stored empty (`taxAmount: null`) counts as 0 in that comparison, so
+such an invoice can still be annotated and marked paid. Still editable are
 `status` within the locked statuses (`open` to `paid` or `void`), `notes`, `customerNotes`,
 `dueDate`, `issuedAt` (within [its own rules](#the-year-and-the-date-of-issue)), `paidAt`,
 `payment` and `metadata`.
@@ -390,8 +555,10 @@ edit form sends the whole invoice on every save, and that keeps working. Still e
 The lock is for callers of the API. The plugin's own writes are not held to it: a payment that
 succeeds marks its invoice paid, and refunds are recorded as before. Your own code is not held
 to it either: the Local API overrides access by default, so a script or a hook of yours can
-correct a locked invoice or set it back to `draft`. A draft is never locked, and a copy made
-with Payload's duplicate is a new draft.
+correct a locked invoice or set it back to `draft`. One exception: a hook of yours that updates
+the very invoice a caller of the API is updating, in that caller's request (`req` passed on), is
+held to the lock like the caller. Do such a correction in a request of its own. A draft is never
+locked, and a copy made with Payload's duplicate is a new draft.
 
 Two things the lock does not cover. Restoring an older version, if you turned on Payload's
 `versions` for the collection, puts back whatever that version held. And the lock does not stop

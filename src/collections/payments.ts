@@ -8,7 +8,7 @@ import type {
   Option,
   PayloadRequest,
 } from 'payload'
-import { deferUntilCommitted } from '@xtr-dev/payload-tx'
+import { deferUntilCommitted, getTransactionID } from '@xtr-dev/payload-tx'
 import type { BillingPluginConfig} from '../plugin/config';
 import { defaults } from '../plugin/config'
 import { resolveAccess } from './access'
@@ -25,13 +25,17 @@ import {
 import { isValidCurrencyCode } from '../providers/currency'
 import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
-import { settleInvoice } from '../utils/invoiceSettlement'
+import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
+import { mayUndoSettlement, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
+import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
+import { claimByUniqueText } from '../utils/sequence'
+import { writeConflictAnswer } from '../utils/transientError'
 
 /**
  * Field hook of the `refunds` join: takes a stored value out of the document being read.
@@ -177,6 +181,20 @@ async function reportDuplicatePayment(
   }
 }
 
+const PAYMENT_STATUS_OPTIONS = [
+  { label: 'Pending', value: 'pending' },
+  { label: 'Processing', value: 'processing' },
+  { label: 'Succeeded', value: 'succeeded' },
+  { label: 'Failed', value: 'failed' },
+  { label: 'Canceled', value: 'canceled' },
+  { label: 'Refunded', value: 'refunded' },
+  { label: 'Partially Refunded', value: 'partially_refunded' },
+]
+const PAYMENT_STATUSES = PAYMENT_STATUS_OPTIONS.map((option) => option.value)
+
+/** The payment statuses that say money was received, in full or with part or all of it refunded. */
+const MONEY_RECEIVED: string[] = ['succeeded', 'partially_refunded', 'refunded']
+
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
@@ -215,6 +233,12 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         description: 'The payment ID from the payment provider',
       },
+      // What the provider reports about a payment (its id here, the status, its data, the
+      // link to the invoice) arrives in requests of its own. A save of the payment form that
+      // overlaps one of them read the payment before it, and would write the old values back:
+      // a payment that has just succeeded would be pending again. Fields that a save leaves
+      // as it read them are therefore not written (see `leaveUnchangedOut`).
+      hooks: { beforeChange: [leaveUnchangedOut()] },
       label: 'Provider Payment ID',
       unique: true,
       index: true, // Ensure this field is indexed for webhook lookups
@@ -225,17 +249,45 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         position: 'sidebar',
       },
-      options: [
-        { label: 'Pending', value: 'pending' },
-        { label: 'Processing', value: 'processing' },
-        { label: 'Succeeded', value: 'succeeded' },
-        { label: 'Failed', value: 'failed' },
-        { label: 'Canceled', value: 'canceled' },
-        { label: 'Refunded', value: 'refunded' },
-        { label: 'Partially Refunded', value: 'partially_refunded' },
-      ],
+      options: PAYMENT_STATUS_OPTIONS,
       defaultValue: 'pending',
+      hooks: {
+        beforeChange: [leaveUnchangedOut()],
+        beforeValidate: [
+          // A save made from an older copy of the payment is refused as a whole.
+          refuseStaleSave('payment'),
+          // These statuses say that money was received (and what of it went back). An update
+          // takes a payment out of them only when the caller decided that on the payment as
+          // it is now, not when a client sends along the status it read earlier: a form that
+          // was opened while the payment was pending would set a collected payment back.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            const stored: unknown = originalDoc?.status
+            if (operation !== 'update' || typeof stored !== 'string' || !MONEY_RECEIVED.includes(stored)) {
+              return undefined
+            }
+            if (typeof value !== 'string' || MONEY_RECEIVED.includes(value)) {
+              return undefined
+            }
+            if (!mayUndoSettlement(args)) {
+              throw settlementKept('payment', stored, `setting its status to ${value}`)
+            }
+            return undefined
+          },
+        ],
+      },
       required: true,
+      // What Payload checks for a required select, with one exception: an update that leaves
+      // the status as it is does not write it and so has no value here.
+      validate: (value: unknown, { operation }: { operation?: string }) => {
+        if (value === undefined && operation === 'update') {
+          return true
+        }
+        if (value === undefined || value === null || value === '') {
+          return 'This field is required.'
+        }
+        return typeof value === 'string' && PAYMENT_STATUSES.includes(value) ? true : 'This field has an invalid selection'
+      },
     },
     {
       name: 'amount',
@@ -298,6 +350,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         position: 'sidebar',
       },
+      hooks: { beforeChange: [leaveUnchangedOut(sameDocument)] },
       relationTo: invoicesSlug,
     },
     {
@@ -314,6 +367,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         description: 'Raw data from the payment provider',
         readOnly: true,
       },
+      hooks: { beforeChange: [leaveUnchangedOut(sameJson)] },
     },
     {
       // Not stored on the payment: Payload computes it on read from the refunds whose
@@ -340,6 +394,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       admin: {
         hidden: true, // Hide from admin UI to prevent manual tampering
       },
+      hooks: { beforeChange: [leaveUnchangedOut()] },
       index: true, // Index for optimistic locking performance
     },
   ]
@@ -486,41 +541,55 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
               await runHookSideEffect(req, async () => {
                 // The payment is paid whether or not its invoice still exists: a deleted invoice
                 // leaves nothing to mark, and must not make the status update fail.
-                const invoice = await findSideEffectTarget<Invoice>(req, invoicesSlug, invoiceId)
-                if (!invoice) {
-                  logger.warn(`Payment ${doc.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`)
-                  return
+                // Another request can change the invoice's status at this moment (a form that
+                // sets a draft to open, or voids the invoice). The payment's word counts all
+                // the same, and it has to be judged by the invoice as that request left it.
+                // On Postgres, in the request's transaction, the invoice's row is therefore
+                // held first, which waits for such a request to finish, and the invoice is
+                // read after that. Without a transaction the update below is refused when it
+                // rests on a status the invoice no longer has, and is done again from a new
+                // read. (On MongoDB the database ends one of the two requests.)
+                const inTransaction = (await getTransactionID(req.payload, req)) !== undefined
+                if (inTransaction && req.payload.db.name === 'postgres') {
+                  await claimByUniqueText(req, { collection: invoicesSlug, field: 'id', read: 'status', value: invoiceId })
                 }
+                await settleAgainWhenStale(async () => {
+                  const invoice = await findSideEffectTarget<Invoice>(req, invoicesSlug, invoiceId)
+                  if (!invoice) {
+                    logger.warn(`Payment ${doc.id} succeeded, but its invoice ${invoiceId} does not exist; no invoice was marked paid`)
+                    return
+                  }
 
-                // The payment keeps its `succeeded` status either way: that is what the provider
-                // collected. What it means for the invoice (paid, only recorded on an invoice
-                // that was closed, or nothing) is decided in one place for every route.
-                const settlement = settleInvoice(doc, invoice)
-                if (settlement.warning) {
-                  logger.warn(settlement.warning)
-                }
-                if (settlement.duplicateOf !== null) {
-                  await reportDuplicatePayment(req, pluginConfig, paymentsSlug, doc, invoice, settlement.duplicateOf)
-                }
-                if (!settlement.data) {
-                  return
-                }
+                  // The payment keeps its `succeeded` status either way: that is what the provider
+                  // collected. What it means for the invoice (paid, only recorded on an invoice
+                  // that was closed, or nothing) is decided in one place for every route.
+                  const settlement = settleInvoice(doc, invoice)
+                  if (settlement.warning) {
+                    logger.warn(settlement.warning)
+                  }
+                  if (settlement.duplicateOf !== null) {
+                    await reportDuplicatePayment(req, pluginConfig, paymentsSlug, doc, invoice, settlement.duplicateOf)
+                  }
+                  if (!settlement.data) {
+                    return
+                  }
 
-                await req.payload.update({
-                  collection: invoicesSlug,
-                  id: invoiceId,
-                  // The id type differs per database (number or string), which the generated
-                  // collection types of a host cannot express for a relationship written by id
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  data: settlement.data as any,
-                  req,
-                })
+                  await req.payload.update({
+                    collection: invoicesSlug,
+                    id: invoiceId,
+                    // The id type differs per database (number or string), which the generated
+                    // collection types of a host cannot express for a relationship written by id
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    data: settlement.data as any,
+                    req,
+                  })
 
-                logger.info(
-                  settlement.data.status === 'paid'
-                    ? `Payment ${doc.id} succeeded, invoice ${invoiceId} marked as paid`
-                    : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
-                )
+                  logger.info(
+                    settlement.data.status === 'paid'
+                      ? `Payment ${doc.id} succeeded, invoice ${invoiceId} marked as paid`
+                      : `Payment ${doc.id} succeeded, recorded on invoice ${invoiceId}`,
+                  )
+                }, inTransaction ? 'callers' : 'none')
               }, (error) => logger.error(`Failed to update invoice status: ${error}`))
             }
           }
@@ -533,6 +602,10 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         ({ context, req }) => {
           reportStartedPaymentOnError(req.payload, context)
         },
+        // A save of a payment that MongoDB ended because the provider's report of the same
+        // payment was written at that moment: nothing of it is stored, and a 503 that says to
+        // send it again tells the caller more than Payload's 500.
+        ({ error }) => writeConflictAnswer(error, 'payment'),
       ],
       beforeChange: [beforeChange] satisfies CollectionBeforeChangeHook<Payment>[],
       // Text in `amount` is judged as the caller sent it, before Payload reads it as a number.

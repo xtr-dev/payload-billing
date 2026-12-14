@@ -300,7 +300,9 @@ export async function drawInvoiceNumber(
   let floor = startAt
   let lastSequence = startAt
   let lookahead = SKIP_LOOKAHEAD
-  while (inUse.length < invoiceNumberSteps.limit) {
+  // A request steps over as many numbers as the limit says and then still draws once: with
+  // exactly that many in use, the number after them is free and is the one to hand out.
+  while (inUse.length <= invoiceNumberSteps.limit) {
     const sequence = await nextSequenceValue(req, { collection: sequencesSlug, key, startAt: floor })
     const number = await numberOf(sequence)
     if (!(await isInvoiceNumberTaken(req, invoicesSlug, number))) {

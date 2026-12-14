@@ -235,5 +235,8 @@ document in the documents that point at it. On Postgres and SQLite, deleting an 
 
 **Write conflicts on MongoDB.** Two requests that change the same payment at the same moment can
 collide, and MongoDB aborts one of them. `refundPayment`, `processRefund` and the refund sweeps
-wait and try again themselves. Your own `payload.update` of a payment or refund is not retried:
-repeat the request.
+wait and try again themselves, and so does the write of a status a provider reports (a webhook),
+up to ten times within about three seconds, also when it collides with a save of the payment's invoice;
+after that the webhook is answered with an error and the provider delivers the event again.
+Your own `payload.update` of a payment or refund is not retried: repeat the request. Over REST
+such a request on a payment is answered with a 503 that says so.

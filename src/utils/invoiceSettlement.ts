@@ -1,6 +1,8 @@
 import type { Invoice } from '../plugin/types/invoices'
 import type { Payment } from '../plugin/types/payments'
 
+import { retryTransient } from './transientError'
+
 /** The fields of a payment that decide whether it settles an invoice. */
 type SettlingPayment = Pick<Payment, 'amount' | 'currency' | 'id'>
 
@@ -171,4 +173,59 @@ export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle
     }
   }
   return { data: { payment: payment.id, status: 'paid' }, duplicateOf: null, warning: null }
+}
+
+/** Marks the refusal of a status change that rests on a status the invoice no longer has. */
+export const STALE_INVOICE_STATUS = 'billingStaleInvoiceStatus'
+
+/**
+ * Whether an error is the refusal of an invoice update because the invoice's status was
+ * changed by another request since this one read it.
+ */
+const isStaleInvoiceStatus = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as Record<string, unknown>)[STALE_INVOICE_STATUS] === true
+
+/**
+ * How often a payment's invoice is read again and settled when another request changed the
+ * invoice's status in between. Each attempt reads what that request stored, so a further one
+ * is only needed when yet another request got in between.
+ */
+const SETTLE_ATTEMPTS = 5
+
+/**
+ * Where a settlement runs, which decides whether it can be run again after a refusal:
+ *
+ * - `'own'`: it begins and ends its own transaction (or the database has none). Run again
+ *   after a stale status, and after a write conflict on MongoDB.
+ * - `'none'`: inside a request on a database without transactions. Run again after a stale
+ *   status; there is no transaction that the refusal could have ended.
+ * - `'callers'`: inside the transaction of the request that calls it. Never run again: Payload
+ *   ends a request's transaction when an operation in it fails, so a second attempt would
+ *   write outside of it while the caller's own write had been rolled back. The error goes to
+ *   the caller, whose request fails as a whole.
+ */
+type SettlementTransaction = 'callers' | 'none' | 'own'
+
+/**
+ * Runs `settle`, which reads a payment's invoice and updates it, again when the update was
+ * refused because another request changed the invoice's status between that read and the
+ * update (a form that sets a draft to open while the payment arrives). The provider's word
+ * that the payment was collected counts whatever the form did, so the invoice is read again
+ * and settled as it is now, instead of leaving a paid payment on an invoice that is not.
+ */
+export async function settleAgainWhenStale(settle: () => Promise<void>, transaction: SettlementTransaction): Promise<void> {
+  if (transaction === 'callers') {
+    await settle()
+    return
+  }
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await (transaction === 'own' ? retryTransient(settle) : settle())
+      return
+    } catch (error) {
+      if (!isStaleInvoiceStatus(error) || attempt >= SETTLE_ATTEMPTS) {
+        throw error
+      }
+    }
+  }
 }

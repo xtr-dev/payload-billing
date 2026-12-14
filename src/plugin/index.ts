@@ -3,6 +3,8 @@ import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
 import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
 import { createSingleton } from './singleton'
+import { defaults } from './config'
+import { extractSlug } from './utils'
 import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/types'
 import { resolveInvoiceNumbering } from '../utils/invoiceNumber'
@@ -110,6 +112,17 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
     } catch (error) {
       createContextLogger(payload, 'Init').debug(
         `Could not check the SQLite adapter's busyTimeout: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    // Drafts in versions of invoices are not supported; said once at start, see the text.
+    const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
+    const invoiceVersions = payload.collections?.[invoicesSlug as keyof typeof payload.collections]?.config?.versions
+    if (invoiceVersions && typeof invoiceVersions === 'object' && invoiceVersions.drafts) {
+      payload.logger.warn(
+        `[@xtr-dev/payload-billing] The "${invoicesSlug}" collection has versions.drafts enabled. That is not supported: ` +
+          'an invoice has its own draft status, a draft version can hold another number, date and status than the ' +
+          'invoice itself, and updates then write back every field they read (a payment that arrives while an ' +
+          'invoice is being saved can be undone). Use versions without drafts, or none.',
       )
     }
     // One-off data changes this version asks for after an upgrade are only announced here;

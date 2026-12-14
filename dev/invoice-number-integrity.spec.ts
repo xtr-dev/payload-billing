@@ -526,6 +526,17 @@ describe('the date of issue of an issued invoice', () => {
     expect(stored.issuedAt).toBe(issued.issuedAt)
   })
 
+  test('is stored as the same moment on every database, whatever notation the caller used', async () => {
+    const year = new Date().getUTCFullYear()
+
+    // JavaScript reads both as 1 January and 15 June; Postgres refused them with an error.
+    const yearOnly = await create(payload, { issuedAt: String(year), status: 'open' }, asUser)
+    const expanded = await create(payload, { issuedAt: `+00${year}-01-02T00:00:00Z`, status: 'open' }, asUser)
+
+    expect(new Date(yearOnly.issuedAt!).toISOString()).toBe(`${year}-01-01T00:00:00.000Z`)
+    expect(new Date(expanded.issuedAt!).toISOString()).toBe(`${year}-01-02T00:00:00.000Z`)
+  })
+
   test('is set when an invoice that has none leaves draft, and an issued invoice from an older version stays editable without one', async () => {
     // Stored without the hooks, as 0.16 stored invoices: no date of issue.
     const legacy = { amount: 1000, billingAddress: invoiceData.billingAddress, currency: 'EUR', customerInfo: invoiceData.customerInfo, subtotal: 1000 }

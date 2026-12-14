@@ -942,6 +942,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               (typeof data.issuedAt !== 'string' || Number.isNaN(new Date(data.issuedAt).getTime()))) {
             throw refusal('The date of issue is not a valid date', { path: 'issuedAt' })
           }
+          // JavaScript reads more date notations than the databases do: "2026" or
+          // "+002026-06-15T00:00:00Z" is a date here and an error in Postgres. Storing the
+          // date in the one notation every database takes keeps the three in step.
+          if (typeof data.issuedAt === 'string') {
+            data.issuedAt = new Date(data.issuedAt).toISOString()
+          }
 
           // An update that gives an invoice another number relies on the database to refuse a
           // number that is in use. Where that cannot be made sure of (MongoDB whose unique

@@ -4,9 +4,10 @@
 // a hook of the host that throws in the middle of the update, or somebody reading at that
 // moment, must not find an invoice with the date it was paid and the status of before.
 //
-// And when the update that settles the invoice did fail, saying once more that the payment
-// succeeded (the provider's message delivered again, a sync, the same update sent again)
-// settles it after all.
+// And when the update that settles the invoice did fail, the provider saying once more that
+// the payment succeeded (its message delivered again, a sync) settles it after all. An update
+// that only repeats the status the payment already has does not: the admin panel's form sends
+// the status with every save.
 import type { CollectionAfterChangeHook, CollectionConfig, Payload } from 'payload'
 
 import { testDatabaseAdapter, testUsesTransactions } from '@xtr-dev/payload-tx/testing'
@@ -108,6 +109,15 @@ const openInvoiceWithPayment = async () => {
 const succeed = (payment: Doc) =>
   payload.update({ id: payment.id, collection: 'payments', data: { status: 'succeeded' } as never }).catch((error: unknown) => error)
 
+/** What a provider's report of a succeeded payment does, as the webhook handlers do it. */
+const providerReports = async (payment: Doc) => {
+  const outcome = await applyPaymentStatus(payload, payment.id, 'succeeded', { provider: 'test', raw: {}, timestamp: new Date().toISOString() }, pluginConfig)
+  if (outcome === 'updated') {
+    await updateInvoiceOnPaymentSuccess(payload, await readPayment(payment.id) as never, pluginConfig)
+  }
+  return outcome
+}
+
 /** No invoice says when it was paid, or by which payment, without saying that it is paid. */
 const expectNoHalfPaidInvoice = (invoice: Doc, payment?: Doc) => {
   if (invoice.status !== 'paid') {
@@ -129,7 +139,7 @@ const expectPaidInFull = async (invoice: Doc, payment: Doc) => {
 }
 
 describe('a host hook that fails while a payment marks its invoice paid', () => {
-  test('leaves no invoice with a paid date and another status, and the same update sent again settles it', async () => {
+  test('leaves no invoice with a paid date and another status, and the provider reporting the payment settles it', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()
     failures = 1
 
@@ -147,9 +157,13 @@ describe('a host hook that fails while a payment marks its invoice paid', () => 
       expect((await readPayment(payment.id)).status).toBe('succeeded')
     }
 
-    const again = await succeed(payment)
+    if (!testUsesTransactions()) {
+      // The same update sent again changes no status and settles nothing.
+      await succeed(payment)
+      expect((await readInvoice(invoice.id)).status).toBe('open')
+    }
 
-    expect(again).not.toBeInstanceOf(Error)
+    expect(await providerReports(payment)).toBe('updated')
     await expectPaidInFull(invoice, payment)
   })
 
@@ -157,13 +171,7 @@ describe('a host hook that fails while a payment marks its invoice paid', () => 
     const { invoice, payment } = await openInvoiceWithPayment()
     // Both attempts of the first delivery fail: the payment's own hook and the step after it.
     failures = 2
-    const report = async () => {
-      const outcome = await applyPaymentStatus(payload, payment.id, 'succeeded', { provider: 'test', raw: {}, timestamp: new Date().toISOString() }, pluginConfig)
-      if (outcome === 'updated') {
-        await updateInvoiceOnPaymentSuccess(payload, await readPayment(payment.id) as never, pluginConfig)
-      }
-      return outcome
-    }
+    const report = () => providerReports(payment)
 
     await report().catch((error: unknown) => error)
     expectNoHalfPaidInvoice(await readInvoice(invoice.id), payment)
@@ -181,7 +189,7 @@ describe('a host hook that fails while a payment marks its invoice paid', () => 
     await payload.db.updateOne({ id: invoice.id, collection: 'invoices', data: { status: 'open' }, returning: false })
     expect((await readInvoice(invoice.id)).status).toBe('open')
 
-    await succeed(payment)
+    await providerReports(payment)
 
     await expectPaidInFull(invoice, payment)
   })
@@ -212,19 +220,20 @@ describe('a payment that is reported as succeeded again', () => {
     const settled = await readInvoice(invoice.id)
     seenByReader.length = 0
 
-    await succeed(payment)
+    await providerReports(payment)
 
     // The host's hook on invoices did not run: there was no update of the invoice.
     expect(seenByReader).toHaveLength(0)
     expect(await readInvoice(invoice.id)).toEqual(settled)
   })
 
-  test('a save of the payment that does not send its status leaves a reopened invoice alone', async () => {
+  test('a save of the payment leaves a reopened invoice alone, with or without the status it already has', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()
     await succeed(payment)
     await payload.update({ id: invoice.id, collection: 'invoices', data: { status: 'open' } as never })
 
     await payload.update({ id: payment.id, collection: 'payments', data: { description: 'checked' } as never })
+    await payload.update({ id: payment.id, collection: 'payments', data: { description: 'checked again', status: 'succeeded' } as never })
 
     expect((await readInvoice(invoice.id)).status).toBe('open')
   })

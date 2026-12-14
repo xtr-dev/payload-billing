@@ -23,11 +23,12 @@ import {
   watchForUnstoredPayment,
 } from './hooks'
 import { isValidCurrencyCode } from '../providers/currency'
-import { assertProviderStatusStillApplies } from '../providers/utils'
+import { sumSucceededRefunds } from '../providers/refunds'
+import { assertProviderStatusStillApplies, isProviderStatusWrite } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
-import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredDocument, hostDecides, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, refuseWhenStale, settlementKept } from '../utils/staleSave'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
@@ -103,9 +104,10 @@ const INVOICE_REFUSALS: Partial<Record<Invoice['status'], (id: Invoice['id']) =>
  *   said it no longer wants. A host that does want it sets the invoice back to `open` first.
  *
  * Only a create is refused, because only a create starts a payment at the provider. An update
- * that links an existing payment to such an invoice is bookkeeping about money that has already
- * moved or not moved, and stays possible. An invoice that does not exist is left to Payload's
- * validation of the relationship.
+ * that links an existing payment to such an invoice is bookkeeping and is not judged here (a
+ * payment that has collected its money keeps its invoice for callers of the API, see the
+ * `invoice` field). An invoice that does not exist is left to Payload's validation of the
+ * relationship.
  *
  * Two payments created while the invoice is still open both pass this check and can both be
  * paid; that case is reported through the `onDuplicatePayment` hook when the second succeeds.
@@ -218,12 +220,22 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
   }
 
   /**
-   * The updates that were sent `status: 'succeeded'`, per request, by payment id: noted by the
-   * `status` field's `beforeValidate` hook, which still sees what the caller sent, and read by
-   * the `afterChange` hook. Such an update says "this payment was collected" whether or not
-   * the payment already had that status, and the invoice is settled on that word either way.
+   * The refusal for a caller of the API who changes what a collected payment records: the
+   * invoice it was collected for, or the amount that was collected. Both are facts about money
+   * that has moved. An invoice points back at the payment that paid it, so a payment moved to
+   * another invoice would leave the first invoice paid by a payment that says it belongs to
+   * the second; a raised amount would make the payment cover an invoice it never paid.
+   *
+   * Having the payment's current `updatedAt` does not help here, unlike for leaving a status:
+   * the admin panel's form sends the current `updatedAt` with every save, so it would let any
+   * save through. The host's own code can make the correction (see `hostDecides`).
    */
-  const reportedSucceeded = new WeakMap<PayloadRequest, Set<string>>()
+  const collectedPaymentKeeps = (status: string, what: string, path: string) =>
+    refusal(
+      `The payment is ${status}: its ${what} cannot be changed through the API, because it records money that was collected. ` +
+        'Correct it from your own code (Local API) if it is wrong.',
+      { path },
+    )
 
   const fields: Field[] = [
     {
@@ -264,19 +276,6 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         beforeValidate: [
           // A save made from an older copy of the payment is refused as a whole.
           refuseStaleSave('payment'),
-          // See `reportedSucceeded`. Noted anew by every update of the payment in a request.
-          ({ operation, originalDoc, req, siblingData }) => {
-            if (operation === 'update' && originalDoc) {
-              const reported = reportedSucceeded.get(req) ?? new Set<string>()
-              reportedSucceeded.set(req, reported)
-              if (siblingData?.status === 'succeeded') {
-                reported.add(String(originalDoc.id))
-              } else {
-                reported.delete(String(originalDoc.id))
-              }
-            }
-            return undefined
-          },
           // These statuses say that money was received (and what of it went back). An update
           // takes a payment out of them only when the caller decided that on the payment as
           // it is now, not when a client sends along the status it read earlier: a form that
@@ -291,7 +290,30 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
               return undefined
             }
             if (!mayUndoSettlement(args)) {
-              throw settlementKept('payment', stored, `setting its status to ${value}`)
+              throw settlementKept('payment', stored, `setting its status to ${value}`, args)
+            }
+            return undefined
+          },
+          // `refunded` and `partially_refunded` follow from the payment's refunds. A caller of
+          // the API cannot set such a payment back to `succeeded` while the refunds that went
+          // through add up to its amount: the payment would say that the money is there, and
+          // the change of status would mark its invoice paid again, with money that has gone
+          // back to the customer. Refunds that failed or were canceled do not count, so a
+          // payment whose only refund did not go through can be corrected.
+          async (args) => {
+            const { operation, originalDoc, req, value } = args
+            const stored: unknown = originalDoc?.status
+            if (operation !== 'update' || value !== 'succeeded' || (stored !== 'refunded' && stored !== 'partially_refunded') || hostDecides(args)) {
+              return undefined
+            }
+            refuseWhenStale('payment', args)
+            const amount: unknown = originalDoc?.amount
+            const refunded = await sumSucceededRefunds(req.payload, pluginConfig, originalDoc?.id as Payment['id'], req)
+            if (typeof amount === 'number' && refunded >= amount) {
+              throw refusal(
+                `The payment is ${stored}: its refunds add up to ${refunded}, which is all of its amount (${amount}), so it cannot be set back to succeeded`,
+                { path: 'status' },
+              )
             }
             return undefined
           },
@@ -315,6 +337,28 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       type: 'number',
       admin: {
         description: 'Amount in cents (e.g., 2000 = $20.00)',
+      },
+      hooks: {
+        beforeValidate: [
+          // The amount of a collected payment is what was collected (see `collectedPaymentKeeps`).
+          // Sending back the amount it has is no change: the admin panel's form sends every field.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            const status: unknown = originalDoc?.status
+            if (
+              operation !== 'update' ||
+              typeof value !== 'number' ||
+              value === originalDoc?.amount ||
+              typeof status !== 'string' ||
+              !MONEY_RECEIVED.includes(status) ||
+              hostDecides(args)
+            ) {
+              return undefined
+            }
+            refuseWhenStale('payment', args)
+            throw collectedPaymentKeeps(status, 'amount', 'amount')
+          },
+        ],
       },
       min: 1,
       required: true,
@@ -378,22 +422,29 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           // points back at it as the payment that paid it. It is emptied under the same rule
           // as leaving the status (see `mayUndoSettlement`), so that a document sent back
           // from a copy made before the link existed does not take it away.
+          //
+          // Pointing the payment at another invoice, or at an invoice when it had none, is
+          // not open to a caller of the API at all (see `collectedPaymentKeeps`). Sending
+          // back the invoice it has is no change.
           (args) => {
             const { operation, originalDoc, value } = args
             const status: unknown = originalDoc?.status
             const linked: unknown = originalDoc?.invoice
-            if (
-              operation !== 'update' ||
-              (value !== null && value !== '') ||
-              linked === null ||
-              linked === undefined ||
-              typeof status !== 'string' ||
-              !MONEY_RECEIVED.includes(status)
-            ) {
+            if (operation !== 'update' || value === undefined || typeof status !== 'string' || !MONEY_RECEIVED.includes(status)) {
               return undefined
             }
-            if (!mayUndoSettlement(args)) {
-              throw settlementKept('payment', status, 'removing its invoice')
+            if (sameDocument(value, linked)) {
+              return undefined
+            }
+            refuseWhenStale('payment', args)
+            if (value === null || value === '') {
+              if (!mayUndoSettlement(args)) {
+                throw settlementKept('payment', status, 'removing its invoice', args)
+              }
+              return undefined
+            }
+            if (!hostDecides(args)) {
+              throw collectedPaymentKeeps(status, 'invoice', 'invoice')
             }
             return undefined
           },
@@ -582,13 +633,19 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
 
           const paymentSucceeded = doc.status === 'succeeded'
           const statusChanged = operation === 'update' && previousDoc && previousDoc.status !== doc.status
-          // An update that says `succeeded` of a payment that already is: the provider's
-          // message delivered again, a sync, or the same update sent a second time. The
-          // invoice is looked at again all the same. It is normally settled by then and
-          // nothing is written (see `settleInvoice`). When the earlier attempt to settle it
-          // failed on a database without transactions (a hook of the host that threw after
-          // the payment had been stored), this is what settles it after all.
-          const reportedAgain = operation === 'update' && reportedSucceeded.get(req)?.delete(String(doc.id)) === true
+          // The invoice is settled when the payment becomes `succeeded` in this write, and
+          // when a provider's report of a payment that already is `succeeded` is stored: its
+          // message delivered again, or a sync. For the report the invoice is looked at again
+          // although nothing changed. It is normally settled by then and nothing is written
+          // (see `settleInvoice`). When the earlier attempt to settle it failed on a database
+          // without transactions (a hook of the host that threw after the payment had been
+          // stored), this is what settles it after all.
+          //
+          // No other update of a succeeded payment settles anything, whatever it sends. The
+          // admin panel's form sends `status: 'succeeded'` with every save; if that counted,
+          // saving a description would mark an invoice paid that somebody had set back to
+          // `open` on purpose, or a second invoice the payment was pointed at.
+          const reportedAgain = operation === 'update' && isProviderStatusWrite(context)
 
           if (paymentSucceeded && (operation === 'create' || statusChanged || reportedAgain)) {
             // A payment that succeeds settles its linked invoice, provided it covers it.
@@ -653,7 +710,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
               }, (error) =>
                 logger.error(
                   `Failed to update invoice status: ${error}. Payment ${doc.id} is stored as succeeded; its invoice ${invoiceId} ` +
-                    'is settled when the payment is reported or saved as succeeded again',
+                    'is settled when the provider reports the payment again (a redelivered webhook, syncPaymentFromProvider)',
                 ))
             }
           }

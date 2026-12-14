@@ -105,18 +105,44 @@ callers of the API (REST, GraphQL, the admin panel, the Local API with `override
   status without `updatedAt` cannot do it; one that sends an `updatedAt` changes only a payment
   whose stored `updatedAt` is exactly that value.
 
-An update of a payment that sends `status: 'succeeded'` looks at the payment's invoice also
-when the payment already had that status, and marks the invoice paid when it is not (and the
-payment covers it). That is what settles an invoice whose update failed when the payment
-first succeeded, on a database without transactions. It also means that an invoice you set
-back to `open` by hand becomes `paid` again when its `succeeded` payment is saved with its
-status, as it does when the provider delivers its message again. A save of the payment that
-does not send `status` leaves the invoice alone.
+- The `invoice` and the `amount` of a payment that is `succeeded`, `partially_refunded` or
+  `refunded` cannot be changed, with or without `updatedAt`: the update is refused with a 400.
+  They record which invoice the money was collected for and how much it was. This includes
+  giving an invoice to such a payment that has none. Sending back the values the payment has
+  is no change, so the admin panel's form, which sends every field, saves as before.
+- A payment that is `refunded` or `partially_refunded` is not set back to `succeeded` while
+  its `succeeded` refunds add up to its amount: 400.
 
-Your own code through the Local API is not held to this, and neither are the plugin's own
-writes. With `overrideAccess: false`, pass `context: { billingAllowStatusBack: true }` to allow
-it for one update. The same rules protect a paid invoice, see
+Your own code through the Local API is not held to any of this, and neither are the plugin's
+own writes. With `overrideAccess: false`, pass `context: { billingAllowStatusBack: true }` to
+allow it for one update. The same rules protect a paid invoice, see
 [A form saved after the payment](./invoices.md#a-form-saved-after-the-payment).
+
+### When a payment marks its invoice paid
+
+A payment looks at its invoice, and marks it paid when it covers it, at these moments only:
+
+| What happens | Invoice settled |
+|---|---|
+| The payment is created as `succeeded`, or an update changes its status to `succeeded` (any caller) | Yes |
+| The plugin stores a provider's report that the payment succeeded: a webhook, `syncPaymentFromProvider`, the expiry job's check, the test provider's checkout. Also when the payment already was `succeeded` (a webhook delivered again) | Yes |
+| Any other update of a payment that already is `succeeded`: a description, the whole form saved from the admin panel, `status: 'succeeded'` sent again over REST or by your own code | No |
+
+So an invoice you set back to `open` or `draft` by hand stays that way while you edit its
+payment. It becomes `paid` again when the provider reports the payment again, which Mollie
+does for every change on the payment and any provider does after a webhook that was answered
+with an error. If the invoice is to stay unpaid, refund the payment or take its `invoice`
+away (your own code, or an update with the payment's current `updatedAt`).
+
+The repeated report is also what settles an invoice whose update failed when the payment first
+succeeded, on a database without transactions (a hook of yours that threw). For a provider
+that cannot be asked again (the test provider, or a payment your own code set to `succeeded`),
+settle such an invoice yourself: `payload.update({ collection: 'invoices', id, data: { status:
+'paid', payment: payment.id } })`.
+
+To record that a payment paid another invoice than the one it points at, change the payment
+from your own code. That does not mark the other invoice paid, because the status does not
+change; set that invoice to `paid` with its `payment` in the same way.
 
 `requires_capture` is the status of a PaymentIntent that is authorised and waits for you to
 capture it: the amount is held on the customer's payment method and no money has moved. The

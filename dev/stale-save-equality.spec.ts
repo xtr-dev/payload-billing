@@ -251,6 +251,44 @@ describe.runIf(process.env.DATABASE_ADAPTER === 'mongodb')('a document whose upd
   })
 })
 
+// Only MongoDB can hold a document without `updatedAt` (see above).
+describe.runIf(process.env.DATABASE_ADAPTER === 'mongodb')('a paid invoice whose updatedAt was removed in the database', () => {
+  test('the refusal to reopen it says how to give it an updatedAt, not to send one it does not have', async () => {
+    const { invoice, payment } = await openInvoiceWithPayment()
+    await succeed(payment)
+    const collection = (payload.db as unknown as { collections: Record<string, { collection: { updateOne: (...args: unknown[]) => Promise<unknown> } }> }).collections.invoices.collection
+    await collection.updateOne({ number: invoice.number }, { $unset: { updatedAt: 1 } })
+
+    const refused = await rest('PATCH', `/invoices/${invoice.id}`, { status: 'open' })
+
+    expect(refused.status).toBe(400)
+    expect(message(refused)).toMatch(/has no `updatedAt` to send\. Save another change to it first/)
+    expect(message(refused)).not.toMatch(/Send its current/)
+
+    // The way out the message names: a note first, then the change with that answer's updatedAt.
+    const noted = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { notes: 'a note' })
+    const reopened = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { status: 'open', updatedAt: noted.body.doc?.updatedAt })
+    expect([noted.status, reopened.status]).toEqual([200, 200])
+  })
+})
+
+describe('a form from before another change that also holds another number', () => {
+  // The hooks of all fields run at the same time, so which refusal answers must not depend on
+  // which field gets there first: repeated to give the other order its chances.
+  test('is told to reload, not that the number cannot be changed', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const invoice = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'open' } as never })) as unknown as Doc
+      const held = await form('invoices', invoice.id)
+      await payload.update({ id: invoice.id, collection: 'invoices', data: { notes: 'changed meanwhile' } as never })
+
+      const response = await rest('PATCH', `/invoices/${invoice.id}`, { ...held, number: `DRAFT-${Date.now()}-123`, issuedAt: '2001-01-01T00:00:00.000Z' })
+
+      expect(response.status).toBe(409)
+      expect(message(response)).toMatch(/Reload it/)
+    }
+  })
+})
+
 describe('the link from a collected payment to its invoice', () => {
   test('is not emptied without the current updatedAt', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()

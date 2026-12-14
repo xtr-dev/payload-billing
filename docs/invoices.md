@@ -126,6 +126,15 @@ counter is at 5), the counter steps over it when it gets there: the invoices aft
 `INV-2026-0006` are `INV-2026-0008` and so on. Invoices in the trash count too. The steps are
 stored with the invoice that is created, so the next create starts after them.
 
+The counter compares without the white space around a number. Versions up to 0.16.0 stored a
+number as it was sent, so a database from then can hold `"INV-2026-0007 "` or
+`" INV-2026-0007"`. Those are stepped over like `INV-2026-0007`, whether or not the upgrade
+step `trimInvoiceNumbers` has trimmed them yet. The invoices with such numbers are read once
+and then again every 30 seconds, because finding them means looking at every invoice. This
+version never stores such a number itself, so the list only grows through another program: an
+instance of 0.16.0 that still runs during a deploy, or a tool that writes to the database. A
+padded number written that way is stepped over at the latest 30 seconds later.
+
 This also holds for a series that has no counter yet, such as the first invoice the plugin
 numbers on a database that already holds `INV-2026-0001` to `INV-2026-1200`: it gets
 `INV-2026-1201`. The numbers in use are looked up a hundred to a thousand at a time, so a run of
@@ -369,10 +378,12 @@ separate statement on those databases:
   hook on a field, or a collection `afterChange` hook that `extend` placed before the
   plugin's), the invoice keeps its old status, without the new `paidAt` and `payment`. If the
   update was the plugin's, after a payment, the payment is stored as `succeeded` by then and
-  the failure is logged. The invoice is settled the next time the payment is said to have
-  succeeded: when the provider delivers its message again, by `syncPaymentFromProvider`, or by
-  an update of the payment that sends `status: 'succeeded'` again. Until then a `succeeded`
-  payment points at an invoice that is not `paid`.
+  the failure is logged. The invoice is settled the next time the provider reports that the
+  payment succeeded: when it delivers its message again, or by `syncPaymentFromProvider`. An
+  update of the payment that sends `status: 'succeeded'` again does not settle it, see
+  [When a payment marks its invoice paid](./payments.md#when-a-payment-marks-its-invoice-paid),
+  which also says how to settle it yourself. Until then a `succeeded` payment points at an
+  invoice that is not `paid`.
 
 Invoices with `versions` are the exception. Payload stores a version right after the update's
 write, so the status is part of that write there, and a status change that arrives in the few

@@ -2,6 +2,7 @@ import type { Payload } from 'payload'
 import { resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
 import { collectionSlugByRole } from './collections/roles'
 import { createContextLogger } from './utils/logger'
+import { paddedInvoiceNumbers, withoutPadding } from './utils/paddedNumbers'
 
 /** The part of a Mongoose model this file uses: the MongoDB driver's collection behind it. */
 type MongoModel = {
@@ -225,51 +226,16 @@ export const repairUnreadableInvoiceFigures: UpgradeStep = {
 const MONGO_DUPLICATE_KEY = 11000
 
 /**
- * The white space the step below removes from around an invoice number: a space, a tab, a
- * line feed and a carriage return. That is what typing, pasting and a CSV import leave behind,
- * and what all three databases can be asked for in the same way.
- */
-const NUMBER_PADDING = ' \t\n\r'
-
-/** `number` without the white space of {@link NUMBER_PADDING} around it. */
-const withoutPadding = (number: string): string => number.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '')
-
-/** The SQL expression for the same, on Postgres and on SQLite. */
-const SQL_NUMBER_WITHOUT_PADDING = `trim("number", ' ' || char(9) || char(10) || char(13))`
-
-/** The SQL function `char` under the name Postgres has for it. */
-const sqlForDatabase = (payload: Payload, statement: string): string =>
-  (payload.db as { name?: string }).name === 'postgres' ? statement.replace(/char\(/g, 'chr(') : statement
-
-/** The MongoDB filter for a number with such white space around it. */
-const MONGO_PADDED_NUMBER = { number: { $regex: `^[${NUMBER_PADDING}]|[${NUMBER_PADDING}]$` } }
-
-/** The invoices whose stored number has white space around it: their id and that number. */
-const paddedInvoiceNumbers = async (payload: Payload): Promise<{ id: unknown; number: string }[]> => {
-  const { model, sql } = invoiceStore(payload)
-  if (model) {
-    const found = await model.collection.find(MONGO_PADDED_NUMBER, { projection: { number: 1 } }).toArray()
-    return found.map((invoice) => ({ id: invoice._id, number: String(invoice.number) }))
-  }
-  if (!sql) {
-    return []
-  }
-  const result = await sql.db.execute({
-    drizzle: sql.db.drizzle,
-    raw: sqlForDatabase(payload, `SELECT "id", "number" FROM ${sql.table} WHERE "number" <> ${SQL_NUMBER_WITHOUT_PADDING} ORDER BY "id"`),
-  })
-  return (result.rows ?? []).map((row) => ({ id: (row as { id: unknown }).id, number: String((row as { number: unknown }).number) }))
-}
-
-/**
  * Upgrade step for invoices whose stored number has white space around it (`"INV-2026-0007 "`).
  * Versions up to 0.16.0 stored a number exactly as it was sent, so a number that was typed or
  * pasted with a space, or imported from a file with the line ending still on it, is stored
  * that way. This version trims a number when it is written.
  *
- * Such an invoice works without the step: it can be read, saved and paid, and its number is
- * trimmed by the first update that sends the number without the white space. What the step
- * changes is what the invoice shows and prints, and what a search for the number finds.
+ * Such an invoice works without the step: it can be read, saved and paid, its number is
+ * trimmed by the first update that sends the number without the white space, and the series
+ * does not hand its number out again (it compares numbers without their white space). What
+ * the step changes is what the invoice shows and prints, what a search for the number finds,
+ * and that the unique index on `number` then stands behind the number as it is printed.
  *
  * - `check` returns how many invoices have such a number. One query over the invoices.
  * - `run` stores the number without the white space, one invoice at a time, and returns how
@@ -286,12 +252,12 @@ const paddedInvoiceNumbers = async (payload: Payload): Promise<{ id: unknown; nu
  */
 export const trimInvoiceNumbers: UpgradeStep = {
   id: 'trim-invoice-numbers',
-  check: async (payload) => (await paddedInvoiceNumbers(payload)).length,
+  check: async (payload) => (await paddedInvoiceNumbers(payload, collectionSlugByRole(payload, 'invoices'))).length,
   run: async (payload) => {
     const { model, sql } = invoiceStore(payload)
     const logger = createContextLogger(payload, 'Upgrade')
     let changed = 0
-    for (const { id, number } of await paddedInvoiceNumbers(payload)) {
+    for (const { id, number } of await paddedInvoiceNumbers(payload, collectionSlugByRole(payload, 'invoices'))) {
       const trimmed = withoutPadding(number)
       // A number of white space only has no trimmed form; the invoice keeps what it has.
       if (trimmed === '') {

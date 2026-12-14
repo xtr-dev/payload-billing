@@ -185,7 +185,7 @@ The plugin reads these itself:
 |---|---|
 | `PAYLOAD_SERVER_URL`, `PAYLOAD_PUBLIC_SERVER_URL`, `SERVER_URL`, `NEXT_PUBLIC_SERVER_URL` | The site's public origin, in that order, for the Mollie webhook URL and the test checkout. See [Server URL](./providers.md#server-url) |
 | `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost, and an enabled test provider makes Payload's initialization fail unless it has `allowInProduction` |
-| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's logger, for example `debug`. Defaults to `info` |
+| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's log lines alone, for example `debug` or `error`. Without it the plugin logs at the level of Payload's logger (the `logger` option of your Payload config); with it, this level wins in both directions |
 | `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` | `true` or `1` silences the startup warning on a database without transactions |
 
 `MOLLIE_API_KEY`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in the examples are names of

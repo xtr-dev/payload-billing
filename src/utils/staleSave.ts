@@ -6,8 +6,11 @@ import { refusal } from './refusal'
  * The context key with which the host's own code, calling the Local API with
  * `overrideAccess: false`, lets an update take an invoice out of `paid`, or a payment out of
  * `succeeded`, `partially_refunded` or `refunded` (`context: { billingAllowStatusBack: true }`).
+ * The same key lets such an update change the `invoice` or `amount` of a collected payment, or
+ * set a payment whose refunds cover it back to `succeeded`.
  * Callers of REST and GraphQL cannot set a context; they show that they have seen the document
- * as it is by sending its `updatedAt` along.
+ * as it is by sending its `updatedAt` along, which is enough to leave a status but not for
+ * those other changes.
  */
 const ALLOW_STATUS_BACK = 'billingAllowStatusBack'
 
@@ -95,30 +98,51 @@ const sentVersion = (args: SaveArgs): 'current' | 'none' | 'other' => {
 }
 
 /**
- * A `beforeValidate` field hook that refuses an update by a caller of the API which was made
- * from another copy of the document than the stored one: a form that was opened, left open
- * while a payment arrived, and saved afterwards. Such a save would write every field back as
- * it was when the form was opened, the old status among them. Answered with a 409; nothing is
- * written. An `updatedAt` the document never had (a made-up or cached value) gets the same
- * answer: it does not show which copy the save was made from either.
+ * Refuses an update by a caller of the API which was made from another copy of the document
+ * than the stored one: a form that was opened, left open while a payment arrived, and saved
+ * afterwards. Such a save would write every field back as it was when the form was opened, the
+ * old status among them. Answered with a 409; nothing is written. An `updatedAt` the document
+ * never had (a made-up or cached value) gets the same answer: it does not show which copy the
+ * save was made from either.
  *
  * Only a save that says which copy it was made from can be judged: one without `updatedAt` is
  * not refused here. The host's own code (Local API, which overrides access by default) is
  * never refused; that is also how the plugin's own writes after a payment or refund go
  * through.
+ *
+ * Every `beforeValidate` field hook that can refuse an update calls this before its own rule.
+ * Payload runs the hooks of all fields at the same time and answers with whichever refusal
+ * comes first, so a rule that only one field checked would lose to another field's refusal
+ * now and then: a form from before a failed save, whose number is no longer the stored one,
+ * was told "the number cannot be changed" where "reload it" is what helps. With the check in
+ * front of every rule the stale save is the answer whichever hook gets there first.
  */
+export const refuseWhenStale = (what: 'invoice' | 'payment', args: SaveArgs): void => {
+  if (args.operation !== 'update' || !forApiCaller(args) || sentVersion(args) !== 'other') {
+    return
+  }
+  const stored = new Date(moment((args.originalDoc as Record<string, unknown>).updatedAt)).toISOString()
+  throw refusal(
+    `This ${what} was changed after you opened it (last change: ${stored}). Reload it and make your change again.`,
+    { status: 409 },
+  )
+}
+
+/** {@link refuseWhenStale} as a `beforeValidate` field hook of its own. */
 export const refuseStaleSave =
   (what: 'invoice' | 'payment'): FieldHook =>
   (args) => {
-    if (args.operation !== 'update' || !forApiCaller(args) || sentVersion(args) !== 'other') {
-      return undefined
-    }
-    const stored = new Date(moment((args.originalDoc as Record<string, unknown>).updatedAt)).toISOString()
-    throw refusal(
-      `This ${what} was changed after you opened it (last change: ${stored}). Reload it and make your change again.`,
-      { status: 409 },
-    )
+    refuseWhenStale(what, args)
+    return undefined
   }
+
+/**
+ * Whether the host allowed this one update to change what a collected payment recorded (see
+ * {@link ALLOW_STATUS_BACK}), or the update comes from the host's own code, which is never
+ * held to these rules.
+ */
+export const hostDecides = (args: SaveArgs): boolean =>
+  !forApiCaller(args) || (args.context as Record<string, unknown> | undefined)?.[ALLOW_STATUS_BACK] === true
 
 /**
  * Whether an update may take a document out of a status that records money received, or empty
@@ -128,17 +152,25 @@ export const refuseStaleSave =
  * current document. An update that sends no `updatedAt` may have been put together from an
  * older copy, with the old status merely carried along, and may not.
  */
-export const mayUndoSettlement = (args: SaveArgs): boolean =>
-  !forApiCaller(args) ||
-  (args.context as Record<string, unknown> | undefined)?.[ALLOW_STATUS_BACK] === true ||
-  sentVersion(args) === 'current'
+export const mayUndoSettlement = (args: SaveArgs): boolean => hostDecides(args) || sentVersion(args) === 'current'
 
-/** The refusal for an update that {@link mayUndoSettlement} does not let through. */
-export const settlementKept = (what: 'invoice' | 'payment', status: string, change: string) =>
-  refusal(
-    `The ${what} is ${status}: ${change} needs the ${what} as it is now. Send its current \`updatedAt\` along with the change.`,
+/**
+ * The refusal for an update that {@link mayUndoSettlement} does not let through. It says how
+ * the caller shows that the change was decided on the document as it is. A stored document
+ * without a readable `updatedAt` (a MongoDB document whose field was removed by hand) has no
+ * value to send: there the way out is any other save first, which gives it one.
+ */
+export const settlementKept = (what: 'invoice' | 'payment', status: string, change: string, args: SaveArgs) => {
+  const hasUpdatedAt = !Number.isNaN(moment((args.originalDoc as Record<string, unknown> | undefined)?.updatedAt))
+  return refusal(
+    `The ${what} is ${status}: ${change} needs the ${what} as it is now. ` +
+      (hasUpdatedAt
+        ? 'Send its current `updatedAt` along with the change.'
+        : `This ${what} has no \`updatedAt\` to send. Save another change to it first (a note or a description), which gives it one, ` +
+          'and send that `updatedAt` along with this change.'),
     { status: 400 },
   )
+}
 
 /**
  * A collection `afterChange` hook that makes sure an update leaves the document with another

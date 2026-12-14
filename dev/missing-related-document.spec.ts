@@ -256,6 +256,6 @@ describe('an invoice that exists but cannot be updated', () => {
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('[Payments Collection] Failed to update invoice status: Error: invoice update refused')
     // The message says what settles the invoice later.
-    expect(errors[0]).toContain('reported or saved as succeeded again')
+    expect(errors[0]).toContain('settled when the provider reports the payment again')
   })
 })

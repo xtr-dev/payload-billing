@@ -115,6 +115,16 @@ export function canTransitionPayment(from: PaymentStatus | null | undefined, to:
  */
 const PROVIDER_STATUS_WRITE_CONTEXT = 'billingProviderStatusWrite'
 
+/**
+ * Whether an update of a payment is the plugin's own write of a status a provider reported
+ * ({@link applyPaymentStatus}: a webhook, `syncPaymentFromProvider`, the test provider, the
+ * expiry sweep). Such a write says "the provider collected this payment" on the provider's
+ * word, also when the payment already had that status, and the payments collection settles
+ * the invoice on it again. No other update of an already succeeded payment does.
+ */
+export const isProviderStatusWrite = (context: Record<string, unknown> | undefined): boolean =>
+  context?.[PROVIDER_STATUS_WRITE_CONTEXT] !== undefined
+
 /** Thrown inside a provider status write whose payment changed status since it was claimed. */
 class StalePaymentStatusError extends Error {}
 
@@ -453,6 +463,13 @@ export function paymentWriteConflict(paymentId: string | number): Error {
  * runs; this step makes up for a hook whose invoice update failed on a database without
  * transactions, where such a failure does not undo the payment's status. The invoice is left as
  * it is, with a warning, when it no longer exists or the payment does not cover it.
+ *
+ * It runs for every report of a succeeded payment, also a repeated one. That is what settles
+ * the invoice after a first attempt that failed, and it also means that an invoice somebody
+ * set back to `open` or `draft` by hand is `paid` again once the provider reports its payment
+ * again. Only the plugin's own handling of a provider's report does this; a save of the
+ * payment through the API never settles an invoice unless it changes the status to
+ * `succeeded`.
  */
 export async function updateInvoiceOnPaymentSuccess(
   payload: Payload,

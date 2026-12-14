@@ -3,15 +3,16 @@
 // the `amount` it stored. After the upgrade such an invoice must keep working: it can be
 // read, edited, have its status changed and be paid, with the unreadable figure counted as 0
 // as before. `repairUnreadableInvoiceFigures` writes the 0 into the database for all of them.
-import type { Payload } from 'payload'
+import type { Payload, SanitizedConfig } from 'payload'
 
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { buildConfig, getPayload } from 'payload'
+import { BasePayload, buildConfig, getPayload } from 'payload'
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import type { Invoice, Payment } from '../src/plugin/types/index'
 
-import { getPluginLogger, repairUnreadableInvoiceFigures } from '../src/index'
+import { getPluginLogger, removeStoredPaymentRefunds, repairUnreadableInvoiceFigures } from '../src/index'
+import { useBillingPlugin } from '../src/plugin/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { warnAboutPendingUpgradeSteps } from '../src/upgrade'
@@ -19,11 +20,12 @@ import { usesMongoDB } from './helpers/databaseAdapter'
 import { restClient } from './helpers/restClient'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
+let config: SanitizedConfig
 let payload: Payload
 let rest: Awaited<ReturnType<typeof restClient>>
 
 beforeAll(async () => {
-  const config = await buildConfig({
+  config = await buildConfig({
     collections: [],
     db: testDatabaseAdapter({ name: 'legacy-unreadable-figures' }),
     email: testEmailAdapter,
@@ -62,6 +64,22 @@ const makeUnreadable = async (invoice: Invoice, field: Field) => {
   }
   const column = field === 'taxAmount' ? 'tax_amount' : 'discount_amount'
   await db.execute({ drizzle: db.drizzle, raw: `UPDATE "invoices" SET "${column}" = 'NaN' WHERE "id" = ${Number(invoice.id)}` })
+}
+
+/** Empties a figure of a stored invoice, past the hooks: 0.16.0 stored `null` when it was sent `null`. */
+const makeEmpty = async (invoice: Invoice, field: Field) => {
+  const db = payload.db as unknown as {
+    collections: Record<string, { base: { Types: { ObjectId: new (id: string) => unknown } }; collection: { updateOne: (...args: unknown[]) => Promise<unknown> } }>
+    drizzle: unknown
+    execute: (args: { drizzle: unknown; raw: string }) => Promise<unknown>
+  }
+  if (usesMongoDB) {
+    const model = db.collections.invoices
+    await model.collection.updateOne({ _id: new model.base.Types.ObjectId(String(invoice.id)) }, { $set: { [field]: null } })
+    return
+  }
+  const column = field === 'taxAmount' ? 'tax_amount' : 'discount_amount'
+  await db.execute({ drizzle: db.drizzle, raw: `UPDATE "invoices" SET "${column}" = NULL WHERE "id" = ${Number(invoice.id)}` })
 }
 
 /**
@@ -171,6 +189,65 @@ describe('repairUnreadableInvoiceFigures', () => {
     expect(await read(tax)).toMatchObject({ amount: 5600, discountAmount: 0, subtotal: 5600, taxAmount: 0, updatedAt: before.updatedAt })
     expect(await read(discount)).toMatchObject({ amount: 5700, discountAmount: 0, subtotal: 5600, taxAmount: 100 })
     expect(await read(untouched)).toMatchObject({ amount: 1160, discountAmount: 50, taxAmount: 210 })
+  })
+
+  test('an empty taxAmount, which only 0.16.0 stored, is counted and becomes 0; an empty discountAmount is left as it is', async () => {
+    await repairUnreadableInvoiceFigures.run(payload)
+    const plain = () =>
+      payload.create({
+        collection: 'invoices',
+        data: { ...base, discountAmount: 50, items: [{ description: 'A', quantity: 1, unitAmount: 1000 }] } as never,
+      }) as unknown as Promise<Invoice>
+    const emptyTax = await plain()
+    await makeEmpty(emptyTax, 'taxAmount')
+    const emptyDiscount = await plain()
+    await makeEmpty(emptyDiscount, 'discountAmount')
+    const before = await read(emptyTax)
+    expect(before.taxAmount).toBeNull()
+
+    expect(await repairUnreadableInvoiceFigures.check(payload)).toBe(1)
+    expect(await repairUnreadableInvoiceFigures.run(payload)).toBe(1)
+
+    expect(await repairUnreadableInvoiceFigures.check(payload)).toBe(0)
+    expect(await repairUnreadableInvoiceFigures.run(payload)).toBe(0)
+    expect(await read(emptyTax)).toMatchObject({ amount: 950, discountAmount: 50, subtotal: 1000, taxAmount: 0, updatedAt: before.updatedAt })
+    expect(await read(emptyDiscount)).toMatchObject({ amount: 950, discountAmount: null, subtotal: 1000, taxAmount: 0 })
+  })
+
+  test('invoices this version stores never need the step, whatever empty figures the request sends', async () => {
+    await repairUnreadableInvoiceFigures.run(payload)
+    const items = [{ description: 'A', quantity: 1, unitAmount: 1000 }]
+
+    const local = (await payload.create({
+      collection: 'invoices',
+      data: { ...base, discountAmount: null, items, taxAmount: null } as never,
+    })) as unknown as Invoice
+    const created = await rest('POST', '/invoices', { ...base, discountAmount: null, items, taxAmount: null })
+    expect(created.status, JSON.stringify(created.body)).toBe(201)
+    const updated = await rest('PATCH', `/invoices/${String(local.id)}`, { discountAmount: null, taxAmount: null })
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200)
+
+    expect(await repairUnreadableInvoiceFigures.check(payload)).toBe(0)
+  })
+
+  // `payload migrate` hands a migration file a Payload instance on which `onInit` has not
+  // run, so the plugin has not registered itself there. A step that needed the registered
+  // plugin failed in every migration, and the failed migration stayed pending.
+  test('works on a Payload instance whose onInit has not run, as inside payload migrate', async () => {
+    await repairUnreadableInvoiceFigures.run(payload)
+    await legacyInvoice('taxAmount')
+    const migrating = await new BasePayload().init({ config, disableOnInit: true })
+    try {
+      expect(useBillingPlugin(migrating)).toBeUndefined()
+
+      expect(await repairUnreadableInvoiceFigures.check(migrating)).toBe(1)
+      expect(await repairUnreadableInvoiceFigures.run(migrating)).toBe(1)
+      expect(await repairUnreadableInvoiceFigures.check(migrating)).toBe(0)
+      // The older cleanup step is documented for migrations too. Nothing to remove here.
+      expect(await removeStoredPaymentRefunds(migrating)).toBe(0)
+    } finally {
+      await migrating.db.destroy?.()
+    }
   })
 
   test('names the version it belongs to and has an id of its own', () => {

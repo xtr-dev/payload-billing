@@ -3,7 +3,7 @@ import type { Payload, PayloadRequest } from 'payload'
 import { getTransactionID, getTransactionSession, resolveSqlTable, runAfterCommit, sqlIdLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
-import { isTransientTransactionError } from './transientError'
+import { isSerializationFailure, isTransientTransactionError } from './transientError'
 
 /**
  * Makes the refunds of one payment calculate their tax split one after another.
@@ -15,10 +15,16 @@ import { isTransientTransactionError } from './transientError'
  * earlier ones, it makes sure that no other refund of the same payment is between reading
  * and being stored. How, and for whom that holds, depends on the database:
  *
- * - Postgres: the payment's row is locked (`FOR NO KEY UPDATE`) until the request's
- *   transaction ends. A second refund waits there, also on another server, and reads the
- *   first one once it is committed. The lock does not hold up reads of the payment, nor
- *   inserts of documents that refer to it.
+ * - Postgres: the payment's row is written in the request's transaction, with the value it
+ *   already has, which locks the row until the transaction ends. A second refund waits there,
+ *   also on another server. At the default isolation level, `read committed`, it then goes on
+ *   and reads the first refund, which is committed by then. At `repeatable read` and
+ *   `serializable` it cannot: its transaction keeps reading the database as it was when the
+ *   transaction started, without the first refund. Postgres ends such a transaction when it
+ *   writes a row that was changed after it started, which is why the row is written and not
+ *   just locked. That request is refused with a 503 that says "try again" and stores nothing,
+ *   as on MongoDB below. The row lock does not hold up reads of the payment, nor inserts of
+ *   documents that refer to it.
  * - MongoDB with transactions (a replica set): the payment's `updatedAt` is written in the
  *   request's transaction. MongoDB does not make a second transaction wait: it ends the one
  *   that writes a document another transaction has changed since it started, on any server.
@@ -58,6 +64,17 @@ interface AdapterInternals {
 }
 
 /**
+ * The refusal for a refund whose transaction the database ended because another refund of the
+ * payment was stored at the same moment. It carries MongoDB's `TransientTransactionError`
+ * label on Postgres too: that label is how the plugin's own callers (`refundPayment`, the
+ * recording of provider refunds) tell that they should run the create again.
+ */
+const refundAtTheSameMoment = () =>
+  Object.assign(refusal('Another refund of this payment was being stored at the same moment. Try again.', { status: 503 }), {
+    errorLabels: ['TransientTransactionError'],
+  })
+
+/**
  * Returns once the request may read the earlier refunds of payment `paymentId` and calculate
  * its own split from them. `paymentId` is the id as the database returned it. Call
  * {@link passRefundSplitTurn} when the refund is stored.
@@ -68,13 +85,28 @@ export async function holdRefundSplitTurn(req: PayloadRequest, paymentsSlug: str
   const transactionID = await getTransactionID(payload, req)
 
   if (transactionID !== undefined && db.name === 'postgres') {
-    const table = resolveSqlTable(payload, toSnakeCase(paymentsSlug), ['id'])
+    const tableName = toSnakeCase(paymentsSlug)
+    const writable = resolveSqlTable(payload, tableName, ['id', 'updated_at'])
+    const table = writable ?? resolveSqlTable(payload, tableName, ['id'])
     if (table && typeof db.execute === 'function') {
-      await db.execute({
-        db: await getTransactionSession(payload, req),
-        drizzle: db.drizzle,
-        raw: `SELECT "id" FROM ${table} WHERE "id" = ${sqlIdLiteral(payload, paymentId)} FOR NO KEY UPDATE`,
-      })
+      const id = sqlIdLiteral(payload, paymentId)
+      try {
+        await db.execute({
+          db: await getTransactionSession(payload, req),
+          drizzle: db.drizzle,
+          // The write stores the value the column already has. A payments table without the
+          // column (a host that turned `timestamps` off) is only locked, which keeps refunds
+          // apart at `read committed` alone.
+          raw: writable
+            ? `UPDATE ${table} SET "updated_at" = "updated_at" WHERE "id" = ${id}`
+            : `SELECT "id" FROM ${table} WHERE "id" = ${id} FOR NO KEY UPDATE`,
+        })
+      } catch (error) {
+        if (!isSerializationFailure(error)) {
+          throw error
+        }
+        throw refundAtTheSameMoment()
+      }
       return
     }
   }
@@ -89,10 +121,7 @@ export async function holdRefundSplitTurn(req: PayloadRequest, paymentsSlug: str
         if (!isTransientTransactionError(error)) {
           throw error
         }
-        const again = refusal('Another refund of this payment was being stored at the same moment. Try again.', { status: 503 })
-        // Callers that repeat an operation MongoDB ended tell by this label.
-        Object.assign(again, { errorLabels: ['TransientTransactionError'] })
-        throw again
+        throw refundAtTheSameMoment()
       }
       return
     }

@@ -250,11 +250,37 @@ To find them:
 SELECT id, number FROM invoices WHERE tax_amount = 'NaN' OR discount_amount = 'NaN';
 ```
 
-To repair all of them at once, run the upgrade step `repairUnreadableInvoiceFigures`. It writes 0
-into every unreadable `taxAmount` and `discountAmount` and changes nothing else: no total moves,
-no hook runs, `updatedAt` stays. When Payload starts and such invoices exist, the plugin logs
-one warning that names the step; it never runs it by itself. From a migration file
-(`pnpm payload migrate:create repair_invoice_figures`, then replace its content):
+**Invoices with an empty `taxAmount`.** 0.16.0 stored `null` when a create or update sent
+`taxAmount: null`, on SQLite, Postgres and MongoDB, and counted it as 0 in `amount`. This
+version stores a number there on every create and update, so only invoices from before the
+upgrade have it. Such an invoice works as before, and its first update stores 0. With
+[`invoices.lockTotals`](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#locking-issued-invoices)
+an empty figure and 0 are the same figure: an update of an issued invoice that leaves its
+figures alone (a note, `status: 'paid'`) is accepted whether its `taxAmount` is still empty or
+not, and so is a save that sends an unreadable `discountAmount` back as REST shows it, as
+`null`. To find them:
+
+```sql
+SELECT id, number FROM invoices WHERE tax_amount IS NULL;
+```
+
+An empty `discountAmount` is not a leftover. It is stored today as well when a request sends
+`discountAmount: null`, and means no discount.
+
+**Repairing both kinds at once.** The upgrade step `repairUnreadableInvoiceFigures` writes 0
+into every `taxAmount` and `discountAmount` that is not a number and into every empty
+`taxAmount`, and changes nothing else: no total moves, no hook runs, `updatedAt` stays. The
+step is optional, because the plugin counts these figures as 0 anyway; what it changes is what
+your own SQL and reports read from the columns, and the PDF of an invoice with an unreadable
+figure, which is refused until the figure is 0. When Payload starts and such invoices exist,
+the plugin logs one warning that names the step and the number of invoices; it never runs the
+step by itself.
+
+To run it as a migration, create an empty migration file with
+`pnpm payload migrate:create repair_invoice_figures --force-accept-warning` and replace its
+content with the code below. Without `--force-accept-warning` Payload asks "No schema changes
+detected. Would you like to create a blank migration file?", and without a terminal to answer
+on, as in CI, the command ends with exit code 13 and creates no file.
 
 ```typescript
 import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
@@ -263,20 +289,27 @@ import { repairUnreadableInvoiceFigures } from '@xtr-dev/payload-billing'
 
 export async function up({ payload }: MigrateUpArgs): Promise<void> {
   const repaired = await repairUnreadableInvoiceFigures.run(payload)
-  payload.logger.info(`Repaired ${repaired} invoice(s) with a figure that was not a number`)
+  payload.logger.info(`Repaired ${repaired} invoice(s) with an empty or unreadable figure`)
 }
 
 export async function down(_args: MigrateDownArgs): Promise<void> {
-  // The unreadable values carried no information, so there is nothing to put back.
+  // The replaced values carried no information, so there is nothing to put back.
 }
 ```
 
-Or from a script: `await repairUnreadableInvoiceFigures.check(payload)` returns how many
-invoices still need it, `await repairUnreadableInvoiceFigures.run(payload)` how many it changed.
-Running it twice is harmless; the second run returns 0. It may run while instances of 0.16.0
-are still up, but those can store new unreadable figures, so run it once more when they are
-gone. If you know the figure that was meant, send it in an update of the invoice instead
-(`taxAmount: 2100`); that is an ordinary update and recalculates `amount`.
+Then run `pnpm payload migrate`. It logs how many invoices were repaired and records the
+migration as done, so the next `pnpm payload migrate` has nothing to run. The step writes
+outside the migration's transaction: if the migration fails for another reason after the step
+has run, the repaired figures stay repaired, and the next run of the migration repairs 0.
+`pnpm test:upgrade` in the plugin's repository runs exactly this, the command and the file
+above, on a database that 0.16.0 filled, on SQLite and on Postgres.
+
+Or from a script (`pnpm payload run`): `await repairUnreadableInvoiceFigures.check(payload)`
+returns how many invoices still need it, `await repairUnreadableInvoiceFigures.run(payload)` how
+many it changed. Running it twice is harmless; the second run returns 0. It may run while
+instances of 0.16.0 are still up, but those can store new such figures, so run it once more
+when they are gone. If you know the figure that was meant, send it in an update of the invoice
+instead (`taxAmount: 2100`); that is an ordinary update and recalculates `amount`.
 
 An invoice that 0.16.0 stored without lines (`items: 5`) has no `subtotal` and `amount`. It can be
 read; an update has to give it at least one line.
@@ -313,7 +346,9 @@ Other changes:
   the second waits for the first to commit. On MongoDB as a replica set the second is ended by
   the database: `refundPayment` and the plugin's own recording of provider refunds try again by
   themselves, a `payload.create` or REST request of your own gets status 503 and can be sent
-  again, and the payment's `updatedAt` moves when a refund of it is created. See
+  again, and the payment's `updatedAt` moves when a refund of it is created. Postgres with
+  `transactionOptions: { isolationLevel: 'repeatable read' }` or `'serializable'` behaves like
+  the replica set, apart from `updatedAt`, which stays. See
   [The tax in a refund](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#the-tax-in-a-refund).
 - **`calculateInvoiceTotals` and `calculateRefundTax` are new exports**; nothing to change.
 
@@ -1014,7 +1049,10 @@ the stored array. What that means depends on the version you upgrade to:
   MongoDB yourself.
 
 `removeStoredPaymentRefunds` (0.9.0 and later) removes the arrays. Call it once after the upgrade,
-from a [migration](https://payloadcms.com/docs/database/migrations) or a one-off script:
+from a [migration](https://payloadcms.com/docs/database/migrations) or a one-off script. Up to
+0.16.0 the function fails inside a migration file with "Billing plugin not initialized", because
+`payload migrate` does not run the plugin's `onInit`, and the failed migration stays pending;
+with those versions call it from a script (`pnpm payload run`). Later versions work in both.
 
 ```typescript
 import { removeStoredPaymentRefunds } from '@xtr-dev/payload-billing'

@@ -1,8 +1,6 @@
 import type { Payload } from 'payload'
 import { resolveSqlTable, toSnakeCase } from '@xtr-dev/payload-tx'
-import { defaults } from './plugin/config'
-import { extractSlug } from './plugin/utils'
-import { billing } from './refunds'
+import { collectionSlugByRole } from './collections/roles'
 import { createContextLogger } from './utils/logger'
 
 /** The part of a Mongoose model this file uses: the MongoDB driver's collection behind it. */
@@ -30,6 +28,9 @@ type MongoModel = {
  * outside of any transaction of the caller, as one `updateMany` per collection.
  *
  * Instances still running 0.7.0 keep writing the list, so call this once they are gone.
+ *
+ * Works in a migration file as well as in a script: it needs the database connection and the
+ * Payload config, not the plugin's `onInit`, which `payload migrate` does not run.
  */
 export async function removeStoredPaymentRefunds(payload: Payload): Promise<number> {
   const db = payload.db as unknown as {
@@ -41,7 +42,9 @@ export async function removeStoredPaymentRefunds(payload: Payload): Promise<numb
     return 0
   }
 
-  const paymentsSlug = extractSlug(billing(payload).collections?.payments, defaults.paymentsCollection)
+  // Asked of the config, not of the running plugin: inside a migration file the plugin has
+  // not been started (see `collectionSlugByRole`).
+  const paymentsSlug = collectionSlugByRole(payload, 'payments')
   // A stored version keeps the document's fields under `version`
   const targets: [MongoModel | undefined, string][] = [
     [db.collections?.[paymentsSlug], 'refunds'],
@@ -63,6 +66,10 @@ export async function removeStoredPaymentRefunds(payload: Payload): Promise<numb
  * A one-off change to stored data that an upgrade of the plugin asks for. The plugin never
  * runs a step by itself: at start it logs one warning per step whose `check` finds work, and
  * the host calls `run`, from a migration file or a script.
+ *
+ * `check` and `run` need a Payload instance that is connected to the database and has
+ * `billingPlugin` in its config. They do not need the plugin's `onInit` to have run, which
+ * `payload migrate` skips for the instance it hands to a migration.
  */
 export interface UpgradeStep {
   /**
@@ -87,11 +94,30 @@ export interface UpgradeStep {
   sinceVersion: string
 }
 
-/** The invoice fields that 0.16.0 could store as "not a number", with their SQL columns. */
-const UNREADABLE_FIGURES = [
-  { column: 'tax_amount', field: 'taxAmount' },
-  { column: 'discount_amount', field: 'discountAmount' },
+/**
+ * The invoice figures the step below repairs, with their SQL columns. `emptyIsLegacy` says
+ * whether an empty value (`null`) is something only 0.16.0 stored. That is so for the tax:
+ * this version stores a number there on every create and update. An empty discount is still
+ * stored today when a caller sends `discountAmount: null`, means "no discount", and is left
+ * as it is.
+ */
+const LEGACY_FIGURES = [
+  { column: 'tax_amount', emptyIsLegacy: true, field: 'taxAmount' },
+  { column: 'discount_amount', emptyIsLegacy: false, field: 'discountAmount' },
 ] as const
+
+/** The SQL condition for a column that holds a value the step replaces by 0. */
+const sqlNeedsRepair = ({ column, emptyIsLegacy }: (typeof LEGACY_FIGURES)[number]): string =>
+  // 'NaN' matches the numeric NaN of Postgres and the text 'NaN' that SQLite keeps in a
+  // numeric column for a value it could not store as a number.
+  emptyIsLegacy ? `("${column}" = 'NaN' OR "${column}" IS NULL)` : `"${column}" = 'NaN'`
+
+/**
+ * The MongoDB filter for the same. `null` in a filter also matches a document that does not
+ * have the field at all.
+ */
+const mongoNeedsRepair = ({ emptyIsLegacy, field }: (typeof LEGACY_FIGURES)[number]): Record<string, unknown> =>
+  emptyIsLegacy ? { [field]: { $in: [Number.NaN, null] } } : { [field]: Number.NaN }
 
 /** The parts of Payload's Postgres and SQLite adapters the step below uses. */
 type SqlAdapter = {
@@ -106,12 +132,14 @@ type SqlAdapter = {
  * exist.
  */
 const invoiceStore = (payload: Payload): { model?: MongoModel; sql?: { db: Required<Pick<SqlAdapter, 'execute'>> & SqlAdapter; table: string } } => {
-  const invoicesSlug = extractSlug(billing(payload).collections?.invoices, defaults.invoicesCollection)
+  // Asked of the config, not of the running plugin: inside a migration file the plugin has
+  // not been started (see `collectionSlugByRole`).
+  const invoicesSlug = collectionSlugByRole(payload, 'invoices')
   const db = payload.db as unknown as { collections?: Record<string, MongoModel | undefined> } & SqlAdapter
   if (db.name === 'mongoose') {
     return { model: db.collections?.[invoicesSlug] }
   }
-  const table = resolveSqlTable(payload, toSnakeCase(invoicesSlug), ['id', ...UNREADABLE_FIGURES.map(({ column }) => column)])
+  const table = resolveSqlTable(payload, toSnakeCase(invoicesSlug), ['id', ...LEGACY_FIGURES.map(({ column }) => column)])
   if (!table || typeof db.execute !== 'function') {
     return {}
   }
@@ -119,18 +147,22 @@ const invoiceStore = (payload: Payload): { model?: MongoModel; sql?: { db: Requi
 }
 
 /**
- * Upgrade step for invoices whose `taxAmount` or `discountAmount` holds "not a number".
+ * Upgrade step for invoices that 0.16.0 stored with a figure this version never stores: a
+ * `taxAmount` or `discountAmount` that is "not a number", or an empty `taxAmount`.
  *
- * 0.16.0 stored that on Postgres and SQLite when a create or update sent text that is no
- * number (`taxAmount: 'abc'` over REST) or a JavaScript `NaN` (a calculation of the host's
- * that went wrong, through the Local API). It counted the figure as 0 in the `amount` it
- * stored, and the API shows the field as empty. The database keeps the value `NaN`, which a
- * sum in SQL turns into `NaN` as well and which the invoice PDF refuses to print.
+ * - **Not a number.** 0.16.0 stored that on Postgres and SQLite when a create or update sent
+ *   text that is no number (`taxAmount: 'abc'` over REST) or a JavaScript `NaN` (a calculation
+ *   of the host's that went wrong, through the Local API). The API shows the field as empty.
+ *   The database keeps the value `NaN`, which a sum in SQL turns into `NaN` as well and which
+ *   the invoice PDF refuses to print.
+ * - **An empty tax.** 0.16.0 stored `null` when a create or update sent `taxAmount: null`, on
+ *   every database. A sum in SQL skips it, and code that reads the field has to expect `null`
+ *   next to a number.
  *
- * The plugin keeps counting such a figure as 0: the invoice can be read, edited and paid, and
- * the first update of it stores 0 in place of the unreadable value. `run` does the same for
- * all of them at once: it writes 0 into every unreadable `taxAmount` and `discountAmount`.
- * No total changes, because the stored `amount` was calculated with 0 already.
+ * 0.16.0 counted such a figure as 0 in the `amount` it stored, and this version does the
+ * same: the invoice can be read, edited and paid, and the first update of it stores 0 in
+ * place of the value. `run` does that for all of them at once. No total changes, because the
+ * stored `amount` was calculated with 0 already.
  *
  * - `check` returns how many invoices have such a figure. One query over the invoices.
  * - `run` returns how many invoices it changed; a second run returns 0. Only those two fields
@@ -138,25 +170,23 @@ const invoiceStore = (payload: Payload): { model?: MongoModel; sql?: { db: Requi
  *   `updatedAt` stays as it is, and stored versions of invoices (the `versions` option) are
  *   not touched. It runs outside of any transaction of the caller.
  *
- * On MongoDB 0.16.0 refused these requests, so there is normally nothing to do; the step
- * looks all the same. It may run while instances of 0.16.0 are still up. They can store new
- * unreadable figures, so run it again once they are gone.
+ * On MongoDB 0.16.0 refused a figure that is not a number, so there only the empty tax is
+ * found. The step may run while instances of 0.16.0 are still up. They can store new such
+ * figures, so run it again once they are gone.
  */
 export const repairUnreadableInvoiceFigures: UpgradeStep = {
   id: 'repair-unreadable-invoice-figures',
   check: async (payload) => {
     const { model, sql } = invoiceStore(payload)
     if (model) {
-      return model.collection.countDocuments({ $or: UNREADABLE_FIGURES.map(({ field }) => ({ [field]: Number.NaN })) })
+      return model.collection.countDocuments({ $or: LEGACY_FIGURES.map(mongoNeedsRepair) })
     }
     if (!sql) {
       return 0
     }
-    // 'NaN' matches the numeric NaN of Postgres and the text 'NaN' that SQLite keeps in a
-    // numeric column for a value it could not store as a number.
     const result = await sql.db.execute({
       drizzle: sql.db.drizzle,
-      raw: `SELECT count(*) AS "pending" FROM ${sql.table} WHERE ${UNREADABLE_FIGURES.map(({ column }) => `"${column}" = 'NaN'`).join(' OR ')}`,
+      raw: `SELECT count(*) AS "pending" FROM ${sql.table} WHERE ${LEGACY_FIGURES.map(sqlNeedsRepair).join(' OR ')}`,
     })
     return Number((result.rows?.[0] as { pending?: unknown } | undefined)?.pending ?? 0)
   },
@@ -164,20 +194,20 @@ export const repairUnreadableInvoiceFigures: UpgradeStep = {
     const { model, sql } = invoiceStore(payload)
     const changed = new Set<string>()
     if (model) {
-      // Counted before the writes: an invoice with both figures unreadable is one invoice.
+      // Counted before the writes: an invoice with both figures in need is one invoice.
       const pending = await repairUnreadableInvoiceFigures.check(payload)
-      for (const { field } of UNREADABLE_FIGURES) {
-        await model.collection.updateMany({ [field]: Number.NaN }, { $set: { [field]: 0 } })
+      for (const figure of LEGACY_FIGURES) {
+        await model.collection.updateMany(mongoNeedsRepair(figure), { $set: { [figure.field]: 0 } })
       }
       return pending
     }
     if (!sql) {
       return 0
     }
-    for (const { column } of UNREADABLE_FIGURES) {
+    for (const figure of LEGACY_FIGURES) {
       const result = await sql.db.execute({
         drizzle: sql.db.drizzle,
-        raw: `UPDATE ${sql.table} SET "${column}" = 0 WHERE "${column}" = 'NaN' RETURNING "id"`,
+        raw: `UPDATE ${sql.table} SET "${figure.column}" = 0 WHERE ${sqlNeedsRepair(figure)} RETURNING "id"`,
       })
       for (const row of result.rows ?? []) {
         changed.add(String((row as { id?: unknown }).id))

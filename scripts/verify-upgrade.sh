@@ -1,16 +1,24 @@
 #!/bin/sh
 
-# Runs the upgrade that UPGRADING.md documents, for real, on SQLite: a database whose schema
-# and data were made by the published 0.16.0 is migrated with this build using
-# `payload migrate:create` and `payload migrate`, and the invoices are read back.
+# Runs the upgrade that UPGRADING.md documents, for real: a database whose schema and data
+# were made by the published 0.16.0 is migrated with this build using `payload migrate:create`
+# and `payload migrate`, the invoices are read back, and the repair migration that UPGRADING.md
+# prints is created and run with the same commands.
 #
-# SQLite is the database this guards, because it is where a schema change can fail while the
-# same change passes on Postgres: SQLite cannot alter a column, so Drizzle rebuilds the whole
-# table when an existing column's definition changes (its default, say), and the generated
-# copy statement selects the columns of the new table from the old one. A release that both
-# changes an existing column and adds columns to the same table therefore cannot be migrated
-# with the documented commands. The tests in dev/ never see this: they start on an empty
-# database.
+# On SQLite by default. With DATABASE_ADAPTER=postgres and DATABASE_URI set to a Postgres
+# server it runs on that server, in two databases of its own that it drops when it is done.
+#
+# SQLite is where a schema change can fail while the same change passes on Postgres: SQLite
+# cannot alter a column, so Drizzle rebuilds the whole table when an existing column's
+# definition changes (its default, say), and the generated copy statement selects the columns
+# of the new table from the old one. A release that both changes an existing column and adds
+# columns to the same table therefore cannot be migrated with the documented commands. The
+# tests in dev/ never see this: they start on an empty database.
+#
+# What the tests in dev/ cannot show either is code that runs inside `payload migrate`. The
+# command starts Payload without running `onInit`, so anything a migration file calls must
+# work before the plugin has registered itself, and a migration that fails stays pending and
+# stops every later `payload migrate` of the project.
 #
 # Needs the registry (it downloads 0.16.0) and a built dist/ (`pnpm test:upgrade` builds first).
 
@@ -19,7 +27,16 @@ set -eu
 previous_version="0.16.0"
 repository_directory="$(pwd)"
 host_directory="$(mktemp -d -t payload-billing-upgrade-XXXXXX)"
-trap 'rm -rf "$host_directory"' EXIT
+database_adapter="${DATABASE_ADAPTER:-sqlite}"
+# Tells the databases of this run apart from those of another run on the same Postgres server.
+export DATABASE_PREFIX="billing_upgrade_$$"
+cleanup() {
+  if [ "$database_adapter" = postgres ] && [ -f "$host_directory/databases.mjs" ]; then
+    (cd "$host_directory" && node databases.mjs drop upgrade development) || true
+  fi
+  rm -rf "$host_directory"
+}
+trap cleanup EXIT
 
 # Both builds of the plugin are unpacked next to the host's node_modules, the published one
 # from the registry and this one from `pnpm pack`, so what is tested is what a host installs.
@@ -29,45 +46,92 @@ tar -xzf "$host_directory"/download/*.tgz -C "$host_directory/previous" --strip-
 current_tarball="$(pnpm pack --pack-destination "$host_directory/download" | tail -n 1)"
 tar -xzf "$current_tarball" -C "$host_directory/current" --strip-components=1
 
-# The host borrows the repository's installed packages: Payload, the SQLite adapter and the
+# The host borrows the repository's installed packages: Payload, the database adapters and the
 # plugin's one dependency. Both plugin builds resolve them from here, so there is one copy of
-# Payload in the process, as in a real host.
-ln -s "$repository_directory/node_modules" "$host_directory/node_modules"
+# Payload in the process, as in a real host. Each package is linked on its own, because the
+# host needs one more next to them: this build under its package name, which is how the
+# migration file of UPGRADING.md imports it.
+mkdir -p "$host_directory/node_modules/@xtr-dev"
+for entry in "$repository_directory"/node_modules/* "$repository_directory"/node_modules/.[!.]*; do
+  case "$(basename "$entry")" in
+    @xtr-dev) ln -s "$entry"/* "$host_directory/node_modules/@xtr-dev/" ;;
+    *) ln -s "$entry" "$host_directory/node_modules/" ;;
+  esac
+done
+ln -s "$host_directory/current" "$host_directory/node_modules/@xtr-dev/payload-billing"
 
 cd "$host_directory"
 printf '%s' '{ "name": "payload-billing-upgrade-host", "private": true, "type": "module" }' > package.json
 
-# PLUGIN chooses the plugin build, DATABASE_FILE the SQLite file. PUSH=1 leaves schema push
-# on, which is how Payload runs in development; without it the schema only changes through
-# migrations, as in production.
+# PLUGIN chooses the plugin build and DATABASE_NAME the database: a SQLite file of that name,
+# or a Postgres database on the server of DATABASE_URI. PUSH=1 leaves schema push on, which is
+# how Payload runs in development; without it the schema only changes through migrations, as
+# in production. LOCK_TOTALS sets this build's `invoices.lockTotals` option.
 cat > payload.config.js <<'CONFIG'
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import path from 'node:path'
 import { buildConfig } from 'payload'
 
 const { billingPlugin, testProvider } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
 
+/** The Postgres connection string of one of this run's databases on the server of DATABASE_URI. */
+export const postgresUrl = (name) => {
+  const url = new URL(process.env.DATABASE_URI)
+  url.pathname = `/${process.env.DATABASE_PREFIX}_${name}`
+  return url.toString()
+}
+
+const options = { migrationDir: path.resolve('migrations'), push: process.env.PUSH === '1' }
+const db =
+  process.env.DATABASE_ADAPTER === 'postgres'
+    ? (await import('@payloadcms/db-postgres')).postgresAdapter({ ...options, pool: { connectionString: postgresUrl(process.env.DATABASE_NAME) } })
+    : (await import('@payloadcms/db-sqlite')).sqliteAdapter({ ...options, client: { url: `file:${path.resolve(`${process.env.DATABASE_NAME}.db`)}` } })
+
 export default buildConfig({
   admin: { user: 'users' },
   collections: [{ slug: 'users', auth: true, fields: [] }],
-  db: sqliteAdapter({
-    client: { url: `file:${path.resolve(process.env.DATABASE_FILE)}` },
-    migrationDir: path.resolve('migrations'),
-    push: process.env.PUSH === '1',
-  }),
+  db,
   graphQL: { disable: true },
-  plugins: [billingPlugin({ providers: [testProvider({ allowInProduction: true, enabled: true })] })],
+  plugins: [
+    billingPlugin({
+      ...(process.env.LOCK_TOTALS ? { invoices: { lockTotals: process.env.LOCK_TOTALS } } : {}),
+      providers: [testProvider({ allowInProduction: true, enabled: true })],
+    }),
+  ],
   secret: 'upgrade-check-secret-0123456789',
   telemetry: false,
   typescript: { autoGenerate: false },
 })
 CONFIG
 
+# Creates, copies and drops this run's Postgres databases. SQLite needs none of it: a database
+# is a file there.
+cat > databases.mjs <<'DATABASES'
+import { sql } from '@payloadcms/db-postgres'
+import { drizzle } from '@payloadcms/db-postgres/drizzle/node-postgres'
+
+const [action, ...names] = process.argv.slice(2)
+const database = (name) => `"${process.env.DATABASE_PREFIX}_${name}"`
+const server = drizzle({ connection: process.env.DATABASE_URI })
+if (action === 'create') {
+  await server.execute(sql.raw(`CREATE DATABASE ${database(names[0])}`))
+} else if (action === 'copy') {
+  await server.execute(sql.raw(`CREATE DATABASE ${database(names[1])} TEMPLATE ${database(names[0])}`))
+} else {
+  for (const name of names) {
+    await server.execute(sql.raw(`DROP DATABASE IF EXISTS ${database(name)} WITH (FORCE)`))
+  }
+}
+await server.$client.end()
+DATABASES
+
 # `seed` writes invoices, a payment and a refund with the previous version and records what it
 # stored. `verify` reads them back with this build and compares, then uses the collections.
+# `locked-before-repair` and `locked-after-repair` save invoices the previous version stored
+# with an empty or unreadable figure, as a signed-in user, with `invoices.lockTotals` on.
 cat > steps.mjs <<'STEPS'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { getPayload } from 'payload'
 
 import config from './payload.config.js'
@@ -82,11 +146,31 @@ const items = [
   { description: 'A', quantity: 2, unitAmount: 1500 },
   { description: 'B', quantity: 1, unitAmount: 2600 },
 ]
+// "Not a number" is written as text: JSON has no NaN, and it must not look like an empty field.
+const figure = (value) => (Number.isNaN(value) ? 'NaN' : value)
 // The figures an upgrade must not change.
 const figures = ({ amount, discountAmount, number, status, subtotal, taxAmount }) => ({
-  amount, discountAmount, number, status, subtotal, taxAmount,
+  amount, discountAmount: figure(discountAmount), number, status, subtotal, taxAmount: figure(taxAmount),
 })
 const allInvoices = async () => (await payload.find({ collection: 'invoices', limit: 100, sort: 'createdAt' })).docs
+// The invoices `seed` stores after the first six, by what the previous version left in them.
+const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, taxUnreadable: 8 }
+
+/**
+ * An update as a caller of the API makes it: a signed-in user, with access control. The
+ * lock on issued invoices applies to such callers only.
+ */
+const asUser = async (id, data) => {
+  const user = (await payload.find({ collection: 'users', limit: 1 })).docs[0]
+  return payload.update({ id, collection: 'invoices', data, overrideAccess: false, user: { ...user, collection: 'users' } })
+}
+const refused = async (id, data, field) => {
+  await assert.rejects(asUser(id, data), (error) => {
+    assert.equal(error.status, 400)
+    assert.match(error.message, new RegExp(`^${field} cannot be changed`))
+    return true
+  })
+}
 
 if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, items } })
@@ -105,11 +189,23 @@ if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, items, number: 'INV-2026-0001' } })
   await payload.create({ collection: 'invoices', data: { ...base, items, number: 'INV-2026-0003' } })
   await payload.create({ collection: 'invoices', data: { ...base, items, taxAmount: null } })
+  // Issued invoices with the figures the previous version stored and this one never does: an
+  // empty tax (sent as `null`), and "not a number" (a calculation of the host that went wrong).
+  await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open', taxAmount: null } })
+  await payload.create({ collection: 'invoices', data: { ...base, discountAmount: null, items, status: 'open', taxAmount: null } })
+  await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open', taxAmount: Number.NaN } })
+  await payload.create({ collection: 'invoices', data: { ...base, discountAmount: Number.NaN, items, status: 'open', taxAmount: 100 } })
+  await payload.create({ collection: 'users', data: { email: 'staff@example.com', password: 'upgrade-check-password' } })
   const seeded = (await allInvoices()).map(figures)
-  assert.equal(seeded.length, 6)
+  assert.equal(seeded.length, 10)
+  assert.deepEqual(
+    [LEGACY.emptyTaxA, LEGACY.emptyTaxB, LEGACY.taxUnreadable, LEGACY.discountUnreadable].map((index) => [seeded[index].taxAmount, seeded[index].discountAmount]),
+    [[null, 0], [null, null], ['NaN', 0], [100, 'NaN']],
+    'the previous version did not store the empty and unreadable figures this check is about',
+  )
   await writeFile('seeded.json', JSON.stringify(seeded))
   console.log(`Seeded ${seeded.length} invoices, a payment and a refund with ${process.env.PLUGIN}`)
-} else {
+} else if (process.argv[2] === 'verify') {
   const seeded = JSON.parse(await readFile('seeded.json', 'utf8'))
   const invoices = await allInvoices()
   assert.deepEqual(invoices.map(figures), seeded, 'the stored figures of the existing invoices changed')
@@ -158,6 +254,53 @@ if (process.argv[2] === 'seed') {
   assert.equal(oldRefund.amount, 1000)
   assert.equal(oldRefund.taxAmount ?? null, null)
   console.log(`Verified ${invoices.length} existing invoices, ${numbers.length + 1} new ones and a refund with ${process.env.PLUGIN}`)
+} else {
+  // An issued invoice with an empty or unreadable figure, with the lock on: the empty figure
+  // counts as the 0 it was calculated with, so a save that leaves the figures alone goes
+  // through, before the repair step has run as well as after it. A real change is refused.
+  assert.equal(process.env.LOCK_TOTALS, 'issued')
+  const { repairUnreadableInvoiceFigures } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
+  const seeded = JSON.parse(await readFile('seeded.json', 'utf8'))
+  const invoices = await allInvoices()
+  const markPaid = async (index) => {
+    const { id } = invoices[index]
+    await refused(id, { taxAmount: 210 }, 'taxAmount')
+    await refused(id, { items: [{ description: 'A', quantity: 3, unitAmount: 1500 }] }, 'items')
+    const noted = await asUser(id, { notes: 'Reminder sent' })
+    assert.deepEqual([noted.notes, noted.status, noted.amount], ['Reminder sent', 'open', seeded[index].amount])
+    const paid = await asUser(id, { status: 'paid' })
+    assert.deepEqual([paid.status, paid.amount, paid.subtotal, paid.taxAmount], ['paid', seeded[index].amount, seeded[index].subtotal, 0])
+    await refused(id, { taxAmount: 210 }, 'taxAmount')
+  }
+  // The whole invoice sent back as REST shows it, where "not a number" reads as an empty
+  // field: what the edit form of the admin panel does on Save.
+  const saveWhole = async (index) => {
+    const { createdAt, id, updatedAt, ...shown } = JSON.parse(JSON.stringify(invoices[index]))
+    const saved = await asUser(id, { ...shown, notes: 'Saved from the form' })
+    assert.deepEqual([saved.notes, saved.amount], ['Saved from the form', seeded[index].amount])
+    await refused(id, { discountAmount: 100 }, 'discountAmount')
+  }
+
+  if (process.argv[2] === 'locked-before-repair') {
+    // The draft, the two invoices this step leaves alone, and the two it is about to save.
+    assert.equal(await repairUnreadableInvoiceFigures.check(payload), 5)
+    await markPaid(LEGACY.emptyTaxA)
+    await saveWhole(LEGACY.discountUnreadable)
+    // Each save stored 0 in place of the empty or unreadable figure.
+    assert.equal(await repairUnreadableInvoiceFigures.check(payload), 3)
+  } else {
+    assert.equal(await repairUnreadableInvoiceFigures.check(payload), 0, 'the repair migration left invoices behind')
+    assert.deepEqual(
+      [5, LEGACY.emptyTaxB, LEGACY.taxUnreadable].map((index) => [invoices[index].taxAmount, invoices[index].amount]),
+      [5, LEGACY.emptyTaxB, LEGACY.taxUnreadable].map((index) => [0, seeded[index].amount]),
+      'the repair migration did not store 0, or moved a total',
+    )
+    // An empty discount is not a leftover: this version stores it too, and it means none.
+    assert.equal(invoices[LEGACY.emptyTaxB].discountAmount, null)
+    await markPaid(LEGACY.emptyTaxB)
+    await markPaid(LEGACY.taxUnreadable)
+  }
+  console.log(`Saved issued invoices of the previous version with lockTotals on (${process.argv[2]})`)
 }
 await payload.db.destroy?.()
 process.exit(0)
@@ -171,12 +314,20 @@ payload_cli() {
   NODE_ENV=production node node_modules/payload/bin.js "$@" < /dev/null
 }
 
-echo "== $previous_version: create the schema with migrations and store data"
-export PLUGIN=previous DATABASE_FILE=upgrade.db
+echo "== $previous_version: create the schema with migrations and store data ($database_adapter)"
+export PLUGIN=previous DATABASE_NAME=upgrade
+if [ "$database_adapter" = postgres ]; then
+  node databases.mjs create upgrade
+fi
 payload_cli migrate:create initial
 payload_cli migrate
 NODE_ENV=production node steps.mjs seed
-cp upgrade.db development.db
+# A copy from before the upgrade, for the development mode check at the end.
+if [ "$database_adapter" = postgres ]; then
+  node databases.mjs copy upgrade development
+else
+  cp upgrade.db development.db
+fi
 
 echo "== this build: the documented steps (payload migrate:create, payload migrate)"
 export PLUGIN=current
@@ -194,13 +345,18 @@ fi
 payload_cli migrate
 NODE_ENV=production node steps.mjs verify
 
+# Fails when `payload migrate` runs a migration, or ends with an error: what a deploy that
+# runs the command on every release must never meet after the upgrade is done.
+expect_nothing_to_migrate() {
+  if ! migrate_output="$(payload_cli migrate 2>&1)" || printf '%s\n' "$migrate_output" | grep -q "Migrating:"; then
+    printf '%s\n' "$migrate_output" >&2
+    echo "$1" >&2
+    exit 1
+  fi
+}
+
 echo "== this build: a second payload migrate has nothing to run"
-second_run="$(payload_cli migrate 2>&1)"
-if printf '%s\n' "$second_run" | grep -q "Migrating:"; then
-  printf '%s\n' "$second_run" >&2
-  echo "The second payload migrate ran a migration" >&2
-  exit 1
-fi
+expect_nothing_to_migrate "The second payload migrate ran a migration or failed"
 
 echo "== this build: a second payload migrate:create finds no schema change"
 payload_cli migrate:create second > second-create.log 2>&1 || true
@@ -210,10 +366,50 @@ if ! grep -q "No schema changes detected" second-create.log || ls migrations/*_s
   exit 1
 fi
 
+echo "== this build: invoices.lockTotals on invoices with an empty or unreadable figure, before the repair"
+LOCK_TOTALS=issued NODE_ENV=production node steps.mjs locked-before-repair
+
+# The repair step as UPGRADING.md gives it: the command is the one printed there, and the
+# migration file's content is the code block that follows it, cut out of the document, so that
+# what is tested is what a host is told to do.
+echo "== this build: the repair migration of UPGRADING.md"
+repair_command="$(sed -n 's/.*`pnpm payload \(migrate:create repair_invoice_figures[^`]*\)`.*/\1/p' "$repository_directory/UPGRADING.md" | head -n 1)"
+if [ -z "$repair_command" ]; then
+  echo "UPGRADING.md no longer names the command that creates the repair migration" >&2
+  exit 1
+fi
+# shellcheck disable=SC2086 # the command's words are separate arguments
+payload_cli $repair_command
+repair_migration="$(ls migrations/*_repair_invoice_figures.ts)"
+awk '/migrate:create repair_invoice_figures/ { found = 1 } found && /^```/ { block += 1; next } found && block == 1 { print } block == 2 { exit }' \
+  "$repository_directory/UPGRADING.md" > "$repair_migration"
+if ! grep -q 'repairUnreadableInvoiceFigures.run(payload)' "$repair_migration"; then
+  echo "Could not find the repair migration's code block in UPGRADING.md" >&2
+  exit 1
+fi
+if ! repair_output="$(payload_cli migrate 2>&1)"; then
+  printf '%s\n' "$repair_output" >&2
+  echo "payload migrate failed on the repair migration of UPGRADING.md" >&2
+  exit 1
+fi
+printf '%s\n' "$repair_output"
+# The draft and the two issued invoices that the step before left alone.
+if ! printf '%s\n' "$repair_output" | grep -q "Repaired 3 invoice(s)"; then
+  printf '%s\n' "$repair_output" >&2
+  echo "The repair migration did not report the three invoices it had to repair" >&2
+  exit 1
+fi
+
+echo "== this build: payload migrate after the repair migration has nothing to run"
+expect_nothing_to_migrate "payload migrate after the repair migration ran a migration or failed"
+
+echo "== this build: invoices.lockTotals on the repaired invoices"
+LOCK_TOTALS=issued NODE_ENV=production node steps.mjs locked-after-repair
+
 # Development mode: Payload pushes the schema itself when it starts. The same data, in a copy
 # taken before the migration, must survive that start.
 echo "== this build: schema push in development on a copy of the $previous_version database"
-export DATABASE_FILE=development.db PUSH=1
+export DATABASE_NAME=development PUSH=1
 NODE_ENV=development node steps.mjs verify
 
-echo "Upgrade from $previous_version on SQLite: migrations and schema push both keep the data"
+echo "Upgrade from $previous_version on $database_adapter: migrations, the repair migration and schema push all keep the data"

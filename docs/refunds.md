@@ -225,7 +225,8 @@ database:
 
 | Database | Two refunds of one payment at the same moment |
 |---|---|
-| Postgres | The second waits until the first is committed, also when another server handles it, and counts it. The plugin locks the payment's row for that time; reads of the payment are not held up |
+| Postgres at the default isolation level, `read committed` | The second waits until the first is committed, also when another server handles it, and counts it. The plugin writes the payment's row, with the values it already has, which locks the row for that time; reads of the payment are not held up |
+| Postgres with `transactionOptions: { isolationLevel: 'repeatable read' }` or `'serializable'` | The second waits in the same way, but at these levels it cannot see the first refund afterwards, so Postgres ends its transaction with a serialization failure. From there it goes as on a MongoDB replica set below: the plugin's own calls try again by themselves and then count the first refund, and a `payload.create` or REST request of your own is answered with status 503 and the same message; nothing of it is stored. See [Postgres above the default isolation level](#postgres-above-the-default-isolation-level) |
 | MongoDB as a replica set | MongoDB ends the second request's transaction, on whichever server it runs. `refundPayment`, `processRefund`, the sweeps and the webhook's refund sync then try again by themselves. A `payload.create` or REST request of your own is answered with status 503 and "Another refund of this payment was being stored at the same moment. Try again."; nothing of it is stored. To make the two collide, creating a refund writes the payment's `updatedAt` |
 | SQLite, and MongoDB without a replica set | Within one server process the refunds of a payment take turns: the second starts when the first is stored. If the first fails after its split was calculated, the second waits 5 seconds at most. Two server processes on one database are not kept apart; there the two refunds can still both be split as the first |
 
@@ -426,17 +427,59 @@ back to `succeeded`.
 Refunds of one payment that succeed at the same moment are all counted:
 
 - **In a transaction**, the request that settles a refund writes the payment first, touching only
-  `updatedAt`. On Postgres a second request waits for the first and then sees its refund. This
-  relies on the default isolation level, read committed. On MongoDB the second request is aborted
-  with a write conflict.
+  `updatedAt`. On Postgres at the default isolation level, `read committed`, a second request
+  waits for the first and then sees its refund. On MongoDB, and on Postgres at `repeatable read`
+  or `serializable`, the database ends the second request's transaction; the plugin's own calls
+  run it again, and that run sees both refunds.
 - **Without transactions**, the request derives the status again after writing it, until what is
   stored matches the refunds.
+
+## Postgres above the default isolation level
+
+Payload's Postgres adapter runs each request in a transaction at `read committed` unless you set
+`transactionOptions: { isolationLevel: 'repeatable read' }` or `'serializable'`. At those levels
+a transaction keeps reading the database as it was when its first statement ran, so a request
+that waited for another refund of the same payment does not see that refund afterwards.
+Postgres ends such a transaction when it writes a row that was changed in the meantime, with a
+serialization failure (SQLSTATE 40001). Nothing of the ended transaction is stored.
+
+The plugin makes two refunds of one payment meet on the payment's row, both when they are
+created and when they settle, and answers the failure by trying again:
+
+- `refundPayment`, `processRefund`, the sweeps and the webhook's refund sync wait briefly and
+  try again, up to ten times, as they do for a write conflict on MongoDB. The new attempt runs
+  in a new transaction and sees what the other request committed. A deadlock that Postgres
+  resolves by ending one transaction (SQLSTATE 40P01) is answered in the same way.
+- A refund request of your own over REST that Postgres ended is answered with status
+  503 and a message that ends in "Try again." Send it again. A `payload.create` or
+  `payload.update` of your own throws: an error with `status: 503` when the two refunds met
+  while the refund was being created, the database's own error (`cause.code` is `'40001'`)
+  otherwise.
+- The verify step of [Reserve, verify, send](#reserve-verify-send) reads outside any
+  transaction and is not affected: the provider is never asked for more than the payment.
+
+Measured on Postgres 16 with two and four server processes refunding 40 payments at the same
+instant, a half or a quarter of the payment each, at `repeatable read` and at `serializable`:
+every refund `succeeded`, the splits of each payment add up to the invoice's tax per rate, and
+every payment ends `refunded`. A call took 70 to 170 ms at the median, against 50 to 120 ms at
+the default level. With four processes sending refunds that together exceed the payment, one
+refund per payment succeeded and the provider was asked for that one only.
+
+At `serializable` Postgres also ends transactions that only read what another one wrote, so a
+call needs more attempts there: with four processes the slowest call took 1.9 seconds, where
+`repeatable read` stayed under 0.7. A call that uses up its ten attempts throws the database's
+error. If the provider had been asked by then, the refund is stored as `pending` and
+`processPendingRefunds` or the refund jobs settle it; the provider is not asked to pay twice,
+because the retry carries the refund's idempotency key. The invoice counter has a cost of its
+own at these levels, see
+[What each database guarantees](./invoices.md#what-each-database-guarantees). The default level
+needs no retries for either.
 
 ## Write conflicts on MongoDB
 
 On a MongoDB replica set, two requests that write the same payment or refund at the same moment
 collide, and MongoDB aborts one with a write conflict. `refundPayment`, `processRefund`, the sweeps
-and the webhook's refund sync wait briefly and try again, up to six times. Parallel `refundPayment`
+and the webhook's refund sync wait briefly and try again, up to ten times. Parallel `refundPayment`
 calls with one idempotency key all return the same refund, and a provider's answer is stored even
 when another refund of the payment settles at that moment.
 

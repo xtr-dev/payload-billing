@@ -11,6 +11,7 @@ pnpm test:mongo     # the same tests on a MongoDB replica set, see below
 pnpm typecheck
 pnpm lint
 pnpm test:pack      # build and check the packed exports
+pnpm test:upgrade   # build, then upgrade a database that 0.16.0 filled, with the steps of UPGRADING.md
 ```
 
 The repository uses pnpm 9 or 10. See [dev/README.md](./dev/README.md) for the demo app.
@@ -30,6 +31,14 @@ docker stop billing-test-postgres
 
 The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
 its own request fails after a few seconds instead of hanging the run.
+
+`pnpm test:upgrade` runs on SQLite by default and needs the npm registry, from which it downloads
+0.16.0. With `DATABASE_ADAPTER=postgres` and the same `DATABASE_URI` it runs on the Postgres
+server, in two databases named `billing_upgrade_…` that it drops when it is done:
+
+```bash
+DATABASE_ADAPTER=postgres DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:upgrade
+```
 
 ## Tests on MongoDB
 

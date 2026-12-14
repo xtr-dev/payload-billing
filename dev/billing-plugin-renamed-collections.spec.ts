@@ -7,9 +7,10 @@
 // invoice / refunds / payment; this asserts registration slugs and relationTo
 // only. Run directly (`vitest run dev/billing-plugin-renamed-collections.spec.ts`)
 // — it needs no database.
-import type { Config, Field } from 'payload'
+import type { Config, Field, Payload } from 'payload'
 import { describe, expect, test } from 'vitest'
 
+import { collectionSlugByRole } from '../src/collections/roles'
 import { billingPlugin } from '../src/index'
 
 const emptyConfig = (): Config => ({ collections: [] }) as unknown as Config
@@ -64,5 +65,29 @@ describe('billingPlugin renamed collections', () => {
     for (const defaultSlug of ['payments', 'invoices', 'refunds'] as const) {
       expect(used).not.toContain(defaultSlug)
     }
+  })
+
+  // The upgrade steps run inside `payload migrate`, where the plugin has not been started and
+  // its options cannot be asked; they find the plugin's collections in the config instead.
+  test('each collection can be found in the config by what it holds, also when the host renamed and rebuilt it', () => {
+    const result = billingPlugin({
+      collections: {
+        // An `extend` that builds the collection anew, without carrying over what it was given.
+        invoices: { slug: 'bills', extend: ({ slug, fields }) => ({ slug, custom: { mine: true }, fields }) },
+        payments: { slug: 'orders' },
+      },
+    })(emptyConfig())
+    const payload = { config: result } as unknown as Payload
+
+    expect(collectionSlugByRole(payload, 'invoices')).toBe('bills')
+    expect(collectionSlugByRole(payload, 'payments')).toBe('orders')
+    expect(collectionSlugByRole(payload, 'refunds')).toBe('refunds')
+    expect(findCollection(result, 'bills')?.custom).toMatchObject({ mine: true })
+  })
+
+  test('a config without the plugin has no such collection, and says so', () => {
+    const payload = { config: { collections: [{ slug: 'invoices', fields: [] }] } } as unknown as Payload
+
+    expect(() => collectionSlugByRole(payload, 'invoices')).toThrow(/billingPlugin/)
   })
 })

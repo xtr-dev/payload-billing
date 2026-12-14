@@ -8,7 +8,7 @@
 import type { Payload } from 'payload'
 
 import { testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
-import { buildConfig, getPayload } from 'payload'
+import { buildConfig, commitTransaction, createLocalReq, getPayload, initTransaction } from 'payload'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { billingPlugin } from '../src/plugin'
@@ -151,6 +151,25 @@ describe('a server whose clock is ahead', () => {
   })
 })
 
+describe('two status changes of one invoice in one request', () => {
+  // The second update reads another status than the one that was stored when it began, and
+  // the change is the request's own: it is not held to what another request may still do.
+  test('are both carried out, with and without a transaction', async () => {
+    const invoice = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'open' } as never })) as unknown as Doc
+    const req = await createLocalReq({}, payload)
+    const began = await initTransaction(req)
+
+    await payload.update({ id: invoice.id, collection: 'invoices', data: { status: 'paid' } as never, req })
+    const voided = (await payload.update({ id: invoice.id, collection: 'invoices', data: { status: 'void' } as never, req })) as unknown as Doc
+    if (began) {
+      await commitTransaction(req)
+    }
+
+    expect(voided.status).toBe('void')
+    expect((await readInvoice(invoice.id)).status).toBe('void')
+  })
+})
+
 describe('an updatedAt the document does not have', () => {
   test('a later one is refused like an older one: a note, a status, on an invoice and on a payment', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()
@@ -211,6 +230,24 @@ describe('the stored updatedAt in another notation', () => {
     const reopened = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { status: 'open', updatedAt: notations(stored)[0] })
     expect(reopened.status).toBe(200)
     expect((await readInvoice(invoice.id)).status).toBe('open')
+  })
+})
+
+// Only MongoDB can hold a document without `updatedAt`; the SQL columns do not take an empty value.
+describe.runIf(process.env.DATABASE_ADAPTER === 'mongodb')('a document whose updatedAt was removed in the database', () => {
+  test('can be saved whatever the save sends, and has an updatedAt afterwards', async () => {
+    const invoice = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'open' } as never })) as unknown as Doc
+    const collection = (payload.db as unknown as { collections: Record<string, { collection: { updateOne: (...args: unknown[]) => Promise<unknown> } }> }).collections.invoices.collection
+    const held = await form('invoices', invoice.id)
+    await collection.updateOne({ number: invoice.number }, { $unset: { updatedAt: 1 } })
+    expect((await readInvoice(invoice.id)).updatedAt).toBeUndefined()
+
+    const saved = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { ...held, notes: 'Saved without a stored updatedAt' })
+    expect(saved.status).toBe(200)
+    const stored = await readInvoice(invoice.id)
+    expect(stored.notes).toBe('Saved without a stored updatedAt')
+    expect(Date.parse(stored.updatedAt)).not.toBeNaN()
+    expect((saved.body as { doc: Doc }).doc.updatedAt).toBe(stored.updatedAt)
   })
 })
 

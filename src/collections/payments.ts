@@ -27,7 +27,7 @@ import { assertProviderStatusStillApplies } from '../providers/utils'
 import { createContextLogger } from '../utils/logger'
 import { settleAgainWhenStale, settleInvoice } from '../utils/invoiceSettlement'
 import { refusal } from '../utils/refusal'
-import { answerWithStoredUpdatedAt, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { refuseNumberTextHook } from '../utils/numberText'
 import { MAX_AMOUNT } from '../utils/tax'
 import { redactProviderData } from '../utils/redactProviderData'
@@ -659,7 +659,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           }
         },
       ] satisfies CollectionAfterChangeHook<Payment>[],
-      afterOperation: [answerWithStoredUpdatedAt(paymentsSlug)],
+      afterOperation: [answerWithStoredDocument(paymentsSlug)],
       afterError: [
         // Payload calls this for a REST or GraphQL request on the collection that failed. On a
         // database without transactions it is the only place where a create that failed after

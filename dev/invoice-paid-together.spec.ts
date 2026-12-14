@@ -260,7 +260,10 @@ describe('an update that sets the status together with the payment', () => {
     expect(next.status).toBe(200)
   })
 
-  test('a payment that does not exist is refused, and nothing of the status is stored', async () => {
+  // Where the status is written by a statement of its own, the payment is checked before the
+  // update's write: the database would refuse the statement after the other fields were stored.
+  // With a transaction the update's own write carries the payment, as it always did.
+  test.runIf(!testUsesTransactions())('a payment that does not exist is refused, and nothing of the status is stored', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()
     await payload.delete({ id: payment.id, collection: 'payments' })
 

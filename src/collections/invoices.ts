@@ -51,7 +51,7 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
-import { answerWithStoredUpdatedAt, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -404,8 +404,27 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
    * The status each update of one invoice by id found stored when it began, per request and
    * invoice id: read in `beforeOperation`, before the update's own read of the invoice. A
    * request that updates the same invoice again notes the status anew.
+   *
+   * `committed` says that the status was read outside of the request's transaction, which is
+   * done on MongoDB. A MongoDB transaction sees the database as it was at its first read: a
+   * read inside it at this point would fix that moment before the update's own read, and an
+   * update that another request overtook would end in MongoDB's write conflict (a 503 that
+   * says to try again) in place of the refusal that says what happened.
    */
-  const statusAtStart = new WeakMap<PayloadRequest, Map<string, unknown>>()
+  const statusAtStart = new WeakMap<PayloadRequest, Map<string, { committed: boolean; status: unknown }>>()
+
+  /** The stored status of an invoice, inside the request's transaction or as committed. */
+  const readStatus = async (req: PayloadRequest, id: number | string, committed: boolean): Promise<unknown> =>
+    (
+      await req.payload.db
+        .findOne<{ id: number | string; status?: unknown }>({
+          collection: invoicesSlug,
+          req: committed ? undefined : req,
+          select: { status: true },
+          where: { id: { equals: id } },
+        })
+        .catch(() => null)
+    )?.status
 
   /** The refusal of a status change that rests on a status the invoice no longer has. */
   const staleStatus = (current: unknown) =>
@@ -498,11 +517,18 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     const starts = statusAtStart.get(req)
     const key = String(originalDoc.id)
     if (starts?.has(key)) {
-      const atStart = starts.get(key)
+      const atStart = starts.get(key)!
       starts.delete(key)
-      if (atStart !== originalDoc.status && !mayStillSetStatus(atStart, originalDoc.status, status)) {
-        throw staleStatus(originalDoc.status)
+      if (atStart.status === originalDoc.status || mayStillSetStatus(atStart.status, originalDoc.status, status)) {
+        return
       }
+      // A status that was read as committed also differs from the one the update read when
+      // this request changed the invoice itself, earlier in its transaction. That is no
+      // other request's change: the committed status is still the one from the start then.
+      if (atStart.committed && (await readStatus(req, originalDoc.id as number | string, true)) !== originalDoc.status) {
+        return
+      }
+      throw staleStatus(originalDoc.status)
     }
   }
 
@@ -1350,7 +1376,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           await keepUpdatedAtMoving(invoicesSlug)(args)
           await writePendingStatus(req, doc)
 
-          // An invoice that is not a draft never keeps a draft's placeholder. The plugin's
+          // An invoice that is not a draft should not keep a draft's placeholder. The plugin's
           // `beforeChange` hook numbers a draft when the update takes it out of `draft`, but
           // it can only see the status as it is when that hook runs: a hook of the host that
           // runs later (one added after the plugin's, or a hook on the `status` field) can
@@ -1362,7 +1388,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // the same moment) the request fails. With a transaction that takes the stored
           // status back with it. Without one the write has happened, so the invoice is set
           // back to `draft` first: it is a draft again, as before the request, and not an
-          // issued invoice without a number.
+          // issued invoice without a number. (What this cannot reach is an update that never
+          // gets here: with `versions` on, on a database without transactions, a hook of the
+          // host that throws after the write and before this hook leaves the status stored
+          // with the placeholder.)
           if (numbering?.assign === 'finalize' && doc.status !== 'draft' && isDraftPlaceholder(doc.number)) {
             try {
               const issued = await issue(req, doc, doc.issuedAt)
@@ -1445,7 +1474,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           return doc
         },
       ] satisfies CollectionAfterChangeHook<Invoice>[],
-      afterOperation: [answerWithStoredUpdatedAt(invoicesSlug)],
+      afterOperation: [answerWithStoredDocument(invoicesSlug)],
       beforeChange: [
         async ({ data, operation, req, originalDoc }) => {
           if (operation === 'update' && originalDoc) {
@@ -1661,23 +1690,17 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // when the update comes to read another one (see `refuseStaleStatus`).
           const updated = args as { data?: { status?: unknown }; id?: number | string }
           if (operation === 'update' && updated.id !== undefined) {
-            const starts = statusAtStart.get(req) ?? new Map<string, unknown>()
+            const starts = statusAtStart.get(req) ?? new Map<string, { committed: boolean; status: unknown }>()
             statusAtStart.set(req, starts)
             // What an earlier update of this invoice in the same request noted says nothing
             // about this one.
             starts.delete(String(updated.id))
             if (typeof updated.data?.status === 'string') {
               // An id that matches no invoice is Payload's to report, when it reads the invoice.
-              const stored = await req.payload.db
-                .findOne<{ id: number | string; status?: unknown }>({
-                  collection: invoicesSlug,
-                  req,
-                  select: { status: true },
-                  where: { id: { equals: updated.id } },
-                })
-                .catch(() => null)
-              if (stored) {
-                starts.set(String(updated.id), stored.status)
+              const committed = req.payload.db.name === 'mongoose' && (await getTransactionID(req.payload, req)) !== undefined
+              const stored = await readStatus(req, updated.id, committed)
+              if (stored !== undefined) {
+                starts.set(String(updated.id), { committed, status: stored })
               }
             }
           }

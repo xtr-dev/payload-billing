@@ -227,10 +227,14 @@ its update.
 A request that only saves something else on the draft at that moment (a note, a line) does not
 undo the finalizing. An update writes `number`, `issuedAt`, `status`, `paidAt` and `payment`
 only when it changes them, so the slower request cannot put back the placeholder, the empty
-date or `draft` that it read before the invoice was issued. Its answer is not always the
-invoice as it is stored: a save that overlapped a payment answered with `status: 'open'` in
-about half of the measured rounds on Postgres and SQLite while `paid` was stored. Read the
-invoice again when you need its status after such a save.
+date or `draft` that it read before the invoice was issued. A save answers with the invoice
+as its own write left it. When something wrote the invoice again before the answer was put
+together (a hook of yours, or a payment), the save answers with the invoice as it is stored
+then. A payment that is stored after that is not in the answer: such a save can answer
+`status: 'open'` for an invoice that is `paid` a moment later, and the next save made from
+that answer is refused with the 409 described under
+[A form saved after the payment](#a-form-saved-after-the-payment). Read the invoice again when
+you need its status after a save that may have overlapped a payment.
 
 If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): on
 Postgres the number goes back to the series with everything else. Without transactions the
@@ -325,12 +329,13 @@ would leave a collected payment on an invoice that says `open`.
   the invoice back or sideways: to `open` or `void` when a payment has just marked it `paid`.
   It goes through when it takes the invoice further (a draft that was opened in the meantime
   can still be marked paid) or asks for the status the invoice already got.
-- The same holds for a save that was sent before the payment and got to read the invoice only
-  after it (on SQLite a request waits while another server process writes): an update of one
-  invoice that began before the invoice was last changed may take it further, not back or
-  sideways. The two moments are compared as the servers' clocks give them. With several
-  servers whose clocks differ, a status change made right after another change can get the 409
-  as well; sent again, it goes through.
+- The same holds for an update that was on its way before the payment and got to read the
+  invoice only after it (it waited in a hook of yours that runs before the read, or for the
+  database). An update of one invoice that sets a status notes the status that is stored when
+  it begins. When the invoice has another status by the time the update reads it, the update
+  may take it further, not back or sideways. Both are readings of the stored invoice; the
+  servers' clocks play no part, so servers whose clocks differ do not refuse each other's
+  status changes.
 - The plugin's own update of the invoice after a payment reads the invoice again when it meets
   that 409, and settles it as it is then.
 
@@ -344,15 +349,30 @@ Postgres makes the second request wait for the first, and MongoDB ends one of th
 [What each database guarantees](#what-each-database-guarantees)). On SQLite and on MongoDB
 without a replica set nothing can hold the invoice between a check and a write, so a new status
 is written there with a statement of its own, after the other fields of the update, that only
-applies while the invoice still has the status the request read. Of two status changes at the
-same moment the database applies one, and the other is judged by what that one stored. Two
-things follow from that on those databases:
+applies while the invoice still has the status the request read. The same statement stores
+`paidAt` and `payment` when the update changes them, and a new `updatedAt`, so an invoice is
+never stored with the date it was paid and the status of before. Of two status changes at the
+same moment the database applies one, and the other is judged by what that one stored. That
+covers the time from an update's read of the invoice to its write. It does not cover a
+decision made before that read: the plugin decides what a payment means for the invoice on a
+read of its own, and a status stored between that read and the update's is written over (see
+"MongoDB without a replica set, a status change next to a payment" under
+[What each database guarantees](#what-each-database-guarantees)). Three things follow from the
+separate statement on those databases:
 
 - When the status change is refused with the 409, the other fields of that update have been
   stored already. There is no transaction to take them back.
 - An `afterChange` hook on a field of the invoice runs before that statement: it is given the
-  old status and finds the old one in the database. The collection's `afterChange` hooks that
-  you add get the new status.
+  old status, and the old `paidAt` and `payment`, and finds the old ones in the database. The
+  collection's `afterChange` hooks that you add get the new values.
+- When a hook of yours throws between the update's write and that statement (an `afterChange`
+  hook on a field, or a collection `afterChange` hook that `extend` placed before the
+  plugin's), the invoice keeps its old status, without the new `paidAt` and `payment`. If the
+  update was the plugin's, after a payment, the payment is stored as `succeeded` by then and
+  the failure is logged. The invoice is settled the next time the payment is said to have
+  succeeded: when the provider delivers its message again, by `syncPaymentFromProvider`, or by
+  an update of the payment that sends `status: 'succeeded'` again. Until then a `succeeded`
+  payment points at an invoice that is not `paid`.
 
 Invoices with `versions` are the exception. Payload stores a version right after the update's
 write, so the status is part of that write there, and a status change that arrives in the few
@@ -366,18 +386,34 @@ save carries the invoice as it was when the form was opened, with `status: 'open
 it, for callers of the API: REST, GraphQL, the admin panel, and the Local API with
 `overrideAccess: false`.
 
-**A save made from an older copy is refused.** When an update sends an `updatedAt` that is
-older than the invoice's stored `updatedAt`, it is answered with a 409, "This invoice was
-changed after you opened it. Reload it and make your change again", and nothing is written.
-The admin panel's edit form sends `updatedAt` with every save, so this is what an admin sees
-who saves a form that a payment has overtaken. An update that sends no `updatedAt` is not
-refused by this rule, and one that sends a newer `updatedAt` than the stored one is not either.
+**A save made from another copy is refused.** When an update sends an `updatedAt` that is not
+the invoice's stored `updatedAt`, it is answered with a 409, "This invoice was changed after
+you opened it. Reload it and make your change again", and nothing is written. The admin
+panel's edit form sends `updatedAt` with every save, so this is what an admin sees who saves a
+form that a payment has overtaken. The two are compared as moments, to the millisecond: the
+same moment written with another time zone offset is the same `updatedAt`. A value that is
+later than the stored one (a date a client made up, the present time) is refused like an
+older one. An update that sends no `updatedAt` is not refused by this rule.
+
+The comparison does not depend on the servers' clocks. Every update leaves the invoice with a
+later `updatedAt` than it had, also when the server that makes it has a clock that is behind
+(the plugin then stores the previous value plus a millisecond), so a copy from before an
+update never matches the stored value again.
 
 **`paid` is left only on purpose.** An update that takes a `paid` invoice to another status, or
 empties `paidAt` or `payment`, has to show that it was decided on the invoice as it is now: it
-sends the invoice's current `updatedAt` along. Without `updatedAt` it is refused with a 400.
-That is the case of a client of your own that sends a whole document back, or a bulk update
-(`PATCH /api/invoices?where=...`) that sets a status: neither can take a paid invoice back.
+sends the invoice's current `updatedAt` along. Without `updatedAt` it is refused with a 400,
+and with another `updatedAt` than the stored one with the 409 above. That is the case of a
+client of your own that sends a whole document back, or a bulk update
+(`PATCH /api/invoices?where=...`) that sets a status: neither takes a paid invoice back. A
+bulk update that does send an `updatedAt` changes the invoices whose stored `updatedAt` is
+exactly that value, which in practice is the one invoice it was read from, and is refused for
+the others.
+
+An invoice without a readable `updatedAt` (a MongoDB document whose field was removed by
+hand) is not refused by the first rule, whatever a save sends, and cannot leave `paid` through
+the API until it has one. Any save gives it one: save a note first, then send the `updatedAt`
+of that answer.
 
 ```ts
 // Reopen a paid invoice from your own front end: read it, then send what you read it at.
@@ -395,9 +431,9 @@ invoice as before. Code that calls the Local API with `overrideAccess: false` fo
 allow the change for one update with `context: { billingAllowStatusBack: true }`. The plugin's
 own writes after a payment or a refund are never refused by these rules.
 
-The same two rules hold for payments: a save with an older `updatedAt` gets the 409, and a
-payment that is `succeeded`, `partially_refunded` or `refunded` leaves those statuses only
-with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
+The same two rules hold for payments: a save with another `updatedAt` than the stored one
+gets the 409, and a payment that is `succeeded`, `partially_refunded` or `refunded` leaves
+those statuses, or loses its link to the invoice, only with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
 
 Restoring a version (with Payload's `versions` on) is a save of old data by definition. It is
 not refused as an older copy, but it cannot take an invoice out of `paid` for a caller of the
@@ -409,9 +445,10 @@ Payload's duplicate (the admin panel's "Duplicate", `payload.duplicate`,
 `POST /api/invoices/:id/duplicate`) makes a new invoice from the lines and the customer of the
 original. The copy does not take over the original's number, status, `issuedAt`, `dueDate`,
 `paidAt` or `payment`: it is a draft with the next number of the series (or a placeholder with
-`assign: 'finalize'`), dated when it is created. A `status` sent in the body of the duplicate
-request is applied to the copy: `POST /api/invoices/:id/duplicate` with `{ "status": "paid" }`
-stores a paid copy with a number.
+`assign: 'finalize'`), dated when it is created. A `status` sent along with the duplicate
+(`POST /api/invoices/:id/duplicate` with `{ "status": "paid" }`, or `data` of
+`payload.duplicate`) is ignored: the copy is a draft all the same. Change its status with an
+update of the copy.
 
 ### Edit many
 

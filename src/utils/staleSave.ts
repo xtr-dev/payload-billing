@@ -168,28 +168,32 @@ export const keepUpdatedAtMoving =
   }
 
 /**
- * A collection `afterOperation` hook that puts the stored `updatedAt` into what a create or an
- * update answers with.
+ * A collection `afterOperation` hook that makes a create or an update answer with the document
+ * as it is stored when every hook has run, when that is no longer the document Payload wrote.
  *
  * The answer of a save is what the admin panel's form holds from then on, and it sends that
  * `updatedAt` with the next save. Payload answers with the document as its own write left it.
  * A hook that writes the same document after that (a host's `afterChange` hook that stores a
  * computed value or a sync marker) moves the stored `updatedAt` on, and the form's next save
- * would be refused as made from an older copy, although nobody else touched the document.
- * This hook runs after every `afterChange` hook, reads the `updatedAt` that is stored then,
- * inside the request's transaction where there is one, and answers with it.
+ * would be refused as made from an older copy, although nobody else touched the document:
+ * every save after the first, until the page is reloaded.
  *
- * A read that fails leaves the answer as it is: the save itself has succeeded.
+ * So the stored `updatedAt` is read here, inside the request's transaction where there is one.
+ * When it is the one Payload answered with, which is the usual case, nothing else happens.
+ * Otherwise the document is read again as a whole, the way the caller would read it, and that
+ * is the answer. The whole document and not only its `updatedAt`: the later write can also be
+ * another request's (a payment that marked the invoice paid a moment after this save wrote),
+ * and an answer that paired the old status with the new `updatedAt` would let the form put
+ * that old status back as if it had been decided on the invoice as it is now.
+ *
+ * When the second read fails or the caller may not read the document, the answer stays as it
+ * is: the save itself has succeeded.
  */
-export const answerWithStoredUpdatedAt =
+export const answerWithStoredDocument =
   (collection: CollectionSlug): CollectionAfterOperationHook =>
-  async ({ operation, req, result }) => {
-    const answered: unknown[] =
-      operation === 'create' || operation === 'updateByID'
-        ? [result]
-        : operation === 'update'
-          ? ((result as { docs?: unknown[] } | null)?.docs ?? [])
-          : []
+  async ({ args, operation, req, result }) => {
+    const single = operation === 'create' || operation === 'updateByID'
+    const answered: unknown[] = single ? [result] : operation === 'update' ? ((result as { docs?: unknown[] } | null)?.docs ?? []) : []
     const documents = answered.filter(
       (doc): doc is { id: number | string; updatedAt: unknown } =>
         typeof doc === 'object' && doc !== null && 'id' in doc && 'updatedAt' in doc,
@@ -197,6 +201,8 @@ export const answerWithStoredUpdatedAt =
     if (documents.length === 0) {
       return result
     }
+    const read = args as { depth?: number; overrideAccess?: boolean; populate?: never; select?: never; showHiddenFields?: boolean }
+    let replaced = result
     try {
       const { docs: stored } = await req.payload.db.find({
         collection,
@@ -206,15 +212,36 @@ export const answerWithStoredUpdatedAt =
         select: { updatedAt: true },
         where: { id: { in: documents.map((doc) => doc.id) } },
       })
-      const storedAt = new Map(stored.map((doc) => [String(doc.id), (doc as Record<string, unknown>).updatedAt]))
+      const storedAt = new Map(stored.map((doc) => [String(doc.id), moment((doc as Record<string, unknown>).updatedAt)]))
       for (const doc of documents) {
         const updatedAt = storedAt.get(String(doc.id))
-        if (!Number.isNaN(moment(updatedAt)) && moment(updatedAt) !== moment(doc.updatedAt)) {
-          doc.updatedAt = new Date(moment(updatedAt)).toISOString()
+        if (updatedAt === undefined || Number.isNaN(updatedAt) || updatedAt === moment(doc.updatedAt)) {
+          continue
+        }
+        const current: unknown = await req.payload.findByID({
+          id: doc.id,
+          collection,
+          depth: read.depth,
+          disableErrors: true,
+          overrideAccess: read.overrideAccess === true,
+          populate: read.populate,
+          req,
+          select: read.select,
+          showHiddenFields: read.showHiddenFields,
+          user: req.user,
+        })
+        if (!current || typeof current !== 'object') {
+          continue
+        }
+        if (single) {
+          replaced = current as typeof result
+        } else {
+          const docs = (result as { docs: unknown[] }).docs
+          docs[docs.indexOf(doc)] = current
         }
       }
     } catch {
-      // The answer keeps the `updatedAt` of the operation's own write.
+      // The answer stays the document of the operation's own write.
     }
-    return result
+    return replaced
   }

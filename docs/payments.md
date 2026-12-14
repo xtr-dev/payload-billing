@@ -96,12 +96,22 @@ An admin who has a payment's form open while the provider reports that the payme
 holds a form with `status: 'pending'` in it. Saving it does not set the payment back, for
 callers of the API (REST, GraphQL, the admin panel, the Local API with `overrideAccess: false`):
 
-- An update that sends an `updatedAt` older than the stored one is refused with a 409, "This
-  payment was changed after you opened it. Reload it and make your change again". The admin
-  panel's form sends `updatedAt` with every save.
+- An update that sends another `updatedAt` than the stored one, older or later, is refused
+  with a 409, "This payment was changed after you opened it. Reload it and make your change
+  again". The admin panel's form sends `updatedAt` with every save.
 - A payment that is `succeeded`, `partially_refunded` or `refunded` is set to a status outside
-  those three only by an update that sends the payment's current `updatedAt`. Without it the
-  update is refused with a 400. A bulk update cannot do it.
+  those three, or has its `invoice` emptied, only by an update that sends the payment's
+  current `updatedAt`. Without it the update is refused with a 400. A bulk update that sets a
+  status without `updatedAt` cannot do it; one that sends an `updatedAt` changes only a payment
+  whose stored `updatedAt` is exactly that value.
+
+An update of a payment that sends `status: 'succeeded'` looks at the payment's invoice also
+when the payment already had that status, and marks the invoice paid when it is not (and the
+payment covers it). That is what settles an invoice whose update failed when the payment
+first succeeded, on a database without transactions. It also means that an invoice you set
+back to `open` by hand becomes `paid` again when its `succeeded` payment is saved with its
+status, as it does when the provider delivers its message again. A save of the payment that
+does not send `status` leaves the invoice alone.
 
 Your own code through the Local API is not held to this, and neither are the plugin's own
 writes. With `overrideAccess: false`, pass `context: { billingAllowStatusBack: true }` to allow

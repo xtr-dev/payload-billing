@@ -338,6 +338,20 @@ To use it, add `pdfmake` (0.3.14 or newer) to your project and set the option, w
 `read` access, so check that access first. See
 [Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md).
 
+Invoices that 0.16.0 stored, and what their PDF does:
+
+| Stored invoice | Its PDF |
+|---|---|
+| `taxAmount: null`, which 0.16.0 stored for a create or update with `taxAmount: null` | Rendered, as an invoice without tax: no tax row, and the total is the stored `amount`. The first update of the invoice stores `0`, see the table under "Stricter figures" above |
+| A fraction in `subtotal`, `taxAmount`, `discountAmount`, `amount`, a line's `unitAmount` or `totalAmount` | 422, `"subtotal" is 100.2, which is not a whole number of the currency's smallest unit`. Rounded one by one such figures do not add up on paper (`€1.00 + €0.00 = €1.01`), and the plugin does not choose which one to change. Correct the invoice and its PDF is rendered; the query above finds these invoices |
+| A fractional `quantity` with whole amounts | Rendered, with the quantity as stored, up to four decimals |
+| `amount` or `subtotal` empty (`null`) | 422, `"amount" is empty (null) in the stored invoice` |
+| `taxAmount` or `discountAmount` that is not a number (`NaN`), see "Invoices with a figure that is not a number" above | 422, `"taxAmount" is NaN (not a number), and the PDF needs a number there`, until the first update of the invoice or the upgrade step `repairUnreadableInvoiceFigures` has stored 0 there |
+| A negative `taxAmount` | Rendered as stored |
+
+A field that the requesting user may not read is reported differently from an empty one, as
+`"taxAmount" is missing`, so that the two can be told apart in your logs.
+
 Everything for PDFs is exported from `@xtr-dev/payload-billing/pdf`, and only that entry point's
 types use pdfmake's. Install `@types/pdfmake` as a dev dependency when you import it. A project
 that does not use the PDFs needs neither package, also with `skipLibCheck: false`.

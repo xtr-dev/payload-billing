@@ -10,6 +10,7 @@ import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
+import { writeDocumentFields } from '../utils/sequence'
 import { isRetryableTransactionError, TRANSIENT_RETRY_DELAYS_MS, waitBeforeRetry } from '../utils/transientError'
 
 type RefundStatus = Refund['status']
@@ -529,9 +530,10 @@ const MAX_STATUS_ROUNDS = 5
  *   open or committed after the second one's snapshot was taken. The caller runs the request
  *   again (`storeRefundOutcome` does), and that run reads both refunds.
  *
- * The write goes straight to the database adapter, so no hook of the payments collection runs,
- * and it only sets `updatedAt`: any other field could put back a value that another request
- * changed since this one read the payment.
+ * The write goes straight to the database, so no hook of the payments collection runs, and it
+ * only sets `updatedAt`: any other field could put back a value that another request changed
+ * since this one read the payment (see `writeDocumentFields` for how that is kept to the one
+ * field on every Payload version).
  *
  * A failed write has broken the transaction on the database's side (MongoDB aborts it on a
  * write conflict, Postgres refuses every further statement), so it is rolled back and taken
@@ -546,12 +548,10 @@ async function lockPaymentForRefundStatus(
   transactionID: number | string,
 ): Promise<void> {
   try {
-    await payload.db.updateOne({
+    await writeDocumentFields(payload, req, {
       id: toPayloadId(id),
       collection: paymentsSlug,
-      data: { updatedAt: new Date().toISOString() },
-      req,
-      returning: false,
+      dates: { updatedAt: new Date().toISOString() },
     })
   } catch (error) {
     try {

@@ -475,6 +475,12 @@ own at these levels, see
 [What each database guarantees](./invoices.md#what-each-database-guarantees). The default level
 needs no retries for either.
 
+Use `serializable` only with Payload 3.95 or newer. At that level Postgres can also refuse a
+transaction at the moment it is committed, and Payload's Postgres adapter before 3.95 does not
+pass that failure on: the operation returns its document as if it was stored. `refundPayment`
+then looks for a refund that was never written and throws `NotFound`. `repeatable read` and the
+default level are not affected, because there Postgres refuses at a statement, not at the commit.
+
 ## Write conflicts on MongoDB
 
 On a MongoDB replica set, two requests that write the same payment or refund at the same moment

@@ -1,6 +1,7 @@
 import type { CollectionAfterChangeHook, CollectionAfterOperationHook, CollectionBeforeOperationHook, CollectionSlug, FieldHook } from 'payload'
 
 import { refusal } from './refusal'
+import { writeDocumentFields } from './sequence'
 
 /**
  * The context key with which the host's own code, calling the Local API with
@@ -162,7 +163,7 @@ export const keepUpdatedAtMoving =
       return doc
     }
     const updatedAt = new Date(before + 1).toISOString()
-    await req.payload.db.updateOne({ id: document.id as number | string, collection, data: { updatedAt }, req, returning: false })
+    await writeDocumentFields(req.payload, req, { id: document.id as number | string, collection, dates: { updatedAt } })
     document.updatedAt = updatedAt
     return doc
   }

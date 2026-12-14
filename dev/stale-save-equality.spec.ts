@@ -202,7 +202,9 @@ describe('an updatedAt the document does not have', () => {
   test('the Local API with overrideAccess: false is held to the same', async () => {
     const { invoice, payment } = await openInvoiceWithPayment()
     await succeed(payment)
-    const user = (await payload.find({ collection: 'users', limit: 1 })).docs[0]
+    // With the collection the user signed in to, which the plugin's access rules read and which
+    // the oldest supported Payload (3.37) leaves out of a document that was read with `find`.
+    const user = { ...(await payload.find({ collection: 'users', limit: 1 })).docs[0], collection: 'users' as const }
 
     await expect(
       payload.update({ id: invoice.id, collection: 'invoices', data: { status: 'open', updatedAt: '2099-01-01T00:00:00.000Z' } as never, overrideAccess: false, user }),

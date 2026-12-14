@@ -25,12 +25,16 @@ afterAll(async () => {
   await Promise.all(instances.map((instance) => instance.db.destroy?.()))
 })
 
-const configWith = (database: string, lockTotals: NonNullable<BillingPluginConfig['invoices']>['lockTotals']) =>
+const configWith = (
+  database: string,
+  lockTotals: NonNullable<BillingPluginConfig['invoices']>['lockTotals'],
+  invoiceNumbers?: BillingPluginConfig['invoiceNumbers'],
+) =>
   buildConfig({
     collections: [],
     db: testDatabaseAdapter({ name: database }),
     email: testEmailAdapter,
-    plugins: [billingPlugin({ invoices: { lockTotals }, providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ invoiceNumbers, invoices: { lockTotals }, providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })
@@ -244,6 +248,38 @@ describe("lockTotals: 'issued'", () => {
     expect(edited.status).toBe(200)
   })
 
+  test('an issued invoice stored by 0.16.0 can still get notes and a status, and keeps the figures it was stored with', async () => {
+    // Written without the hooks, as 0.16.0 stored invoices: no tax fields, no date of issue,
+    // and a total that was typed in and is not what the lines add up to.
+    const legacy = (await payload.db.create({
+      collection: 'invoices',
+      data: {
+        amount: 1210,
+        billingAddress: invoiceData.billingAddress,
+        currency: 'EUR',
+        customerInfo: invoiceData.customerInfo,
+        items: [{ id: '6750a0a0a0a0a0a0a0a0b001', description: 'Old work', quantity: 1, totalAmount: 1000, unitAmount: 1000 }],
+        number: `INV-17000000${Date.now() % 100000}`,
+        status: 'open',
+        subtotal: 1000,
+        taxAmount: 210,
+      },
+    })) as Doc
+    const before = figures(await stored(legacy.id))
+
+    const notes = await rest('PATCH', `/invoices/${legacy.id}`, { notes: 'Reminder sent' })
+    expect(notes.body.errors).toBeUndefined()
+    const whole = (await rest('GET', `/invoices/${legacy.id}?depth=0`)).body
+    const saved = await rest('PATCH', `/invoices/${legacy.id}`, { ...whole, status: 'paid' })
+    expect(saved.body.errors).toBeUndefined()
+
+    const after = await stored(legacy.id)
+    expect(figures(after)).toEqual(before)
+    expect(after).toMatchObject({ notes: 'Reminder sent', status: 'paid' })
+    const changed = await rest('PATCH', `/invoices/${legacy.id}`, { taxAmount: 0 })
+    expect(changed.status).toBe(400)
+  })
+
   test('a payment that succeeds still marks its issued invoice paid, and a refund is still recorded', async () => {
     const issued = await invoice('open')
     const amount = (await stored(issued.id)).amount as number
@@ -303,6 +339,25 @@ describe("lockTotals: 'paid'", () => {
 })
 
 describe('the lockTotals option', () => {
+  test("covers the number where callers may otherwise type one (invoiceNumbers: 'timestamp')", async () => {
+    const payload = await getPayload({ config: configWith('lock-timestamp', 'issued', 'timestamp'), key: 'lock-timestamp' })
+    instances.push(payload)
+    const user = await payload.create({
+      collection: 'users',
+      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password' } as never,
+    })
+    const asUser = { overrideAccess: false as const, user: { ...user, collection: 'users' } as never }
+    const draft = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'draft' } as never })) as unknown as Doc
+    const issued = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'open' } as never })) as unknown as Doc
+
+    const renamed = (await payload.update({ id: draft.id, collection: 'invoices', data: { number: 'A-1' } as never, ...asUser })) as unknown as Doc
+    expect(renamed.number).toBe('A-1')
+    await expect(
+      payload.update({ id: issued.id, collection: 'invoices', data: { number: 'A-2' } as never, ...asUser }),
+    ).rejects.toMatchObject({ message: expect.stringContaining('number cannot be changed'), status: 400 })
+    expect(((await payload.findByID({ id: issued.id, collection: 'invoices' })) as unknown as Doc).number).toBe(issued.number)
+  })
+
   test('is off unless set, and a value that is none of the three stops Payload at startup', async () => {
     const off = await getPayload({ config: configWith('lock-off', undefined), key: 'lock-off' })
     instances.push(off)

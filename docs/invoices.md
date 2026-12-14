@@ -393,7 +393,9 @@ to it either: the Local API overrides access by default, so a script or a hook o
 correct a locked invoice or set it back to `draft`. A draft is never locked, and a copy made
 with Payload's duplicate is a new draft.
 
-The lock does not stop an invoice from being deleted; see
+Two things the lock does not cover. Restoring an older version, if you turned on Payload's
+`versions` for the collection, puts back whatever that version held. And the lock does not stop
+an invoice from being deleted; see
 [What a series without gaps needs](#what-a-series-without-gaps-needs) for an access rule that
 does.
 

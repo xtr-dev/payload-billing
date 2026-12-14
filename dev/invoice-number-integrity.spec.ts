@@ -41,7 +41,15 @@ interface StartArgs {
 const start = async ({ database, extend, instance = 'a', invoiceNumbers, mongodb, withTestProvider }: StartArgs): Promise<Payload> => {
   const config = await buildConfig({
     collections: [],
-    db: testDatabaseAdapter({ name: database, ...(mongodb ? { mongodb } : {}) }),
+    db: testDatabaseAdapter({
+      name: database,
+      ...(mongodb ? { mongodb } : {}),
+      // This file starts some twenty-five instances and keeps them until it ends. Each has a
+      // pool of up to ten connections, which node-postgres keeps open for ten seconds after
+      // use: together with the other spec files that reached the server's limit of 100
+      // connections. Closing an idle connection after a second keeps the count low.
+      postgres: { pool: { idleTimeoutMillis: 1000 } },
+    }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [

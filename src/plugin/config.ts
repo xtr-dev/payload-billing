@@ -259,6 +259,20 @@ export interface BillingPluginConfig {
    */
   invoiceNumbers?: 'timestamp' | InvoiceNumberConfig
   /**
+   * Rules for the invoices collection.
+   */
+  invoices?: {
+    /**
+     * Keep the figures of an invoice as they are once it is issued (`'issued'`: any status but
+     * `draft`) or paid (`'paid'`). Off unless set. A locked invoice refuses, from REST,
+     * GraphQL and the admin panel, a change to its lines, discount, tax, currency, customer
+     * details and number, and a status that would unlock it again. Status changes that keep
+     * it locked, notes, the due date, the linked payment and `metadata` stay editable, and
+     * your own code (the Local API, which overrides access by default) can still correct one.
+     */
+    lockTotals?: 'issued' | 'paid' | false
+  }
+  /**
    * Invoices as PDF files. Off unless set. `true` or an object adds
    * `GET /api/<invoices slug>/:id/pdf` and makes `renderInvoicePdf` work; the object sets the
    * seller's details, labels, locale, colours, hooks or a template of your own. Needs the

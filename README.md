@@ -671,6 +671,9 @@ options, the hook with examples, fonts for other scripts and what was not tested
   yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - At most 1000 refunds per payment are counted when a refund is checked against the payment's
   amount.
+- **An issued or paid invoice can be edited by everyone who may update invoices**, lines and
+  totals included, unless you set `invoices: { lockTotals: 'issued' }` (or `'paid'`). See
+  [Locking issued invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#locking-issued-invoices).
 - Invoice numbers are unique and consecutive, but a create that fails after its number was
   drawn uses the number up on MongoDB and on SQLite without transactions. On Postgres the
   number is given back. See

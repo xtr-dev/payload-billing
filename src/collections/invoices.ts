@@ -37,6 +37,7 @@ import {
   takeMarker,
 } from '../utils/sequence'
 import { wait } from '../utils/transientError'
+import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
 import { refuseNumberText } from '../utils/numberText'
@@ -186,6 +187,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
 
   // `null` for `invoiceNumbers: 'timestamp'`, the numbers that need no counter.
   const numbering = resolveInvoiceNumbering(pluginConfig.invoiceNumbers)
+  const lockTotals = resolveLockTotals(pluginConfig.invoices?.lockTotals)
 
   // Throws on an `invoicePdf` time zone, locale or limit that cannot work, so that Payload
   // stops at startup and not at the first PDF a customer asks for.
@@ -1006,6 +1008,30 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             (data.status ?? originalDoc.status) !== 'draft'
           ) {
             throw refusal('An issued invoice keeps its date of issue; it can be changed, not removed', { path: 'issuedAt' })
+          }
+
+          // A locked invoice (`invoices.lockTotals`) keeps its figures, its addressee and its
+          // number for callers of the API. `data` is the whole invoice here, after the totals
+          // were calculated again from what the request sent, so it is compared with the
+          // stored invoice field by field: a save that sends every field back unchanged, as
+          // the admin panel does, passes. The host's own code is not held to the lock.
+          if (operation === 'update' && apiCaller && originalDoc && isLockedStatus(originalDoc.status, lockTotals)) {
+            const lockedAs = originalDoc.status
+            const changed = changedLockedField(originalDoc as unknown as Record<string, unknown>, data as Record<string, unknown>)
+            if (changed) {
+              throw refusal(
+                `${changed} cannot be changed: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
+                { path: changed },
+              )
+            }
+            // A status that is not locked would open the invoice for the changes refused
+            // above, in the next request.
+            if (!isLockedStatus(data.status ?? lockedAs, lockTotals)) {
+              throw refusal(
+                `The status cannot be set to ${String(data.status)}: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
+                { path: 'status' },
+              )
+            }
           }
 
           if (operation === 'create') {

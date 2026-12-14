@@ -6,8 +6,10 @@
 // counts per database and the tests assert exact numbers.
 import type { CollectionConfig, Payload } from 'payload'
 
+import { createRequire } from 'node:module'
+
 import { testAdapterName, testDatabaseAdapter, testUsesTransactions } from '@xtr-dev/payload-tx/testing'
-import { buildConfig, getPayload } from 'payload'
+import { buildConfig, createLocalReq, getPayload } from 'payload'
 import { afterAll, describe, expect, test } from 'vitest'
 
 import type { BillingPluginConfig } from '../src/plugin/config'
@@ -15,7 +17,7 @@ import type { BillingPluginConfig } from '../src/plugin/config'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { invoiceNumberSteps, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
-import { sqlLockWait } from '../src/utils/sequence'
+import { releaseMarker, sqlLockWait, takeMarker } from '../src/utils/sequence'
 import { writeConflictAnswer } from '../src/utils/transientError'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
@@ -319,12 +321,13 @@ describe('what a caller of the API may do to a number and a date of issue', () =
     const issued = await create(payload, { status: 'open' })
     const before = await counters(payload)
 
-    // In the form of a placeholder, written by the host's own code: stored like any number.
-    expect((await update(payload, issued.id, { number: 'DRAFT-0-000' })).number).toBe('DRAFT-0-000')
-    expect((await update(payload, issued.id, { notes: 'saved again' })).number).toBe('DRAFT-0-000')
-    expect((await update(payload, issued.id, { status: 'paid' })).number).toBe('DRAFT-0-000')
-    const created = await create(payload, { number: 'DRAFT-1-001', status: 'open' })
-    expect((await update(payload, created.id, { notes: 'saved again' })).number).toBe('DRAFT-1-001')
+    // The host's own code renumbers it: stored like any number, and kept from then on.
+    expect((await update(payload, issued.id, { number: 'CUSTOM-7' })).number).toBe('CUSTOM-7')
+    expect((await update(payload, issued.id, { notes: 'saved again' })).number).toBe('CUSTOM-7')
+    expect((await update(payload, issued.id, { status: 'paid' })).number).toBe('CUSTOM-7')
+    // A draft's placeholder is the one thing that cannot be written over a number without
+    // saying so: it is what a document read before the invoice was issued carries.
+    await expect(update(payload, issued.id, { number: 'DRAFT-1700000000000-000' })).rejects.toMatchObject({ status: 409 })
 
     expect(await counters(payload)).toEqual(before)
   })
@@ -372,41 +375,40 @@ describe('what a caller of the API may do to a number and a date of issue', () =
   })
 })
 
-describe.runIf(testAdapterName() === 'sqlite')('SQLite: a server process that finds its file locked by another process', () => {
-  test('refuses that create and every later one with a 503 that names the cause, and logs it once', async () => {
+describe.runIf(testAdapterName() === 'sqlite')('SQLite: another program holds the file while an invoice is created', () => {
+  test('that create is answered 503 with the reason, and the next one succeeds', async () => {
     const payload = await start({ database: 'integrity-sqlite-locked' })
-    await create(payload)
+    const first = await create(payload)
 
-    // What the adapter reports when a second process holds the file: the statement that draws
-    // the number fails once.
-    const db = payload.db as unknown as { execute: (args: { raw?: string }) => Promise<unknown> }
-    const execute = db.execute
-    let failed = false
-    db.execute = (args) => {
-      if (!failed && args.raw?.includes('ON CONFLICT ("key")')) {
-        failed = true
-        return Promise.reject(Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }) }))
+    // What a backup, a dump or a reporting query does: a second connection that holds a read
+    // transaction on the file. SQLite lets nobody commit a write while it is open.
+    // The client library is the SQLite adapter's dependency, not this package's, so it is
+    // loaded from where the adapter finds it.
+    const fromAdapter = createRequire(createRequire(import.meta.url).resolve('@payloadcms/db-sqlite'))
+    const { createClient } = fromAdapter('@libsql/client') as {
+      createClient: (config: { url: string }) => {
+        close: () => void
+        transaction: (mode: 'read') => Promise<{ close: () => void; execute: (sql: string) => Promise<unknown> }>
       }
-      return execute.call(db, args)
     }
-    const logged: string[] = []
-    const error = payload.logger.error.bind(payload.logger)
-    payload.logger.error = ((...args: unknown[]) => {
-      logged.push(String(args[0]))
-      return (error as (...all: unknown[]) => void)(...args)
-    }) as typeof payload.logger.error
+    const url = (payload.db as unknown as { clientConfig: { url: string } }).clientConfig.url
+    const other = createClient({ url })
+    const reading = await other.transaction('read')
+    await reading.execute('SELECT count(*) FROM invoices')
+    let refused: unknown
     try {
-      await expect(create(payload)).rejects.toMatchObject({ message: expect.stringContaining('locked by another process'), status: 503 })
-      await expect(create(payload)).rejects.toMatchObject({ status: 503 })
-      await expect(create(payload, { status: 'open' })).rejects.toMatchObject({ status: 503 })
+      refused = await create(payload).catch((error: unknown) => error)
     } finally {
-      db.execute = execute
-      payload.logger.error = error as typeof payload.logger.error
+      reading.close()
+      other.close()
     }
 
-    expect(logged.filter((line) => line.includes('locked by another process'))).toHaveLength(1)
-    // Other work is not refused: the process still reads and edits what is stored.
-    expect((await payload.find({ collection: 'invoices' })).totalDocs).toBe(1)
+    expect(refused).toMatchObject({ message: expect.stringContaining('locked by another program'), status: 503 })
+    // Nothing latches: the server numbers the next invoice as if nothing had happened, and
+    // the refused request used no number.
+    const next = await create(payload)
+    expect(sequenceOf(next.number)).toBe(sequenceOf(first.number) + 1)
+    expect((await payload.find({ collection: 'invoices' })).totalDocs).toBe(2)
   })
 })
 
@@ -640,11 +642,16 @@ describe('an update that overlaps the finalizing of the same draft', () => {
     for (const number of answered) {
       expect(number).toBe(numbered(next))
     }
-    // On MongoDB with transactions one of the two is refused and can be sent again; which
-    // one depends on which reached the draft first.
-    expect(refused.map((error) => error.status)).toEqual(mongoWithTransactions ? [409] : [])
+    // Postgres makes the second request wait for the first, and it then marks the open
+    // invoice paid. Elsewhere one of the two is refused and can be sent again: on MongoDB
+    // with transactions whichever reached the draft second, without transactions the slow
+    // one, whose `open` would otherwise be written over the `paid` stored in the meantime.
+    expect(refused.map((error) => error.status)).toEqual(testAdapterName() === 'postgres' ? [] : [409])
     const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
     expect(stored.number).toBe(numbered(next))
+    if (!mongoWithTransactions) {
+      expect(stored.status).toBe('paid')
+    }
     expect(await counters(payload)).toEqual({ [`invoice:${year}`]: next })
   })
 
@@ -680,6 +687,64 @@ describe('a request that MongoDB ended because another wrote the same invoice', 
     expect(writeConflictAnswer(new Error('a hook of the host failed'))).toBeUndefined()
     // A refusal of the plugin that kept the label so that callers can retry has its own status.
     expect(writeConflictAnswer(Object.assign(conflict, { status: 409 }))).toBeUndefined()
+  })
+})
+
+describe.runIf(testAdapterName() === 'mongodb')('MongoDB: a draft that cannot be finalized right now', () => {
+  let payload: Payload
+
+  test.runIf(mongoWithTransactions)('costs no number while another transaction holds the invoice, and gets the next one afterwards', async () => {
+    payload = await start({ database: 'integrity-mongo-held', invoiceNumbers: { assign: 'finalize' } })
+    const draft = await create(payload)
+    await create(payload, { status: 'open' })
+    const before = await counters(payload)
+
+    // What a server that stopped in the middle of an update leaves behind until MongoDB ends
+    // its transaction: a write on the invoice that is neither committed nor undone.
+    const db = payload.db as unknown as {
+      collections: Record<string, { collection: { updateOne: (filter: object, update: object, options: object) => Promise<unknown> } }>
+      connection: { startSession: () => Promise<{ abortTransaction: () => Promise<void>; endSession: () => Promise<void>; startTransaction: () => void }> }
+    }
+    const session = await db.connection.startSession()
+    session.startTransaction()
+    await db.collections.invoices!.collection.updateOne({ number: draft.number }, { $set: { notes: 'held by a request that never ends' } }, { session })
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const refused = await update(payload, draft.id, { status: 'open' }).catch((error: unknown) => error as { status?: number })
+        expect([409, 503]).toContain((refused as { status?: number }).status)
+      }
+      expect(await counters(payload)).toEqual(before)
+    } finally {
+      await session.abortTransaction()
+      await session.endSession()
+    }
+
+    const finalized = await update(payload, draft.id, { status: 'open' })
+    expect(sequenceOf(finalized.number)).toBe(before[`invoice:${year}`]! + 1)
+  })
+
+  test("a marker's age is judged by the database's clock, not by the clock of the server that asks", async () => {
+    payload ??= await start({ database: 'integrity-mongo-held', invoiceNumbers: { assign: 'finalize' } })
+    const req = await createLocalReq({}, payload)
+    const marker = { collection: 'billing-sequences', key: `finalizing:test:${Date.now()}` }
+    expect(await takeMarker(req, { ...marker, staleAfterMs: 60_000 })).toBe(true)
+
+    // A second server whose clock is a minute and a half ahead: the marker is a moment old,
+    // whatever that server's clock says.
+    const realNow = Date.now
+    Date.now = () => realNow() + 90_000
+    try {
+      expect(await takeMarker(req, { ...marker, staleAfterMs: 60_000 })).toBe(false)
+    } finally {
+      Date.now = realNow
+    }
+
+    // A marker that has been there for longer than its lifetime is taken over.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(await takeMarker(req, { ...marker, staleAfterMs: 200 })).toBe(true)
+    await releaseMarker(req, marker)
+    expect(await takeMarker(req, { ...marker, staleAfterMs: 60_000 })).toBe(true)
+    await releaseMarker(req, marker)
   })
 })
 

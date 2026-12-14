@@ -6,7 +6,6 @@ import type {
   CollectionConfig,
   CollectionSlug,
   Field,
-  FieldHook,
   Payload,
   PayloadRequest,
 } from 'payload'
@@ -28,15 +27,19 @@ import {
   yearInTimeZone,
 } from '../utils/invoiceNumber'
 import {
+  claimByUniqueText,
+  claimsInTransaction,
   ensureUniqueIndex,
   isUniqueViolation,
-  markerOutlastsTransaction,
-  noteLockedSqliteFile,
   releaseMarker,
   replaceUniqueText,
+  sqliteBusyAnswer,
   takeMarker,
 } from '../utils/sequence'
-import { wait } from '../utils/transientError'
+import { getTransactionID } from '@xtr-dev/payload-tx'
+import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
+import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
+import { wait, writeConflictAnswer  } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
@@ -46,7 +49,6 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
-import { writeConflictAnswer } from '../utils/transientError'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -58,67 +60,71 @@ import type { Invoice } from '../plugin/types/index'
 const clearOnDuplicate = () => null
 
 /**
- * Where `beforeOperation` notes on the request whether the operation came from a caller of the
- * API (REST, GraphQL, the admin panel, or the Local API with `overrideAccess: false`) and not
- * from the host's own code. The rules on `number` and `issuedAt` differ for the two: the
- * host's code may import invoices with any number and date, a user may not number or backdate.
+ * Whether a field hook was called for a caller of the API (REST, GraphQL, the admin panel, or
+ * the Local API with `overrideAccess: false`) and not for the host's own code. The rules on
+ * `number` and `issuedAt` differ for the two: the host's code may import invoices with any
+ * number and date, a user may not number or backdate.
  *
- * The request's context is shared by every operation that runs with that request, so an
- * operation nested in another one (a host hook that writes a second invoice with the same
- * `req`) overwrites this note. It is therefore only the fallback for {@link callers}.
+ * The rules on `number` and `issuedAt` live in `beforeValidate` field hooks, because those are
+ * the hooks Payload tells `overrideAccess`, for each operation on its own. They do not rely on
+ * a note on the request or on the data object: a request is shared by the operations nested in
+ * it (a host hook that writes a second invoice), and a host hook may hand Payload another data
+ * object than the one it was given.
  */
-const API_CALLER = 'billingInvoiceApiCaller'
+const forApiCaller = ({ overrideAccess }: { overrideAccess?: boolean }): boolean => overrideAccess !== true
 
 /**
- * Whether an operation came from a caller of the API, by the data object Payload hands to
- * that operation's hooks. Filled by a field hook, which is the one kind of hook that is told
- * `overrideAccess`, and read by the collection hooks that run later in the same operation
- * with the same object. Unlike the note in the request's context it belongs to one operation.
+ * Where the request's context keeps, per invoice id, whether an update of that invoice in
+ * this request came from a caller of the API. Read by the one rule that cannot be judged in a
+ * `beforeValidate` field hook: the lock on an issued invoice's figures, which compares the
+ * invoice as it will be stored, after every hook has run, and is checked in a `beforeChange`
+ * field hook, which Payload does not tell `overrideAccess`.
+ *
+ * The note is kept per invoice, so an operation on another invoice nested in this one (with
+ * the same request) does not touch it. And it only ever changes towards "a caller of the API":
+ * when a hook of the host updates the same invoice inside a caller's request, both updates are
+ * held to the lock. An update without a note is held to it as well.
  */
-const callers = new WeakMap<object, boolean>()
+const API_CALLER_UPDATES = 'billingInvoiceApiCallerUpdates'
+
+const noteUpdateCaller = (req: PayloadRequest, id: unknown, apiCaller: boolean): void => {
+  req.context ??= {}
+  const context = req.context as Record<string, unknown>
+  const noted = (context[API_CALLER_UPDATES] as Map<string, boolean> | undefined) ?? new Map<string, boolean>()
+  context[API_CALLER_UPDATES] = noted
+  noted.set(String(id), apiCaller || noted.get(String(id)) === true)
+}
+
+const updateIsForApiCaller = (req: PayloadRequest, id: unknown): boolean =>
+  ((req.context as Record<string, unknown> | undefined)?.[API_CALLER_UPDATES] as Map<string, boolean> | undefined)?.get(String(id)) !== false
 
 /**
- * Whether the operation that is working on `data` came from a caller of the API. A hook that
- * is called directly, outside of an operation, counts as the host's own code.
+ * The context key with which the host's own code lets an update replace an invoice's number
+ * by a draft placeholder (`context: { billingReleaseInvoiceNumber: true }`), which is refused
+ * otherwise. The number that is given up is then held by no invoice.
  */
-const isApiCaller = (req: PayloadRequest, data?: unknown): boolean =>
-  (data && typeof data === 'object' ? callers.get(data) : undefined) ??
-  (req.context as Record<string, unknown> | undefined)?.[API_CALLER] === true
+const RELEASE_NUMBER = 'billingReleaseInvoiceNumber'
+
+/**
+ * How far along an invoice is, for judging a status change that another request overtook:
+ * a draft, an issued invoice that is open, and an invoice that was settled one way or another.
+ */
+const statusStage = (status: unknown): number => (status === 'draft' ? 0 : status === 'open' ? 1 : 2)
+
+/**
+ * Whether an update may still set `wanted` on an invoice whose status another request changed
+ * from `read` to `current` after this update had read it. It may when nothing changed, when
+ * the other request stored the very status this one asks for, or when this one takes the
+ * invoice further than the other did (a draft that was opened meanwhile can still be marked
+ * paid). It may not take the invoice back (to `open` when a payment has just marked it paid)
+ * or sideways (to `void` when it has just been paid): that decision was made for an invoice
+ * that no longer looks the way the caller saw it.
+ */
+const mayStillSetStatus = (read: unknown, current: unknown, wanted: unknown): boolean =>
+  current === read || current === wanted || statusStage(wanted) > statusStage(current)
 
 /** The statuses an invoice can have, in the order the admin panel lists them. */
 const INVOICE_STATUSES = ['draft', 'open', 'paid', 'void', 'uncollectible']
-
-/** Whether two stored or sent dates name the same moment; two empty ones do too. */
-const sameMoment = (a: unknown, b: unknown): boolean => {
-  if (a === null || a === undefined || b === null || b === undefined) {
-    return (a ?? null) === (b ?? null)
-  }
-  return new Date(a as string).getTime() === new Date(b as string).getTime()
-}
-
-/**
- * A field hook that takes a value out of an update that does not change it, so that the
- * update does not write it. Used for `number`, `issuedAt` and `status`.
- *
- * Payload's update reads the document, runs the hooks and then writes every field, including
- * the ones the request did not send, with the values it read. An invoice that another request
- * issued in between (number, date and status) would get its placeholder, empty date and
- * `draft` back from a request that only meant to save a note. With the unchanged values left
- * out, the database keeps what it has for them.
- *
- * Not applied when the collection keeps drafts in versions: there Payload builds the version
- * it stores from this same data and needs every field in it.
- */
-const leaveUnchangedOut =
-  (same: (a: unknown, b: unknown) => boolean = (a, b) => a === b): FieldHook =>
-  ({ collection, field, operation, originalDoc, siblingData, value }) => {
-    const name = (field as { name?: string }).name
-    const keepsDrafts = typeof collection?.versions === 'object' && !!collection.versions.drafts
-    if (operation === 'update' && name && originalDoc && !keepsDrafts && same(value, originalDoc[name])) {
-      delete siblingData[name]
-    }
-    return undefined
-  }
 
 /**
  * How long a request that wants to finalize a draft waits for another request that is
@@ -220,17 +226,11 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     req: PayloadRequest,
     invoice: Partial<Invoice>,
     issuedAt: null | string | undefined,
-    apiCaller: boolean,
   ): Promise<{ issuedAt: string; number: string }> => {
     if (!numbering) {
       throw new Error('Invoice numbers are not drawn from a series when invoiceNumbers is "timestamp"')
     }
     const date = issuedAt ? new Date(issuedAt) : new Date()
-    if (apiCaller) {
-      // Also for a date that was stored earlier: a draft that was given a date last year and
-      // is finalized now would otherwise still join last year's series.
-      assertIssuableDate(date, numbering)
-    }
     const number = await drawInvoiceNumber(req, { date, invoice, invoicesSlug, numbering, sequencesSlug })
     if (issuedAt) {
       return { issuedAt, number }
@@ -263,21 +263,40 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
    * {@link FINALIZE_WAIT_MS} is refused with a 409. A marker left by a server that stopped
    * (not possible on SQL with transactions) is taken over after {@link FINALIZE_MARKER_LIFETIME_MS}.
    *
-   * MongoDB with transactions differs in one point. The marker is kept until the request's
-   * transaction has ended, because only then can others see the number. And a request that
-   * gets the marker after another one issued the invoice cannot answer with that number: its
-   * own transaction read the invoice before that commit, and MongoDB refuses a transaction's
-   * write to a document that changed since it started. It is refused here with a 409 that
-   * says so, before it has drawn anything.
+   * MongoDB with transactions needs no marker. The update has claimed the invoice by then
+   * (see `refuseStaleStatus`): no other request has written it since this one read it, and
+   * none can until this one's transaction ends. So the number is drawn and stored at once. A
+   * second request for the same draft was ended by MongoDB when it tried to claim the invoice,
+   * before it drew anything.
    */
   const finalize = async (
     req: PayloadRequest,
     originalDoc: Partial<Invoice>,
     data: Partial<Invoice>,
-    apiCaller: boolean,
   ): Promise<{ issuedAt?: null | string; number: string }> => {
+    // A date the request cleared in so many words means "issue it now", not the stored date.
+    const issuedAt = data.issuedAt === null ? undefined : (data.issuedAt ?? originalDoc.issuedAt)
+    const store = async (expected: string) => {
+      try {
+        const issued = await issue(req, { ...originalDoc, ...data }, issuedAt)
+        const written = await replaceUniqueText(req, { collection: invoicesSlug, expected, field: 'number', value: issued.number })
+        if (!written) {
+          throw refusal('The invoice was changed while it was being finalized. Try again.', { status: 409 })
+        }
+        return issued
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          // An invoice with an explicit number took this number while it was being drawn.
+          throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
+        }
+        throw error
+      }
+    }
+    if (await claimsInTransaction(req)) {
+      return store(originalDoc.number!)
+    }
+
     const marker = { collection: sequencesSlug, key: `finalizing:${invoicesSlug}:${String(originalDoc.id)}` }
-    const untilCommit = await markerOutlastsTransaction(req)
     const stored = async (): Promise<Partial<Invoice>> => {
       const read = (await req.payload.findByID({
         id: originalDoc.id as number | string,
@@ -285,9 +304,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         depth: 0,
         disableErrors: true,
         overrideAccess: true,
-        // Without the request where the marker outlasts the transaction: the question is what
-        // other requests have committed, and the request's own transaction does not show that.
-        ...(untilCommit ? {} : { req }),
+        req,
         trash: true,
       })) as null | Partial<Invoice>
       if (!read || typeof read.number !== 'string') {
@@ -295,8 +312,6 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       }
       return read
     }
-    // A date the request cleared in so many words means "issue it now", not the stored date.
-    const issuedAt = data.issuedAt === null ? undefined : (data.issuedAt ?? originalDoc.issuedAt)
     const deadline = Date.now() + FINALIZE_WAIT_MS
     const here = finalizingHere.get(req.payload) ?? new Map<string, Promise<void>>()
     finalizingHere.set(req.payload, here)
@@ -321,34 +336,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         if (marked) {
           const current = await stored()
           if (!isDraftPlaceholder(current.number)) {
-            if (untilCommit) {
-              throw refusal(
-                `Another request finalized this invoice at the same moment; its number is ${current.number!}.`,
-                { status: 409 },
-              )
-            }
             // Another request issued the invoice after this one had read it. Both answer
             // with the same number.
             return { issuedAt: current.issuedAt, number: current.number! }
           }
-          const issued = await issue(req, { ...originalDoc, ...data }, issuedAt, apiCaller)
-          const written = await replaceUniqueText(req, {
-            collection: invoicesSlug,
-            expected: current.number!,
-            field: 'number',
-            value: issued.number,
-          })
-          if (!written) {
-            throw refusal('The invoice was changed while it was being finalized. Try again.', { status: 409 })
-          }
-          return issued
+          return await store(current.number!)
         }
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          // An invoice with an explicit number took this number while it was being drawn.
-          throw refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
-        }
-        throw error
       } finally {
         if (marked) {
           // On SQL this fails when the database has ended the request's transaction; the
@@ -358,12 +351,96 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         here.delete(marker.key)
         done()
       }
-      // The marker is with a request of another server process (or, on MongoDB, of a
-      // transaction that has not ended yet).
+      // The marker is with a request of another server process.
       if (Date.now() > deadline) {
         throw refusal('Another request is finalizing this invoice. Try again.', { status: 409 })
       }
       await wait(50)
+    }
+  }
+
+  /** The invoice as it is stored now, read with the request (and so inside its transaction). */
+  const readStored = async (req: PayloadRequest, id: unknown): Promise<null | Partial<Invoice>> =>
+    (await req.payload.findByID({
+      id: id as number | string,
+      collection: invoicesSlug as never,
+      depth: 0,
+      disableErrors: true,
+      overrideAccess: true,
+      req,
+      trash: true,
+    })) as null | Partial<Invoice>
+
+  /** The refusal of a status change that rests on a status the invoice no longer has. */
+  const staleStatus = (current: unknown) =>
+    Object.assign(
+      refusal(
+        `The invoice was changed by another request while this one was being saved: its status is now ${String(current)}. ` +
+          'Read it again before changing its status.',
+        { path: 'status', status: 409 },
+      ),
+      { [STALE_INVOICE_STATUS]: true },
+    )
+
+  /**
+   * Called for an update that changes the status, before anything is drawn or written: makes
+   * sure the status the request read is still the stored one, and refuses the update when
+   * another request has changed it in between to something else than this one asks for.
+   *
+   * Without this the later of two overlapping requests wins whatever it carries: a form that
+   * sets a draft to `open` would undo the `paid` that a payment stored a moment earlier, and
+   * the provider, which was answered, does not report the payment again. The invoice is
+   * claimed for the request where the database can do that (see `claimByUniqueText`), so on
+   * Postgres and on a MongoDB replica set the answer holds until the request has written.
+   * Which changes are let through all the same is in `mayStillSetStatus`.
+   */
+  const refuseStaleStatus = async (req: PayloadRequest, originalDoc: Partial<Invoice>, status: unknown): Promise<void> => {
+    if (typeof originalDoc.number !== 'string' || originalDoc.number === '') {
+      return
+    }
+    let current: unknown
+    try {
+      const claimed = await claimByUniqueText(req, { collection: invoicesSlug, field: 'number', read: 'status', value: originalDoc.number })
+      // No invoice with the number this request read: another request gave it its number, or
+      // deleted it.
+      current = claimed ? claimed.read : (await readStored(req, originalDoc.id))?.status
+    } catch (error) {
+      if (!(error as { claimLost?: boolean } | null)?.claimLost) {
+        throw error
+      }
+      // MongoDB ended this request's transaction because another request wrote the invoice.
+      // For a draft that was being issued the caller is told the number it got, as soon as
+      // that request has committed it.
+      if (!isDraftPlaceholder(originalDoc.number)) {
+        throw error
+      }
+      const deadline = Date.now() + FINALIZE_WAIT_MS
+      for (;;) {
+        const seen = (await req.payload.findByID({
+          id: originalDoc.id as number | string,
+          collection: invoicesSlug as never,
+          depth: 0,
+          disableErrors: true,
+          overrideAccess: true,
+          trash: true,
+        })) as null | Partial<Invoice>
+        if (!seen) {
+          throw refusal('The invoice was deleted while it was being finalized', { status: 409 })
+        }
+        if (!isDraftPlaceholder(seen.number)) {
+          throw refusal(`Another request finalized this invoice at the same moment; its number is ${seen.number!}.`, { status: 409 })
+        }
+        if (Date.now() > deadline) {
+          throw refusal('Another request is changing this invoice. Try again.', { status: 409 })
+        }
+        await wait(50)
+      }
+    }
+    if (current === undefined || current === null) {
+      throw refusal('The invoice was deleted while it was being saved', { status: 409 })
+    }
+    if (!mayStillSetStatus(originalDoc.status, current, status)) {
+      throw staleStatus(current)
     }
   }
 
@@ -389,13 +466,102 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           ? true
           : 'Invoice number is required',
       hooks: {
-        beforeChange: [leaveUnchangedOut()],
-        // Notes who is calling, for the collection's hooks (see `callers`). `number` is the
-        // field that carries it because every invoice operation runs this field's hooks.
+        beforeChange: [
+          // A locked invoice (`invoices.lockTotals`) keeps its figures, its addressee and its
+          // number for callers of the API. Checked here because this hook runs after every
+          // hook of the collection, the host's included, and before any field hook has taken
+          // a value out of the data: `data` is the whole invoice as it would be stored, with
+          // the totals calculated again from what the request sent. It is compared with the
+          // stored invoice field by field, so a save that sends every field back unchanged,
+          // as the admin panel does, passes. The host's own code is not held to the lock.
+          ({ data, operation, originalDoc, req }) => {
+            if (
+              operation !== 'update' ||
+              !data ||
+              !originalDoc ||
+              !isLockedStatus(originalDoc.status, lockTotals) ||
+              !updateIsForApiCaller(req, originalDoc.id)
+            ) {
+              return undefined
+            }
+            const lockedAs = String(originalDoc.status)
+            const changed = changedLockedField(originalDoc as Record<string, unknown>, data as Record<string, unknown>)
+            if (changed) {
+              throw refusal(
+                `${changed} cannot be changed: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
+                { path: changed },
+              )
+            }
+            // A status that is not locked would open the invoice for the changes refused
+            // above, in the next request.
+            if (!isLockedStatus(data.status ?? lockedAs, lockTotals)) {
+              throw refusal(
+                `The status cannot be set to ${String(data.status)}: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
+                { path: 'status' },
+              )
+            }
+            return undefined
+          },
+          leaveUnchangedOut(),
+        ],
         beforeValidate: [
-          ({ data, overrideAccess }) => {
-            if (data && typeof data === 'object') {
-              callers.set(data, overrideAccess !== true)
+          (args) => {
+            const { operation, originalDoc, req, value } = args
+            if (operation === 'update' && originalDoc) {
+              // For the lock on an issued invoice's figures, see `API_CALLER_UPDATES`.
+              noteUpdateCaller(req, originalDoc.id, forApiCaller(args))
+            }
+            const stored: unknown = operation === 'update' ? originalDoc?.number : undefined
+            const hasNumber = typeof stored === 'string' && stored.trim() !== ''
+            const blank = value === null || (typeof value === 'string' && value.trim() === '')
+
+            // An invoice does not lose its number. Checked here and not only by the field's
+            // validator, because Payload skips validation when it saves a draft version: a
+            // draft save that cleared the number left an invoice that no later save could
+            // pass, the plugin's own "mark as paid" included.
+            if (hasNumber && blank) {
+              throw refusal('The number of an invoice cannot be removed', { path: 'number' })
+            }
+            if (typeof value !== 'string' || blank) {
+              return undefined
+            }
+            // With numbers from a series the number is the plugin's to give. A caller of the
+            // API cannot choose one, on a new invoice or on a stored one: a chosen number can
+            // lie anywhere in this or a later series (next year's first number, taken today),
+            // look like a number of the series without being one, or replace the number an
+            // invoice was sent out with. The host's own code can still write any number, which
+            // is how invoices from another system are imported.
+            if (numbering && forApiCaller(args) && value.trim() !== stored) {
+              throw refusal(
+                operation === 'update'
+                  ? 'The number of an invoice cannot be changed'
+                  : 'The invoice number is assigned from the series and cannot be chosen',
+                { path: 'number' },
+              )
+            }
+            // A placeholder over a number the invoice was issued with: that is a document
+            // read while the invoice was a draft and written back after it was issued. The
+            // number would be held by no invoice from then on, so it is refused for the host's
+            // code as well, unless that code says it means it.
+            if (hasNumber && !isDraftPlaceholder(stored) && isDraftPlaceholder(value.trim())) {
+              if ((req.context as Record<string, unknown> | undefined)?.[RELEASE_NUMBER] !== true) {
+                throw refusal(
+                  `The invoice has the number ${stored}; the draft placeholder ${value.trim()} cannot replace it. ` +
+                    'The data was read before the invoice was issued: read it again, or leave `number` out of the update. ' +
+                    `To give the number up on purpose, pass context: { ${RELEASE_NUMBER}: true }.`,
+                  { path: 'number', status: 409 },
+                )
+              }
+              // Only a draft has a placeholder. An invoice that gives its number up and keeps
+              // another status would be numbered again at once with `assign: 'finalize'`, and
+              // be an issued invoice without a number otherwise.
+              const status: unknown = args.siblingData?.status ?? originalDoc?.status
+              if (status !== 'draft') {
+                throw refusal(
+                  `The invoice is ${String(status)}: its number can only be replaced by a draft placeholder together with status 'draft'`,
+                  { path: 'number' },
+                )
+              }
             }
             return undefined
           },
@@ -545,7 +711,50 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       },
       defaultValue: 'draft',
       hooks: {
-        beforeChange: [leaveUnchangedOut()],
+        beforeChange: [
+          // On a database without transactions nothing keeps another request from changing
+          // the status between this update's first check (`refuseStaleStatus`, which runs
+          // before the hooks of the host) and its write. The status is read once more here,
+          // after every hook of the collection, which leaves only the moment of the write
+          // itself. With a transaction the invoice was claimed by the first check.
+          async ({ operation, originalDoc, req, value }) => {
+            if (operation !== 'update' || !originalDoc || value === undefined || value === originalDoc.status) {
+              return undefined
+            }
+            if ((await getTransactionID(req.payload, req)) !== undefined) {
+              return undefined
+            }
+            const current = (await readStored(req, originalDoc.id))?.status
+            if (current !== undefined && !mayStillSetStatus(originalDoc.status, current, value)) {
+              throw staleStatus(current)
+            }
+            return undefined
+          },
+          leaveUnchangedOut(),
+        ],
+        beforeValidate: [
+          // A caller of the API who takes a draft out of `draft` issues it with the date the
+          // draft has, or the one sent along. That date has to pass the same rule as a date
+          // sent on a create: a draft that was dated last year and is finalized now would
+          // otherwise still join last year's series. Judged before any number is drawn.
+          (args) => {
+            const { operation, originalDoc, siblingData, value } = args
+            if (numbering?.assign !== 'finalize' || operation !== 'update' || !originalDoc || !forApiCaller(args)) {
+              return undefined
+            }
+            const leavesDraft = originalDoc.status === 'draft' && typeof value === 'string' && value !== 'draft'
+            if (!leavesDraft || !isDraftPlaceholder(originalDoc.number as string | undefined)) {
+              return undefined
+            }
+            // Fields are filled in from the stored invoice one by one; `issuedAt` comes after
+            // this field, so a date that was not sent is not in the data yet.
+            const date: unknown = siblingData?.issuedAt === undefined ? originalDoc.issuedAt : siblingData.issuedAt
+            if (typeof date === 'string' && !Number.isNaN(new Date(date).getTime())) {
+              assertIssuableDate(new Date(date), numbering)
+            }
+            return undefined
+          },
+        ],
         // A copy starts as a draft: it has not been sent to anyone and nothing was paid on
         // it, whatever the state of the invoice it was copied from.
         beforeDuplicate: [() => 'draft'],
@@ -750,6 +959,26 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       },
       hooks: {
         beforeChange: [leaveUnchangedOut(sameMoment)],
+        beforeValidate: [
+          // A caller of the API cannot date an invoice into another year or the future: the
+          // date decides which series the number comes from. A date the invoice already has
+          // is not judged again, so an invoice of last year can still be saved.
+          (args) => {
+            const { operation, originalDoc, value } = args
+            if (!numbering || !forApiCaller(args) || value === null || value === undefined || value === '') {
+              return undefined
+            }
+            const date = new Date(value as string)
+            if (Number.isNaN(date.getTime())) {
+              throw refusal('The date of issue is not a valid date', { path: 'issuedAt' })
+            }
+            const stored: unknown = operation === 'update' ? originalDoc?.issuedAt : undefined
+            if (!stored || !sameMoment(stored, value)) {
+              assertIssuableDate(date, numbering)
+            }
+            return undefined
+          },
+        ],
         // A copy is issued when it is created (or finalized), not when its original was.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -778,6 +1007,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         readOnly: true,
       },
       hooks: {
+        // A save that overlaps the payment's arrival read the invoice without this date, and
+        // must not write that emptiness back over it.
+        beforeChange: [leaveUnchangedOut(sameMoment)],
         // The payment was made on the original, not on its copy.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -792,6 +1024,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         position: 'sidebar',
       },
       hooks: {
+        // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
+        beforeChange: [leaveUnchangedOut(sameDocument)],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -835,19 +1069,64 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       : {}),
     fields,
     hooks: {
-      // An invoice request over REST or GraphQL that failed because the SQLite file was locked
-      // by another server process: this process stops numbering invoices, see the function.
-      afterError: [
-        ({ error, req }) => {
-          if (numbering) {
-            noteLockedSqliteFile(req.payload, error, req.transactionID !== undefined)
-          }
-          return writeConflictAnswer(error)
-        },
-      ],
+      // An invoice request over REST that failed for a reason that passes: MongoDB ended it
+      // because another request wrote the same invoice, or the SQLite file was locked by
+      // another program. Both are answered with a 503 that says so, see the two functions.
+      afterError: [({ error, req }) => writeConflictAnswer(error) ?? sqliteBusyAnswer(req.payload, error)],
       afterChange: [
         async ({ doc, operation, req }) => {
           const logger = createContextLogger(req.payload, 'Invoices Collection')
+
+          // An invoice that is not a draft never keeps a draft's placeholder. The plugin's
+          // `beforeChange` hook numbers a draft when the update takes it out of `draft`, but
+          // it can only see the status as it is when that hook runs: a hook of the host that
+          // runs later (one added after the plugin's, or a hook on the `status` field) can
+          // still change it, and no hook runs after all of those and before the write. So
+          // the stored invoice is looked at here, and one that was issued without a number
+          // gets its number and date now, in the same transaction where there is one.
+          //
+          // When that fails (the series cannot be reached, another invoice took the number at
+          // the same moment) the request fails. With a transaction that takes the stored
+          // status back with it. Without one the write has happened, so the invoice is set
+          // back to `draft` first: it is a draft again, as before the request, and not an
+          // issued invoice without a number.
+          if (numbering?.assign === 'finalize' && doc.status !== 'draft' && isDraftPlaceholder(doc.number)) {
+            try {
+              const issued = await issue(req, doc, doc.issuedAt)
+              let written: boolean
+              try {
+                written = await replaceUniqueText(req, { collection: invoicesSlug, expected: doc.number, field: 'number', value: issued.number })
+              } catch (error) {
+                throw isUniqueViolation(error)
+                  ? refusal('Another invoice took the next number of the series at the same moment. Try again.', { status: 409 })
+                  : error
+              }
+              if (!written) {
+                throw refusal('The invoice was changed while it was being issued. Try again.', { status: 409 })
+              }
+              await req.payload.db.updateOne({
+                id: doc.id,
+                collection: invoicesSlug,
+                data: { issuedAt: issued.issuedAt },
+                req,
+                returning: false,
+              })
+              doc.number = issued.number
+              doc.issuedAt = issued.issuedAt
+            } catch (error) {
+              if ((await getTransactionID(req.payload, req)) === undefined) {
+                await req.payload.db
+                  .updateOne({ id: doc.id, collection: invoicesSlug, data: { status: 'draft' }, req, returning: false })
+                  .catch((undoError: unknown) => {
+                    logger.error(
+                      `Invoice ${String(doc.id)} was stored as ${String(doc.status)} without a number, and could not be set back to draft: ` +
+                        (undoError instanceof Error ? undoError.message : String(undoError)),
+                    )
+                  })
+              }
+              throw error
+            }
+          }
 
           if (operation === 'create') {
             logger.info(`Invoice created: ${doc.number}`)
@@ -888,6 +1167,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           // payment was collected is for its provider to say (webhook or sync) or for an explicit
           // update of the payment: an invoice can be settled by hand, for example by a bank
           // transfer, while the provider payment was never paid and must not become refundable.
+          return doc
         },
       ] satisfies CollectionAfterChangeHook<Invoice>[],
       beforeChange: [
@@ -968,32 +1248,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             }
           }
 
-          const apiCaller = isApiCaller(req, data)
           const storedNumber = operation === 'update' ? originalDoc?.number : undefined
-          const numberChanges = typeof data.number === 'string' && data.number.trim() !== '' && data.number !== storedNumber
-          if (numberChanges && operation === 'update') {
+          if (operation === 'update' && typeof data.number === 'string' && data.number.trim() !== '' && data.number !== storedNumber) {
             // Spaces around a number are typing errors, on an update as on a create.
-            data.number = data.number!.trim()
-          }
-          if (numbering && apiCaller) {
-            // With numbers from a series the number is the plugin's to give. A caller of the
-            // API cannot choose one, on a new invoice or on a stored one: a chosen number can
-            // lie anywhere in this or a later series (next year's first number, taken today),
-            // look like a number of the series without being one, or replace the number an
-            // invoice was sent out with. The host's own code can still write any number, which
-            // is how invoices from another system are imported.
-            if (numberChanges && data.number !== storedNumber) {
-              throw refusal(
-                operation === 'update'
-                  ? 'The number of an invoice cannot be changed'
-                  : 'The invoice number is assigned from the series and cannot be chosen',
-                { path: 'number' },
-              )
-            }
-            const storedDate = operation === 'update' ? originalDoc?.issuedAt : undefined
-            if (data.issuedAt && (!storedDate || !sameMoment(storedDate, data.issuedAt))) {
-              assertIssuableDate(new Date(data.issuedAt), numbering)
-            }
+            data.number = data.number.trim()
           }
 
           // An issued invoice keeps a date of issue. `null` here is a date the request cleared
@@ -1010,28 +1268,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('An issued invoice keeps its date of issue; it can be changed, not removed', { path: 'issuedAt' })
           }
 
-          // A locked invoice (`invoices.lockTotals`) keeps its figures, its addressee and its
-          // number for callers of the API. `data` is the whole invoice here, after the totals
-          // were calculated again from what the request sent, so it is compared with the
-          // stored invoice field by field: a save that sends every field back unchanged, as
-          // the admin panel does, passes. The host's own code is not held to the lock.
-          if (operation === 'update' && apiCaller && originalDoc && isLockedStatus(originalDoc.status, lockTotals)) {
-            const lockedAs = originalDoc.status
-            const changed = changedLockedField(originalDoc as unknown as Record<string, unknown>, data as Record<string, unknown>)
-            if (changed) {
-              throw refusal(
-                `${changed} cannot be changed: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
-                { path: changed },
-              )
-            }
-            // A status that is not locked would open the invoice for the changes refused
-            // above, in the next request.
-            if (!isLockedStatus(data.status ?? lockedAs, lockTotals)) {
-              throw refusal(
-                `The status cannot be set to ${String(data.status)}: the invoice is ${lockedAs}, and its figures are locked from '${String(lockTotals)}' on`,
-                { path: 'status' },
-              )
-            }
+          // A change of status rests on the status this request read. See the function.
+          if (operation === 'update' && originalDoc && data.status !== undefined && data.status !== originalDoc.status) {
+            await refuseStaleStatus(req, originalDoc, data.status)
           }
 
           if (operation === 'create') {
@@ -1058,7 +1297,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               } else if (staysUnissued) {
                 data.number = await drawTimestampNumber(req, generateDraftPlaceholder)
               } else {
-                Object.assign(data, await issue(req, data, data.issuedAt, apiCaller))
+                Object.assign(data, await issue(req, data, data.issuedAt))
               }
             } else {
               // Spaces around a number the caller passed are typing errors, and would make
@@ -1091,7 +1330,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             const stored = originalDoc.number
             const leavesDraft = originalDoc.status === 'draft' && !!status && status !== 'draft'
             if (leavesDraft && isDraftPlaceholder(number) && typeof stored === 'string' && isDraftPlaceholder(stored)) {
-              Object.assign(data, await finalize(req, originalDoc, data, apiCaller))
+              Object.assign(data, await finalize(req, originalDoc, data))
             }
           }
 
@@ -1120,10 +1359,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           if (operation !== 'create' && operation !== 'update') {
             return args
           }
-          const { data, overrideAccess } = args as { data?: Partial<Invoice>; overrideAccess?: boolean }
-          // Written into the context Payload gave the request, which its hooks share.
-          req.context ??= {}
-          req.context[API_CALLER] = overrideAccess !== true
+          const { data } = args as { data?: Partial<Invoice> }
 
           // The hooks below and Payload's unique check both treat `number` as text. A number
           // or an object from a JSON body is refused here, as a fault in the request.

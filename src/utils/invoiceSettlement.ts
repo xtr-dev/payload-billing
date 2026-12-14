@@ -172,3 +172,40 @@ export function settleInvoice(payment: SettlingPayment, invoice: InvoiceToSettle
   }
   return { data: { payment: payment.id, status: 'paid' }, duplicateOf: null, warning: null }
 }
+
+/** Marks the refusal of a status change that rests on a status the invoice no longer has. */
+export const STALE_INVOICE_STATUS = 'billingStaleInvoiceStatus'
+
+/**
+ * Whether an error is the refusal of an invoice update because the invoice's status was
+ * changed by another request since this one read it.
+ */
+const isStaleInvoiceStatus = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as Record<string, unknown>)[STALE_INVOICE_STATUS] === true
+
+/**
+ * How often a payment's invoice is read again and settled when another request changed the
+ * invoice's status in between. Each attempt reads what that request stored, so a further one
+ * is only needed when yet another request got in between.
+ */
+const SETTLE_ATTEMPTS = 5
+
+/**
+ * Runs `settle`, which reads a payment's invoice and updates it, again when the update was
+ * refused because another request changed the invoice's status between that read and the
+ * update (a form that sets a draft to open while the payment arrives). The provider's word
+ * that the payment was collected counts whatever the form did, so the invoice is read again
+ * and settled as it is now, instead of leaving a paid payment on an invoice that is not.
+ */
+export async function settleAgainWhenStale(settle: () => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await settle()
+      return
+    } catch (error) {
+      if (!isStaleInvoiceStatus(error) || attempt >= SETTLE_ATTEMPTS) {
+        throw error
+      }
+    }
+  }
+}

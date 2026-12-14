@@ -112,12 +112,25 @@ Other things that changed with it:
 - Through REST, GraphQL and the admin panel, `issuedAt` has to lie in the current calendar year
   (or in the last 24 hours) and at most 24 hours ahead. The Local API takes any date. With `invoiceNumbers: 'timestamp'`
   there is no such limit.
-- An update of an invoice writes `number`, `issuedAt` and `status` only when it changes them.
-  A `beforeChange` field hook of yours on one of these fields, placed after the plugin's, sees
-  no value for an update that leaves the field as it is.
+- An update of an invoice writes `number`, `issuedAt`, `status`, `paidAt` and `payment` only
+  when it changes them, and an update of a payment does the same for `status`, `providerId`,
+  `providerData`, `invoice` and `version`. A save that overlaps a payment can therefore no
+  longer put back what it read before the payment. A `beforeChange` field hook of yours on one
+  of these fields, placed after the plugin's, sees no value for an update that leaves the field
+  as it is.
+- An update that changes an invoice's status while another request has just changed it is
+  refused with a 409 when it would take the invoice back (to `open` after a payment marked it
+  `paid`). Read the invoice again and decide then
+  ([Changes at the same moment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#changes-at-the-same-moment)).
+- A number is never replaced by a `DRAFT-` placeholder, and never removed: such an update is
+  refused (409, or 400 for an empty number), also through the Local API. Code of yours that
+  resets an invoice to a placeholder passes `context: { billingReleaseInvoiceNumber: true }`.
+- `versions: { drafts: true }` on the invoices collection is not supported; the plugin warns at
+  start when it is on.
 - On Postgres a create that has waited 30 seconds for its number is refused with a 503.
 - On SQLite the plugin warns at start when the adapter has no `busyTimeout`: several server
-  processes on one file lose writes without it
+  processes on one file lose writes without it, and a create that meets a backup or another
+  reader of the file is refused with a 503 that can be sent again
   ([What each database guarantees](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-each-database-guarantees)).
 - A copy made with Payload's duplicate used to get the original's number with ` - Copy` added,
   and its status, `paidAt` and `payment`. It is now a draft with a number of its own.

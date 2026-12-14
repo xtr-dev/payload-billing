@@ -359,6 +359,29 @@ been `pending` for longer than a threshold, and cancels the ones that are still 
 
 **Test provider.** Open the payment's `checkoutUrl` again and pick a scenario.
 
+## Who may link a payment and an invoice
+
+`payment.invoice` and `invoice.payment` point at each other, and creating an invoice with a
+`payment` writes that invoice into the payment. So for a caller of the API (REST, GraphQL, the
+admin panel, the Local API with `overrideAccess: false`) both fields only accept a document
+that:
+
+- the caller can read, by the `read` access you configured for its collection. A document
+  that does not exist gets the same answer;
+- for `invoice.payment`: does not belong to another invoice already.
+
+Both answers are HTTP 400 at the field, on create and on update. A payment can name an
+invoice that records another payment: that is a second attempt to pay it, see
+[Two payments for one invoice](#two-payments-for-one-invoice). Sending back the link a
+document already has is no change. Your own code (the Local API with default access) links
+what it wants, and can allow it for one `overrideAccess: false` call with
+`context: { billingAllowStatusBack: true }`.
+
+A payment carries no customer of its own. Whether a payment that has no invoice yet belongs
+to the caller is therefore decided by your `read` access on payments alone: with the default
+access every user of the admin collection can read, and so link, every payment (see
+[access control](./configuration.md#collection-slugs-and-extensions)).
+
 ## Two payments for one invoice
 
 An invoice records one payment, in `invoice.payment`. The plugin handles a second payment for the

@@ -255,6 +255,36 @@ payments that your provider's dashboard shows as paid while the site says `pendi
 [A form saved after the payment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#a-form-saved-after-the-payment)
 has the details.
 
+### Breaking: an API caller links only payments and invoices they can read
+
+Creating an invoice with a `payment` writes the invoice into that payment. In 0.16.0 that
+worked for any payment id, so a user who was allowed to create invoices, and not to read or
+update a payment, could still point that payment at their own invoice; the invoice the
+payment was collected for was then never marked paid.
+
+For a caller of the API (REST, GraphQL, the admin panel, the Local API with
+`overrideAccess: false`), `invoice.payment` and `payment.invoice` now refuse, with HTTP 400 at
+the field, on create and on update:
+
+- a document the caller cannot read by your `read` access for its collection, or that does
+  not exist;
+- for `invoice.payment`, a payment that belongs to another invoice.
+
+What to change:
+
+- **A client that creates a payment for an invoice** needs `read` access to that invoice, and
+  one that creates an invoice with a `payment` needs `read` access to that payment.
+- **A client or an admin that gives an invoice the payment of another invoice** empties
+  `invoice` on that payment first, or you do it from your own code (the Local API with
+  default access), which is not held to the rule. `context: { billingAllowStatusBack: true }`
+  lifts it for one call with `overrideAccess: false`.
+
+The rule cannot tell whose payment it is when the payment has no invoice yet, because a
+payment has no customer field. If customers sign in to the admin collection, the default
+access lets each of them read every payment; set `access` as the
+[README](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in)
+shows.
+
 ### Breaking: tax rates on invoice lines, and new columns in the schema
 
 Invoice lines can carry a tax rate, and the plugin calculates the tax of an invoice whose lines

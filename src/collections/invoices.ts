@@ -41,6 +41,7 @@ import {
 import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
 import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
+import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
 import { LOST_TO_ANOTHER_REQUEST, wait, writeConflictAnswer } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
@@ -1325,7 +1326,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       hooks: {
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
         beforeChange: [leaveUnchangedOut(sameDocument), writeWithPendingStatus('payment')],
-        beforeValidate: [keepWhatThePaymentRecorded('payment', 'removing its payment')],
+        beforeValidate: [
+          keepWhatThePaymentRecorded('payment', 'removing its payment'),
+          refuseLinkCallerMayNotMake({ backField: 'invoice', field: 'payment', targetSlug: paymentsSlug, what: 'invoice' }),
+        ],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
       },

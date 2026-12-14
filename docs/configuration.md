@@ -126,6 +126,9 @@ billingPlugin({
   [Set `access` before customers can sign in](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in).
 - `status` is an ordinary writable field on all three collections. Whoever may create or update
   payments can store `succeeded`, and access control is the only guard.
+- Access to one collection does not reach into another through the link between an invoice
+  and a payment: an API caller can only link documents they can read, see
+  [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
 - Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,
   so keep `refunds.create` to the people who may pay money back.
 - Access functions decide per document. To hide single fields, such as `providerData`, add field

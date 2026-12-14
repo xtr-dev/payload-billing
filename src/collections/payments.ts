@@ -35,6 +35,7 @@ import { redactProviderData } from '../utils/redactProviderData'
 import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
+import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
 import { claimByUniqueText } from '../utils/sequence'
 import { writeConflictAnswer } from '../utils/transientError'
 
@@ -448,6 +449,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             }
             return undefined
           },
+          refuseLinkCallerMayNotMake({ field: 'invoice', targetSlug: invoicesSlug, what: 'payment' }),
         ],
       },
       relationTo: invoicesSlug,

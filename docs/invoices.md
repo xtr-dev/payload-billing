@@ -446,6 +446,9 @@ The same two rules hold for payments: a save with another `updatedAt` than the s
 gets the 409, and a payment that is `succeeded`, `partially_refunded` or `refunded` leaves
 those statuses, or loses its link to the invoice, only with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
 
+An API caller can set `payment` only to a payment they can read that does not belong to
+another invoice, see [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
+
 Restoring a version (with Payload's `versions` on) is a save of old data by definition. It is
 not refused as an older copy, but it cannot take an invoice out of `paid` for a caller of the
 API. `lockTotals` does not cover the status.

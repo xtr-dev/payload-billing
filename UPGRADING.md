@@ -285,6 +285,31 @@ access lets each of them read every payment; set `access` as the
 [README](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in)
 shows.
 
+### Breaking: an API caller cannot mark a refund as paid out
+
+A refund with status `succeeded` marks its payment `refunded` or `partially_refunded`. In
+0.16.0 anyone with `create` or `update` access to refunds could store that status over REST,
+GraphQL or the admin panel, without any refund at the provider.
+
+For a caller of the API (also the Local API with `overrideAccess: false`):
+
+- `status: 'succeeded'` is refused with HTTP 400, on create and on update, also for a `manual`
+  refund and one with a `providerId`;
+- a refund that is `succeeded` cannot get another status (400);
+- the `payment` of a refund cannot be changed after it is created (400).
+
+What to change:
+
+- **Staff who record a refund made by hand (bank transfer, cash) in the admin panel** can
+  still create it with **Manual** ticked, as `pending`. Setting it to `succeeded` is for your
+  own code: `payload.update({ collection: 'refunds', id, data: { status: 'succeeded' } })`
+  from an endpoint or a job of yours, or with `context: { billingAllowStatusBack: true }`
+  when that code calls with `overrideAccess: false`.
+- **A client that records a refund made in the provider's dashboard** sends the `providerId`
+  without a status. The refund becomes `succeeded` when the provider reports it.
+- `refundPayment`, `processRefund`, the sweeps, the refund jobs and the webhooks are not
+  affected.
+
 ### Breaking: tax rates on invoice lines, and new columns in the schema
 
 Invoice lines can carry a tax rate, and the plugin calculates the tax of an invoice whose lines

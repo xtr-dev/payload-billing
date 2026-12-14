@@ -10,6 +10,7 @@ import { buildConfig, getPayload } from 'payload'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { trimInvoiceNumbers } from '../src/index'
+import { writeDocumentFields } from '../src/utils/sequence'
 import { billingPlugin } from '../src/plugin'
 import { paddedNumberReading } from '../src/utils/paddedNumbers'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
@@ -51,7 +52,7 @@ const read = (id: number | string) => payload.findByID({ id, collection: 'invoic
  */
 const storedWithNumber = async (number: string): Promise<Doc> => {
   const invoice = (await payload.create({ collection: 'invoices', data: { ...base, number: `HOLDER-${number.trim()}`, status: 'open' } as never })) as unknown as Doc
-  await payload.db.updateOne({ id: invoice.id, collection: 'invoices', data: { number, updatedAt: invoice.updatedAt }, returning: false })
+  await writeDocumentFields(payload, undefined, { id: invoice.id, collection: 'invoices', texts: { number } })
   expect((await read(invoice.id)).number).toBe(number)
   return invoice
 }

@@ -103,6 +103,24 @@ Creating it is refused in the same cases in which `refundPayment` throws. The er
 example `Refund amount 6000 exceeds the 5000 still refundable on payment 12`, and the admin panel
 shows it.
 
+A refund created or updated this way cannot say that it was paid out. For a caller of the API
+(REST, GraphQL, the admin panel, the Local API with `overrideAccess: false`):
+
+- `status: 'succeeded'` is refused with HTTP 400 at `status`, on create and on update, also with
+  `manual` or a `providerId`. A refund created without a status is `pending`; it becomes
+  `succeeded` when the provider reports it (after it was sent, or for a `providerId` you
+  supplied, at the next webhook or `syncPaymentRefunds`).
+- A refund that is `succeeded` keeps that status: changing it is refused with 400. Taking it
+  away would make the payment refundable a second time.
+- The `payment` of a refund cannot be changed after it is created (400).
+
+Sending back the values the refund has is no change. A pending refund can still be set to
+`canceled` or `failed` (which releases its amount), and `manual` can be set or cleared, by
+whoever may update refunds. Your own code (the Local API with default access) is not held to
+these rules, and `context: { billingAllowStatusBack: true }` lifts them for one call with
+`overrideAccess: false`. To let staff mark a refund as paid out by hand, give them an
+endpoint or a button of yours that does the update from your code.
+
 ## Record a refund made elsewhere
 
 For a refund that already happened, such as one made in the Stripe dashboard, store it with the
@@ -122,6 +140,9 @@ await payload.create({
 })
 // The payment becomes 'partially_refunded', or 'refunded' for the full amount
 ```
+
+This is for your own code: over the API, `status: 'succeeded'` is refused (see
+[Refund from the admin panel or REST](#refund-from-the-admin-panel-or-rest)).
 
 A refund with a `providerId` is stored as given. The plugin does not check the id with the
 provider, the amount against the payment, or the payment's status, and `status` is `pending`

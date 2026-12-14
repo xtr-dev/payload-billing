@@ -124,8 +124,9 @@ billingPlugin({
   write every billing document. The README has a config for that case, in which staff manage
   billing and a customer reads their own invoices and payments:
   [Set `access` before customers can sign in](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in).
-- `status` is an ordinary writable field on all three collections. Whoever may create or update
-  payments can store `succeeded`, and access control is the only guard.
+- `status` is an ordinary writable field on payments and invoices. Whoever may create or update
+  payments can store `succeeded`, and access control is the only guard. On refunds an API
+  caller cannot store `succeeded`, see [Refunds](./refunds.md#refund-from-the-admin-panel-or-rest).
 - Access to one collection does not reach into another through the link between an invoice
   and a payment: an API caller can only link documents they can read, see
   [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).

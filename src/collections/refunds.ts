@@ -10,6 +10,8 @@ import { createContextLogger } from '../utils/logger'
 import { isValidCurrencyCode } from '../providers/currency'
 import { queueRefundJob } from '../plugin/jobs'
 import { refusal } from '../utils/refusal'
+import { hostDecides } from '../utils/staleSave'
+import { sameDocument } from '../utils/leaveUnchangedOut'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { calculateRefundTax, MAX_AMOUNT, rateUnits } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
@@ -237,6 +239,25 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
         },
         // The payment's `refunds` join and the refundable-amount checks look refunds up by
         // payment. The SQL adapters index a relationship column anyway; MongoDB only does when asked.
+        hooks: {
+          beforeValidate: [
+            // The succeeded refunds of a payment decide its status, and that is worked out
+            // when a refund's status changes, not when it moves. A refund moved to another
+            // payment would leave the first payment marked refunded and count against what
+            // the second can still return, so a caller of the API cannot move one.
+            (args) => {
+              const { operation, originalDoc, value } = args
+              const stored: unknown = (originalDoc as Record<string, unknown> | undefined)?.payment
+              if (operation !== 'update' || value === undefined || sameDocument(value, stored) || hostDecides(args)) {
+                return undefined
+              }
+              throw refusal(
+                'The payment of a refund cannot be changed through the API after it is created. Cancel this refund and create one for the other payment.',
+                { path: 'payment' },
+              )
+            },
+          ],
+        },
         index: true,
         relationTo: paymentsSlug,
         required: true,
@@ -255,6 +276,39 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
           { label: 'Canceled', value: 'canceled' },
         ],
         defaultValue: 'pending',
+        hooks: {
+          beforeValidate: [
+            // `succeeded` says the money went back, and the payment is marked refunded for it
+            // (see the `afterChange` hook). The plugin stores it when the provider reports
+            // the refund, and the host's own code may record a refund made another way. A
+            // caller of the API (REST, GraphQL, the admin panel, the Local API with
+            // `overrideAccess: false`) can neither store it nor take it away: nothing shows
+            // that a provider paid anything, and taking it away would make a refunded payment
+            // refundable a second time. Sending back the status the refund has is no change.
+            (args) => {
+              const { operation, originalDoc, value } = args
+              const stored: unknown = operation === 'update' ? (originalDoc as Record<string, unknown> | undefined)?.status : undefined
+              if (value === undefined || value === stored || hostDecides(args)) {
+                return undefined
+              }
+              if (value === 'succeeded') {
+                throw refusal(
+                  'A refund cannot be set to succeeded through the API: that status says the money went back, and it marks the payment refunded. ' +
+                    'The plugin stores it when the provider reports the refund. Record a refund made another way from your own code (Local API).',
+                  { path: 'status' },
+                )
+              }
+              if (stored === 'succeeded') {
+                throw refusal(
+                  'This refund is succeeded: its status cannot be changed through the API, because it records money that went back. ' +
+                    'Correct it from your own code (Local API) if it is wrong.',
+                  { path: 'status' },
+                )
+              }
+              return undefined
+            },
+          ],
+        },
         required: true,
       },
       {

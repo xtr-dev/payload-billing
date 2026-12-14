@@ -1,4 +1,4 @@
-import type { CollectionSlug, Payload, PayloadRequest, Where } from 'payload'
+import type { CollectionSlug, Payload, Where } from 'payload'
 
 import { executeSqlUpdate, resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
 
@@ -11,7 +11,6 @@ import { extractSlug, toPayloadId } from '../plugin/utils'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
-import { isTransientTransactionError, wait } from '../utils/transientError'
 
 /**
  * Answers a webhook handler gives for requests it does not act on. An unknown payment, a missing
@@ -286,43 +285,6 @@ export async function applyPaymentStatus(
   providerData: ProviderData<any>,
   pluginConfig: BillingPluginConfig,
   options: ApplyPaymentStatusOptions = {},
-): Promise<PaymentStatusOutcome> {
-  // The write runs in a transaction of its own, so when the database ends that transaction
-  // through no fault of the write (another request touched the same rows at the same moment,
-  // which MongoDB answers by ending one of the two, and which the plugin's own statements
-  // report as a 503 that says "try again"), nothing is stored and the whole write is repeated here. The
-  // payment is read again on every attempt, so a status that changed in between is seen.
-  const started = Date.now()
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await writePaymentStatus(payload, paymentId, status, providerData, pluginConfig, options)
-    } catch (error) {
-      const sendAgain = isTransientTransactionError(error) || (error as { status?: unknown } | null)?.status === 503
-      if (!sendAgain || attempt >= STATUS_WRITE_ATTEMPTS || Date.now() - started > STATUS_WRITE_RETRY_WINDOW_MS) {
-        throw error
-      }
-      await wait(Math.min(25 * 2 ** attempt, 800) + Math.random() * 25)
-    }
-  }
-}
-
-/** How often {@link applyPaymentStatus} repeats a write that the database said to send again. */
-const STATUS_WRITE_ATTEMPTS = 8
-/**
- * How long after its first attempt {@link applyPaymentStatus} still starts another one, in
- * milliseconds. A webhook has to be answered within the provider's time limit; past this the
- * error goes to the caller, and the provider delivers the event again.
- */
-const STATUS_WRITE_RETRY_WINDOW_MS = 10_000
-
-/** One attempt of {@link applyPaymentStatus}. */
-async function writePaymentStatus(
-  payload: Payload,
-  paymentId: string | number,
-  status: Payment['status'],
-  providerData: ProviderData<any>,
-  pluginConfig: BillingPluginConfig,
-  options: ApplyPaymentStatusOptions,
 ): Promise<PaymentStatusOutcome> {
   const paymentsCollection = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const logger = createContextLogger(payload, 'Payment Update')

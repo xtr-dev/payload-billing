@@ -329,8 +329,6 @@ those rare. SQLite fits one server process.
   try again, and the number drawn for it is a gap. For two requests that finalize the same
   draft the plugin sees it coming: the second is refused with a 409 that names the number the
   invoice got, before it draws one itself.
-  When a payment's status comes from a provider (webhook, sync, the test provider), a write
-  that MongoDB ends this way is repeated by the plugin, for up to 10 seconds.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself

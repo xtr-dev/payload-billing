@@ -6,7 +6,7 @@
 // counts per database and the tests assert exact numbers.
 import type { CollectionConfig, Payload } from 'payload'
 
-import { testAdapterName, testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
+import { testAdapterName, testDatabaseAdapter, testUsesTransactions } from '@xtr-dev/payload-tx/testing'
 import { buildConfig, getPayload } from 'payload'
 import { afterAll, describe, expect, test } from 'vitest'
 
@@ -102,8 +102,6 @@ const counters = async (payload: Payload) => {
   const { docs } = await payload.find({ collection: 'billing-sequences' as never, limit: 100, pagination: false })
   return Object.fromEntries(
     (docs as unknown as { key: string; value: number }[])
-      // On MongoDB the collection also holds the document of the queue that requests wait in.
-      .filter((doc) => !doc.key.startsWith('lock:'))
       .map((doc) => [doc.key, doc.value]),
   )
 }
@@ -113,24 +111,38 @@ const storedNumbers = async (payload: Payload) => {
   return (docs as unknown as StoredInvoice[]).map((doc) => doc.number)
 }
 
+// On MongoDB with transactions a request cannot write an invoice that another request changed
+// after its transaction began: of two requests for one invoice at the same moment, one is
+// refused. And the counter is not part of the transaction: a failed request keeps its number.
+const mongoWithTransactions = testAdapterName() === 'mongodb' && testUsesTransactions()
+
 const year = new Date().getUTCFullYear()
 const numbered = (sequence: number) => `INV-${year}-${String(sequence).padStart(4, '0')}`
 
 describe('two requests finalizing one draft', () => {
-  test('draw one number between them, and both answer with it', async () => {
+  test(`draw one number between them, and ${mongoWithTransactions ? 'the second is refused with a 409 that names it' : 'both answer with it'}`, async () => {
     const payload = await start({ database: 'integrity-finalize', invoiceNumbers: { assign: 'finalize' } })
     const second = await start({ database: 'integrity-finalize', instance: 'b', invoiceNumbers: { assign: 'finalize' } })
     const drafts = await Promise.all(Array.from({ length: 12 }, () => create(payload)))
 
     const results = await Promise.all(
       drafts.map(async (draft) =>
-        Promise.all([update(payload, draft.id, { status: 'open' }), update(second, draft.id, { status: 'open' })]),
+        Promise.allSettled([update(payload, draft.id, { status: 'open' }), update(second, draft.id, { status: 'open' })]),
       ),
     )
 
-    for (const [first, other] of results) {
-      expect(first.number).toMatch(/^INV-/)
-      expect(other.number).toBe(first.number)
+    for (const pair of results) {
+      const answered = pair.flatMap((result) => (result.status === 'fulfilled' ? [result.value.number] : []))
+      const refused = pair.flatMap((result) => (result.status === 'rejected' ? [result.reason as { message: string; status?: number }] : []))
+      expect(answered[0]).toMatch(/^INV-/)
+      expect(new Set(answered).size).toBe(1)
+      if (!mongoWithTransactions) {
+        expect(refused).toEqual([])
+      }
+      for (const error of refused) {
+        expect(error.status).toBe(409)
+        expect(error.message).toContain(answered[0])
+      }
     }
     const numbers = (await storedNumbers(payload)).map(sequenceOf).sort((a, b) => a - b)
     expect(numbers).toEqual(Array.from({ length: 12 }, (_, index) => index + 1))
@@ -560,59 +572,79 @@ describe('an update that overlaps the finalizing of the same draft', () => {
     // The save of a note read the draft first and writes last; the finalize happens in between.
     const slow = update(payload, draft.id, { notes: 'slow save' }).catch((error: unknown) => error as Error)
     await new Promise((resolve) => setTimeout(resolve, 150))
-    const finalized = await update(payload, draft.id, { status: 'open' })
-    expect(finalized.number).toBe(numbered(1))
+    const finalize = () => update(payload, draft.id, { status: 'open' })
+    const finalized = await finalize().catch(async (error: { status?: number }) => {
+      // Only on MongoDB with transactions, and only when the save got its write in first: the
+      // finalize is the request that is ended, with a 503 that says to send it again.
+      expect(mongoWithTransactions).toBe(true)
+      expect(error.status).toBe(503)
+      await slow
+      return finalize()
+    })
+    expect(finalized.number).toMatch(/^INV-/)
     const saved = await slow
 
     const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
-    expect(stored).toMatchObject({ number: numbered(1), status: 'open' })
+    expect(stored).toMatchObject({ number: finalized.number, status: 'open' })
     expect(stored.issuedAt).toBeTruthy()
     if (!(saved instanceof Error)) {
-      // The slower request answers with the invoice as it is stored, not as it read it.
-      expect(saved).toMatchObject({ number: numbered(1), status: 'open' })
+      if (!mongoWithTransactions) {
+        // The slower request answers with the invoice as it is stored, not as it read it.
+        expect(saved).toMatchObject({ number: finalized.number, status: 'open' })
+      }
     } else {
       // MongoDB ends the slower transaction with a write conflict; nothing of it is stored.
-      expect(testAdapterName()).toBe('mongodb')
+      expect(mongoWithTransactions).toBe(true)
     }
     // No hook was told a number that the invoice does not have.
-    expect(seen.filter((number) => number !== numbered(1) && !number.startsWith('DRAFT-'))).toEqual([])
-    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 1 })
+    expect(seen.filter((number) => number !== finalized.number && !number.startsWith('DRAFT-'))).toEqual([])
+    // One draw, or two on MongoDB when the finalize had to be sent again.
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: sequenceOf(finalized.number) })
+    if (!mongoWithTransactions) {
+      expect(finalized.number).toBe(numbered(1))
+    }
   })
 
   test('two finalizes draw one number, also when the first is held up between its claim and its write', async () => {
     const payload = await start({ database: 'integrity-overlap', extend: slowSaves, instance: 'b', invoiceNumbers: { assign: 'finalize' } })
     const draft = await create(payload)
+    const next = ((await counters(payload))[`invoice:${year}`] ?? 0) + 1
 
     const first = update(payload, draft.id, { notes: 'slow finalize', status: 'open' })
     await new Promise((resolve) => setTimeout(resolve, 150))
     const second = await update(payload, draft.id, { status: 'paid' }).catch((error: unknown) => error as { status?: number })
     const winner = await first
 
-    expect(winner.number).toBe(numbered(2))
+    expect(winner.number).toBe(numbered(next))
     if ('number' in second) {
-      expect(second.number).toBe(numbered(2))
+      expect(second.number).toBe(numbered(next))
     } else {
-      // On MongoDB with transactions the second request is ended by a write conflict and can be sent again.
-      expect(second.status).toBe(503)
+      // On MongoDB with transactions the second request is refused and can be sent again.
+      expect(mongoWithTransactions).toBe(true)
+      expect(second.status).toBe(409)
     }
     const stored = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
-    expect(stored.number).toBe(numbered(2))
-    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 2 })
+    expect(stored.number).toBe(numbered(next))
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: next })
   })
 
   test('a finalize that fails leaves an invoice that can be finalized again, and no number is lost', async () => {
     const payload = await start({ database: 'integrity-overlap', extend: slowSaves, instance: 'c', invoiceNumbers: { assign: 'finalize' } })
     const draft = await create(payload)
+    const next = ((await counters(payload))[`invoice:${year}`] ?? 0) + 1
 
     await expect(update(payload, draft.id, { notes: 'failing finalize', status: 'open' })).rejects.toThrow()
     const after = (await payload.findByID({ id: draft.id, collection: 'invoices' })) as unknown as StoredInvoice
     expect(after.status).toBe('draft')
 
     const finalized = await update(payload, draft.id, { notes: '', status: 'open' })
-    // With transactions the failed request gave its number back; without, the draft kept it.
-    expect(finalized.number).toBe(numbered(3))
+    // On SQL with transactions the failed request gave its number back; without transactions
+    // the draft kept it. On MongoDB with transactions the draft's number was rolled back and
+    // the counter was not: the failure cost one number.
+    const used = mongoWithTransactions ? next + 1 : next
+    expect(finalized.number).toBe(numbered(used))
     expect(finalized.issuedAt).toBeTruthy()
-    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: 3 })
+    expect(await counters(payload)).toEqual({ [`invoice:${year}`]: used })
   })
 })
 
@@ -721,7 +753,7 @@ describe.runIf(testAdapterName() === 'mongodb')('MongoDB whose indexes are not b
       Array.from({ length: 40 }, (_, index) => index + 1),
     )
     const sequenceDocs = await native(payload, 'billing-sequences').find({}).toArray()
-    expect(sequenceDocs.map((doc) => doc.key).sort()).toEqual([`invoice:${year}`, 'lock:invoice-numbers'])
+    expect(sequenceDocs.map((doc) => doc.key).sort()).toEqual([`invoice:${year}`])
     // The unique index on the number was built before the first invoice was written.
     const indexes = await native(payload, 'invoices').indexes()
     expect(indexes.some((index) => index.unique === true && Object.keys(index.key).join() === 'number')).toBe(true)

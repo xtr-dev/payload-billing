@@ -6,7 +6,7 @@ import type { Invoice } from '../plugin/types/index'
 import { getTransactionID } from '@xtr-dev/payload-tx'
 
 import { refusal } from './refusal'
-import { ensureUniqueIndex, holdSequenceTurn, nextSequenceValue, raiseSequenceValue, runAfterRollback } from './sequence'
+import { nextSequenceValue, raiseSequenceValue, runAfterRollback } from './sequence'
 
 /**
  * How many numbers the invoices hook tries before it stores the invoice with the last one it
@@ -104,24 +104,6 @@ export const isDraftPlaceholder = (number: unknown): boolean =>
  * recognisable, so finalizing can tell it from a real number.
  */
 export const generateDraftPlaceholder = (): string => generateInvoiceNumber().replace(/^INV-/, 'DRAFT-')
-
-/**
- * Prepares a request that is going to draw an invoice number, before its transaction has run
- * anything: makes sure the database refuses two invoices with one number (see
- * `ensureUniqueIndex`: on MongoDB that index may still be missing after a start), and on
- * MongoDB with transactions takes the request's turn in the queue (see `holdSequenceTurn`).
- * On other databases it returns at once.
- *
- * The turn has to be taken before the transaction's first operation. A request that reads or
- * writes first and lines up later can be ended with a write conflict when another request
- * commits a number in between, so every operation of the plugin that may end in an invoice
- * being numbered calls this at its start: creating or finalizing an invoice, and marking a
- * payment as succeeded, which settles (and with `assign: 'finalize'` issues) its invoice.
- */
-export const lineUpForInvoiceNumber = async (req: PayloadRequest, invoicesSlug: string, sequencesSlug: string): Promise<void> => {
-  await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
-  await holdSequenceTurn(req, sequencesSlug, 'invoice-numbers')
-}
 
 /** `invoiceNumbers` with every default filled in. */
 export interface InvoiceNumbering {

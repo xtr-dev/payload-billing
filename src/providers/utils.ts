@@ -8,7 +8,6 @@ import type { BillingPluginConfig } from '../plugin/config'
 import type { ProviderData } from './types'
 import { defaults } from '../plugin/config'
 import { extractSlug, toPayloadId } from '../plugin/utils'
-import { lineUpForInvoiceNumber, resolveInvoiceNumbering } from '../utils/invoiceNumber'
 import { settleInvoice } from '../utils/invoiceSettlement'
 import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
@@ -290,8 +289,8 @@ export async function applyPaymentStatus(
 ): Promise<PaymentStatusOutcome> {
   // The write runs in a transaction of its own, so when the database ends that transaction
   // through no fault of the write (another request touched the same rows at the same moment,
-  // which MongoDB answers by ending one of the two, and which the invoice number series
-  // reports as "try again"), nothing is stored and the whole write is repeated here. The
+  // which MongoDB answers by ending one of the two, and which the plugin's own statements
+  // report as a 503 that says "try again"), nothing is stored and the whole write is repeated here. The
   // payment is read again on every attempt, so a status that changed in between is seen.
   const started = Date.now()
   for (let attempt = 0; ; attempt += 1) {
@@ -361,15 +360,6 @@ async function writePaymentStatus(
 
   let claim: ClaimResult
   try {
-    // A payment that succeeds can give its invoice a number (numbers assigned on finalizing),
-    // and a request that will draw a number lines up before its transaction runs anything.
-    if (transactionID && status === 'succeeded' && resolveInvoiceNumbering(pluginConfig.invoiceNumbers)?.assign === 'finalize') {
-      await lineUpForInvoiceNumber(
-        { context: {}, payload, transactionID } as unknown as PayloadRequest,
-        extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection),
-        pluginConfig.collections?.sequences ?? defaults.sequencesCollection,
-      )
-    }
     claim = await claimPaymentWrite(
       payload,
       paymentsCollection,

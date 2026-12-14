@@ -7,6 +7,7 @@ import type {
   CollectionSlug,
   Field,
   FieldHook,
+  Payload,
   PayloadRequest,
 } from 'payload'
 import type { BillingPluginConfig} from '../plugin/config';
@@ -23,11 +24,18 @@ import {
   INVOICE_NUMBER_ATTEMPTS,
   isDraftPlaceholder,
   isInvoiceNumberTaken,
-  lineUpForInvoiceNumber,
   resolveInvoiceNumbering,
   yearInTimeZone,
 } from '../utils/invoiceNumber'
-import { dropMarker, ensureUniqueIndex, isUniqueViolation, noteLockedSqliteFile, replaceUniqueText, takeMarker } from '../utils/sequence'
+import {
+  ensureUniqueIndex,
+  isUniqueViolation,
+  markerOutlastsTransaction,
+  noteLockedSqliteFile,
+  releaseMarker,
+  replaceUniqueText,
+  takeMarker,
+} from '../utils/sequence'
 import { wait } from '../utils/transientError'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
 import { requireWholeAmount } from '../utils/money'
@@ -118,11 +126,22 @@ const FINALIZE_WAIT_MS = 5_000
 /**
  * How long the marker of a request that is finalizing a draft counts, in milliseconds. A
  * request holds it for one draw from the series and takes it away itself, also when it fails.
- * Only a server that stopped in between leaves one behind, on a database without transactions
- * (with them the marker is undone with the request). After this long another request takes it
+ * Only a server that stopped in between leaves one behind, on MongoDB or on a database without
+ * transactions (on SQL with them the marker is undone with the request). After this long another request takes it
  * over. Longer than any draw can wait (30 seconds), so a request that is merely slow keeps it.
  */
 const FINALIZE_MARKER_LIFETIME_MS = 60_000
+
+/**
+ * The drafts that a request of this server process is giving their number right now, by
+ * Payload instance and marker key, each with a promise that settles when that step has ended.
+ *
+ * A second request of the same process for the same draft waits for that promise in place of
+ * looking for the marker every 50 ms. That matters on SQLite, whose statements run without
+ * yielding to Node's timers: with many requests at work, a 50 ms timer was measured to fire
+ * after 5 seconds and more, and a double finalize took half a minute.
+ */
+const finalizingHere = new WeakMap<Payload, Map<string, Promise<void>>>()
 
 export function createInvoicesCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   const {customerRelationSlug, customerInfoExtractor} = pluginConfig
@@ -207,13 +226,21 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
    * once more: if another request issued it in the meantime, it answers with that number.
    * Otherwise it draws the number and stores it in place of the placeholder at once, with one
    * statement, so the number is on the invoice before the hooks that follow this one run and
-   * before Payload writes the rest of the update. Then it takes the marker away.
+   * before Payload writes the rest of the update. Then it gives the marker up.
    *
-   * A request that does not get the marker waits and tries again. With transactions it has
-   * already waited, inside its own attempt, for the other request's transaction to end.
-   * Without them it looks every 50 ms. A draft whose marker is still there after
+   * A request that does not get the marker waits and tries again. On SQL with transactions it
+   * has already waited, inside its own attempt, for the other request's transaction to end.
+   * Elsewhere it looks every 50 ms. A request of the same server process does not look at all
+   * but waits for the other one's step to end (see `finalizingHere`). A draft whose marker is still there after
    * {@link FINALIZE_WAIT_MS} is refused with a 409. A marker left by a server that stopped
-   * (only possible without transactions) is taken over after {@link FINALIZE_MARKER_LIFETIME_MS}.
+   * (not possible on SQL with transactions) is taken over after {@link FINALIZE_MARKER_LIFETIME_MS}.
+   *
+   * MongoDB with transactions differs in one point. The marker is kept until the request's
+   * transaction has ended, because only then can others see the number. And a request that
+   * gets the marker after another one issued the invoice cannot answer with that number: its
+   * own transaction read the invoice before that commit, and MongoDB refuses a transaction's
+   * write to a document that changed since it started. It is refused here with a 409 that
+   * says so, before it has drawn anything.
    */
   const finalize = async (
     req: PayloadRequest,
@@ -222,6 +249,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     apiCaller: boolean,
   ): Promise<{ issuedAt?: null | string; number: string }> => {
     const marker = { collection: sequencesSlug, key: `finalizing:${invoicesSlug}:${String(originalDoc.id)}` }
+    const untilCommit = await markerOutlastsTransaction(req)
     const stored = async (): Promise<Partial<Invoice>> => {
       const read = (await req.payload.findByID({
         id: originalDoc.id as number | string,
@@ -229,7 +257,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         depth: 0,
         disableErrors: true,
         overrideAccess: true,
-        req,
+        // Without the request where the marker outlasts the transaction: the question is what
+        // other requests have committed, and the request's own transaction does not show that.
+        ...(untilCommit ? {} : { req }),
         trash: true,
       })) as null | Partial<Invoice>
       if (!read || typeof read.number !== 'string') {
@@ -240,11 +270,31 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
     // A date the request cleared in so many words means "issue it now", not the stored date.
     const issuedAt = data.issuedAt === null ? undefined : (data.issuedAt ?? originalDoc.issuedAt)
     const deadline = Date.now() + FINALIZE_WAIT_MS
+    const here = finalizingHere.get(req.payload) ?? new Map<string, Promise<void>>()
+    finalizingHere.set(req.payload, here)
     for (;;) {
+      // Before anything else, also before the first try for the marker: the request ahead may
+      // be between its last statement and its release.
+      const ahead = here.get(marker.key)
+      if (ahead) {
+        await ahead
+        continue
+      }
       if (await takeMarker(req, { ...marker, staleAfterMs: FINALIZE_MARKER_LIFETIME_MS })) {
+        let done = () => {}
+        const step = new Promise<void>((resolve) => {
+          done = resolve
+        })
+        here.set(marker.key, step)
         try {
           const current = await stored()
           if (!isDraftPlaceholder(current.number)) {
+            if (untilCommit) {
+              throw refusal(
+                `Another request finalized this invoice at the same moment; its number is ${current.number!}.`,
+                { status: 409 },
+              )
+            }
             // Another request issued the invoice after this one had read it. Both answer
             // with the same number.
             return { issuedAt: current.issuedAt, number: current.number! }
@@ -267,9 +317,13 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           }
           throw error
         } finally {
-          // Fails when the database has ended the request's transaction; the marker is then
-          // undone with everything else the transaction wrote.
-          await dropMarker(req, marker).catch(() => undefined)
+          // On SQL this fails when the database has ended the request's transaction; the
+          // marker is then undone with everything else the transaction wrote.
+          await releaseMarker(req, marker).catch(() => undefined)
+          if (here.get(marker.key) === step) {
+            here.delete(marker.key)
+          }
+          done()
         }
       }
       if (Date.now() > deadline) {
@@ -1013,24 +1067,14 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             throw refusal('The invoice number must be text', { path: 'number' })
           }
 
-          // On MongoDB with transactions, requests that will draw a number from the series take
-          // turns, and they have to line up before their transaction runs its first operation
-          // (see `holdSequenceTurn`). This hook is the one place that early. It cannot see the
-          // stored invoice yet, so an update that sets a status other than `draft` lines up
-          // even when the invoice turns out to have its number already; that costs a short
-          // wait and nothing else.
-          const drawsOnCreate =
-            !!numbering &&
-            operation === 'create' &&
-            !data?.number?.trim() &&
-            (numbering.assign === 'create' || (data?.status ?? 'draft') !== 'draft')
-          const drawsOnUpdate =
-            numbering?.assign === 'finalize' && operation === 'update' && !!data?.status && data.status !== 'draft'
           // No invoice gets a number before the database refuses two invoices with one number
           // (see `ensureUniqueIndex`: on MongoDB that index may still be missing after a start).
-          if (drawsOnCreate || drawsOnUpdate) {
-            await lineUpForInvoiceNumber(req, invoicesSlug, sequencesSlug)
-          } else if (operation === 'create') {
+          // Checked here, before the request's transaction has run anything, for every
+          // operation that can store a number: a create, and an update that sets a status
+          // other than `draft` (which numbers a draft with `assign: 'finalize'`).
+          const finalizes =
+            numbering?.assign === 'finalize' && operation === 'update' && !!data?.status && data.status !== 'draft'
+          if (operation === 'create' || finalizes) {
             await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
           }
           return args

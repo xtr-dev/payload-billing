@@ -91,8 +91,7 @@ it for an invoice paid outside the provider, such as by bank transfer.
 ### Sequences
 
 `billing-sequences` holds one counter per invoice number series: `key` (`invoice:2026`) and
-`value`, the last number handed out. On MongoDB as a replica set it also holds the queue that
-requests wait in (`key: 'lock:invoice-numbers'`). It is hidden in the admin panel and closed to
+`value`, the last number handed out. It is hidden in the admin panel and closed to
 REST and GraphQL. See [What each database guarantees](./invoices.md#what-each-database-guarantees).
 
 ### Refunds

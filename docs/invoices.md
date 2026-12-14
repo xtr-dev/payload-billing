@@ -182,8 +182,9 @@ a user) draw one number between them, and both answer with it. The first one dra
 and stores it on the invoice at once, before the rest of its update; the second waits for that:
 on Postgres for the first request's commit, on a database without transactions up to 5
 seconds, after which it is refused with a 409 and can be sent again. On MongoDB as a replica set
-the second request can be ended by a write conflict instead, which it reports as a 503; nothing
-of it is stored.
+the second request is refused with a 409 that names the number the invoice got: MongoDB does
+not let a transaction write a document that another one changed after it began. Nothing of the
+refused request is stored and no number is drawn for it.
 
 A request that only saves something else on the draft at that moment (a note, a line) does not
 undo the finalizing. An update writes `number`, `issuedAt` and `status` only when it changes
@@ -191,13 +192,14 @@ them, so the slower request cannot put back the placeholder, the empty date or `
 read before the invoice was issued; it answers with the invoice as it is stored. This does not
 apply when you turn on `versions: { drafts: true }` for the collection.
 
-If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): with
-transactions the number goes back to the series with everything else. Without transactions the
+If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): on
+Postgres the number goes back to the series with everything else. Without transactions the
 draft keeps the number it drew, stays a draft, and uses that number when it is finalized again,
-so no number is lost. While a request is finalizing a draft, the sequences collection holds a
-marker for it (`key: 'finalizing:invoices:<id>'`). A server that stops at that moment, on a
-database without transactions, leaves the marker behind; finalizing that draft answers 409 for
-one minute, after which the marker is taken over.
+so no number is lost. On MongoDB as a replica set the draft gets its placeholder back and the
+number is used up: a gap. While a request is finalizing a draft, the sequences collection holds
+a marker for it (`key: 'finalizing:invoices:<id>'`). A server that stops at that moment, on
+MongoDB or on a database without transactions, leaves the marker behind; finalizing that draft
+answers 409 for one minute, after which the marker is taken over.
 
 Nothing stops you from setting an issued invoice back to `draft`. It keeps its number.
 
@@ -221,11 +223,14 @@ Tax authorities in many countries expect the numbers of issued invoices to run w
 plugin assigns consecutive numbers. Whether the series stays complete also depends on your
 project:
 
-1. **Use a database with transactions**: Postgres, MongoDB as a replica set, or SQLite with
-   `transactionOptions`. There the counter is rolled back together with an invoice that could not
-   be stored. Without transactions a create that fails after its number was drawn has used that
-   number, see [What each database guarantees](#what-each-database-guarantees).
-2. **Assign numbers on finalizing** (`assign: 'finalize'`) if you delete drafts.
+1. **Use Postgres** (or SQLite with `transactionOptions`, for one request at a time). There the
+   counter is rolled back together with an invoice that could not be stored. On MongoDB, and
+   on SQLite without transactions, a create that fails after its number was drawn has used that
+   number, see [What each database guarantees](#what-each-database-guarantees). If you have to
+   prove that your numbers have no gaps, use Postgres.
+2. **Assign numbers on finalizing** (`assign: 'finalize'`) if you delete drafts. It also makes a
+   failure after the draw rare on the databases that do not give numbers back: by the time a
+   draft is finalized its fields have been stored and checked once, and little is left to fail.
 3. **Do not delete issued invoices.** Set them to `void`. The default access lets every admin
    user delete invoices. To allow that for drafts only:
 
@@ -244,11 +249,10 @@ project:
    change a number; the Local API can.
 5. **Do not pass explicit numbers** in the form of the series, or accept that they are yours to
    keep in order.
-6. **Keep hooks on invoices short** on Postgres and on MongoDB as a replica set. A request holds
-   the series from the moment it draws its number until its transaction ends, hooks included, so
-   a hook that takes ten seconds holds up every other invoice of that series for ten seconds
-   (on MongoDB: of every series). On Postgres each waiting request also keeps a connection of
-   the pool, so with more requests waiting than the pool has connections (10 by default in
+6. **Keep hooks on invoices short** on Postgres. A request holds the series from the moment it
+   draws its number until its transaction ends, hooks included, so a hook that takes ten
+   seconds holds up every other invoice of that series for ten seconds. Each waiting request
+   also keeps a connection of the pool, so with more requests waiting than the pool has connections (10 by default in
    node-postgres), every other query of that server process waits as well. A request waits at
    most 30 seconds for its number and is then refused with a 503.
 
@@ -265,13 +269,13 @@ Whether a number can go unused is another matter, and that depends on transactio
 | Database | Two invoices with one number | Creates at the same moment | A create that fails after its number was drawn |
 |---|---|---|---|
 | Postgres | Never | All succeed, numbered in a row. A request waits for the one before it to commit | The number is given back |
-| MongoDB as a replica set | Never | All succeed, numbered in a row. Requests wait in a queue | The number is given back |
 | SQLite with `transactionOptions` | Never | SQLite allows one write transaction at a time and Payload does not wait for it: most of several creates at once fail with `SQLITE_BUSY`, also with `'timestamp'` numbers. Those that succeed are numbered in a row | The number is given back |
 | SQLite without transactions (Payload's default) | One server process: never. Several processes on one file: not supported, answered invoices can be lost and their numbers issued again, see below | One server process: all succeed, numbered in a row | The number is used up: a gap. That includes a create that Payload's own validation refuses, because the number is drawn before the fields are checked |
-| MongoDB without a replica set | Never | All succeed, numbered in a row | The number is used up: a gap, also for a create that validation refuses |
+| MongoDB, as a replica set or without one | Never | All succeed, each with a number of its own. No request waits for another, so the order of the numbers can differ from the order in which the invoices are stored | The number is used up: a gap, also for a create that validation refuses |
 
-So for a series without gaps under load, use Postgres or MongoDB as a replica set. SQLite fits
-one server process.
+So for a series without gaps under load, use Postgres. On MongoDB numbers are unique and
+consecutive, with a gap for every create that failed after its draw; `assign: 'finalize'` makes
+those rare. SQLite fits one server process.
 
 - **SQLite, several server processes on one file.** Not supported: use one server process, or
   Postgres. It is a fault of Payload's SQLite adapter, measured on Payload 3.96 without this
@@ -305,35 +309,24 @@ one server process.
   `'serializable'`, most requests that had to wait for another one's number fail with a
   serialization error, answered as a 503, and have to be sent again; do not use those levels
   with a counter.
-- **MongoDB as a replica set** aborts one of two transactions that write the same document
-  instead of making one wait. So requests that are going to draw a number wait in a queue first:
-  a document in the sequences collection (`lock:invoice-numbers`) hands out tickets, and requests
-  are served in the order they arrived. A request waits at most 30 seconds and is then refused
-  with a 503 that says to try again. If two requests draw at the same moment after all, MongoDB
-  ends one of them and the caller gets the same 503. Neither case can give a number twice.
-- **MongoDB, a server that stops while it has the turn.** The server whose turn it is reports to
-  the queue every second. When it has been silent for 10 seconds, measured on the database's
-  clock (the clocks of your servers do not have to agree), the queue moves on. If the server
-  died in the middle of its transaction, MongoDB keeps that transaction open until
-  `transactionLifetimeLimitSeconds` has passed and its periodic clean-up has run: measured 60
-  to 90 seconds with the default of 60 (about one and a half times the limit). Until then every
-  request for an invoice number is refused with a 503. A request that was still waiting in the
-  queue when its server stopped costs the others 2 seconds, and these add up: a server that
-  stops with 100 requests waiting holds up the other servers for about 200 seconds.
-- **MongoDB, a transaction that is never ended.** A request that keeps the turn for more than
-  65 seconds is passed in the same way (measured after about 74 seconds). This is code that
-  opened a transaction, created an invoice in it and never committed or rolled back. Until it
-  is passed, other requests wait and are refused with a 503 after 30 seconds; after it, they are
-  refused with a 503 at once until MongoDB has ended that transaction (up to 90 seconds after it
-  started, with the default limit).
-- **MongoDB, payments.** A payment that is set to `succeeded` marks its invoice paid in the same
-  transaction, and with `assign: 'finalize'` that gives a draft invoice its number. Such a
-  request takes its place in the queue before anything else, like a create. When the status
-  comes from a provider (webhook, sync, the test provider), a write that MongoDB ends with a
-  conflict is repeated by the plugin, for up to 10 seconds.
-- **MongoDB, one queue.** All series share the queue, so invoices of different series wait for
-  each other, and with `assign: 'finalize'` every update that sets a status other than `draft`
-  waits in it, also for an invoice that already has its number.
+- **MongoDB** ends one of two transactions that write the same document instead of making one
+  wait. A counter inside the request's transaction would therefore refuse requests whenever
+  two of them overlap. So on MongoDB the counter is never part of a transaction, with or
+  without a replica set: the draw is one update that MongoDB applies to one request at a time
+  and that is final at once. No request waits for another or is refused because of the series,
+  and a server that stops in the middle of a request holds nobody up. The price is the gap: the
+  rest of the request can still fail (a hook of yours, a field that is invalid, the server
+  stopping), and its number is then not used by any invoice.
+- **MongoDB, two requests for one invoice.** What MongoDB does with two transactions that write
+  the same document also holds for your invoices: of two updates of one invoice at the same
+  moment, one is ended with a write conflict and can be sent again. Payload answers it with a
+  500; when it is the plugin's own statement that MongoDB refuses (the one that stores a
+  draft's new number while another request saved that draft), the answer is a 503 that says to
+  try again, and the number drawn for it is a gap. For two requests that finalize the same
+  draft the plugin sees it coming: the second is refused with a 409 that names the number the
+  invoice got, before it draws one itself.
+  When a payment's status comes from a provider (webhook, sync, the test provider), a write
+  that MongoDB ends this way is repeated by the plugin, for up to 10 seconds.
 - **MongoDB, the indexes.** Payload builds MongoDB indexes in the background after it has
   started, unless you set `ensureIndexes: true` on the adapter. The counter does not need any of
   them. The unique index on an invoice's `number` is what refuses a number you pass yourself
@@ -341,10 +334,6 @@ one server process.
   process is written and builds it if it is missing. If MongoDB cannot build it, because two
   stored invoices already have the same number, creating invoices fails (a 500 for the caller;
   the server log names the cause) until one of the two has another number or is deleted.
-- **MongoDB, your own transaction.** When you create an invoice with a `req` whose transaction
-  has already read or written something, and another request commits a number before yours draws
-  one, MongoDB refuses yours with a write conflict, which the plugin reports as a 503. Run the
-  transaction again.
 - The collection is hidden in the admin panel and closed to REST and GraphQL. To look at a
   counter, use the Local API:
 
@@ -353,8 +342,7 @@ one server process.
   // [{ key: 'invoice:2026', value: 41 }]: the last number handed out in 2026 was 41
   ```
 
-  The key is the series name, followed by `:` and the year with `reset: 'yearly'`. On MongoDB the
-  result also has the queue's document (`key: 'lock:invoice-numbers'`, no `value`). To move a
+  The key is the series name, followed by `:` and the year with `reset: 'yearly'`. To move a
   series forward, raise `startAt`.
 
 ## Amounts

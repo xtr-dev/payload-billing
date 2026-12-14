@@ -99,10 +99,11 @@ Other things that changed with it:
   that has a date cannot lose it again (`issuedAt: null` is a 400).
 - Code that parsed the timestamp out of a generated number no longer finds one. Read `issuedAt`
   or `createdAt`.
-- On a database with transactions, a create that fails gives its number back. On SQLite without
-  `transactionOptions` and on MongoDB without a replica set it uses the number up.
-- On Postgres and on MongoDB as a replica set, invoices created at the same moment are stored one
-  after another: each waits for the one before it to commit, hooks included.
+- On Postgres (and SQLite with `transactionOptions`) a create that fails gives its number back.
+  On MongoDB, with or without a replica set, and on SQLite without `transactionOptions` it uses
+  the number up: the series has a gap there. Numbers are unique on every database.
+- On Postgres, invoices created at the same moment are stored one after another: each waits for
+  the one before it to commit, hooks included. On MongoDB no create waits for another.
 - `number` can no longer be set or changed through REST, GraphQL or the admin panel (400 on
   `number`), on a new invoice, a draft or an issued one. Your own code can still write any
   number with the Local API. With `invoiceNumbers: 'timestamp'` the field stays editable.

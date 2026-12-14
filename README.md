@@ -671,9 +671,9 @@ options, the hook with examples, fonts for other scripts and what was not tested
   yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - At most 1000 refunds per payment are counted when a refund is checked against the payment's
   amount.
-- Invoice numbers are consecutive, but a create that fails after its number was drawn uses the
-  number up on a database without transactions (SQLite by default, MongoDB without a replica
-  set). With transactions the number is given back. See
+- Invoice numbers are unique and consecutive, but a create that fails after its number was
+  drawn uses the number up on MongoDB and on SQLite without transactions. On Postgres the
+  number is given back. See
   [What a series without gaps needs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-a-series-without-gaps-needs).
 - The test provider's `checkoutUrl` and Mollie's default webhook URL assume Payload's API is
   served under `/api`. With another `routes.api`, pass Mollie's `webhookUrl` option yourself. The

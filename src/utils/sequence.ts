@@ -26,17 +26,16 @@ import { wait } from './transientError'
  *    transaction, and holds on every database Payload supports.
  * 2. A value is given back when the document it was drawn for is not stored after all (no
  *    gaps). This needs the increment to be part of the transaction that stores the document,
- *    so it only exists on a database with transactions, and it means that requests draw one
- *    after another, each for as long as its transaction lasts:
+ *    so it only exists where a second request can wait for the first one's transaction, and
+ *    it means that requests draw one after another, each for as long as its transaction lasts:
  *    - Postgres, and SQLite with `transactionOptions`: the statement locks the counter's row
  *      until the request's transaction ends. A second request waits there.
- *    - MongoDB as a replica set: MongoDB does not make a second transaction wait for a
- *      document the first one wrote, it aborts one of the two with a write conflict. So
- *      requests queue up before they touch the counter, see {@link holdSequenceTurn}. The
- *      queue is only about availability: if it fails, a request is refused, never numbered
- *      twice.
- *    - SQLite without transactions and MongoDB without a replica set: the increment commits
- *      on its own. A create that fails afterwards has used its number.
+ *    - MongoDB, with or without a replica set: the increment is never part of the request's
+ *      transaction and commits on its own. MongoDB does not make a second transaction wait
+ *      for a document the first one wrote, it ends one of the two with a write conflict, so
+ *      a counter inside transactions would refuse requests whenever two overlap. A create
+ *      that fails after its draw has used its number.
+ *    - SQLite without transactions: the increment commits on its own, with the same result.
  */
 
 /** The parts of Payload's database adapters this file reads; none is in Payload's public types. */
@@ -101,7 +100,7 @@ const mongoCollection = (payload: Payload, collectionSlug: string): MongoCollect
  * The `_id` of the sequences document called `name` on MongoDB: an ObjectId made from the
  * name, so the same name is the same document on every server.
  *
- * Counters and the queue are found by `_id` and not by their `key` field, because `_id` is the
+ * Counters and markers are found by `_id` and not by their `key` field, because `_id` is the
  * one index MongoDB always has. The unique index on `key` is built by Payload in the background
  * after the first start, and a design that needed it gave several counter documents for one
  * series while it was missing. The id is an ObjectId like every other id of the collection, so
@@ -396,8 +395,8 @@ const withLockWaitLimit = async <T>(
 
 /**
  * Raises the counter of series `key` and returns the new value: one more than the last, or
- * `startAt` when that is higher or the series is new. The write joins the transaction of `req`
- * when it has an open one, and is then undone with it.
+ * `startAt` when that is higher or the series is new. On SQL the write joins the transaction of
+ * `req` when it has an open one, and is then undone with it. On MongoDB it never does.
  */
 export async function nextSequenceValue(
   req: PayloadRequest,
@@ -409,38 +408,31 @@ export async function nextSequenceValue(
   }
 
   if (isMongo(payload)) {
-    // `undefined` without an open transaction; the update then commits on its own.
-    const session = await getTransactionSession(payload, req)
     const _id = mongoSequenceId(payload, collection, key)
-    try {
-      // An update pipeline, because the new value depends on the stored one in a way `$inc`
-      // cannot express (a start value, and a floor).
-      const result = await upsertById(() =>
-        mongoCollection(payload, collection).findOneAndUpdate(
-          { _id },
-          [
-            {
-              $set: {
-                createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
-                key,
-                updatedAt: '$$NOW',
-                value: { $max: [{ $add: [{ $ifNull: ['$value', startAt - 1] }, 1] }, startAt] },
-              },
+    // Without the request's session on purpose: the update commits on its own, also when the
+    // request has a transaction open (see the note at the top of this file). MongoDB applies
+    // updates of one document one after another, so no two callers get the same value and
+    // none of them is refused or kept waiting.
+    //
+    // An update pipeline, because the new value depends on the stored one in a way `$inc`
+    // cannot express (a start value, and a floor).
+    const result = await upsertById(() =>
+      mongoCollection(payload, collection).findOneAndUpdate(
+        { _id },
+        [
+          {
+            $set: {
+              createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
+              key,
+              updatedAt: '$$NOW',
+              value: { $max: [{ $add: [{ $ifNull: ['$value', startAt - 1] }, 1] }, startAt] },
             },
-          ],
-          { includeResultMetadata: false, returnDocument: 'after', upsert: true, ...(session ? { session } : {}) },
-        ),
-      )
-      return readCounter(key, result)
-    } catch (error) {
-      if (isMongoRetryable(error)) {
-        // Another transaction raised the counter while this one was open, or the collection
-        // was locked for an index build. MongoDB has ended this transaction; nothing was
-        // numbered twice. The request can be sent again.
-        throw refusal(`Another request was drawing a number from series "${key}" at the same moment. Try again.`, { status: 503 })
-      }
-      throw error
-    }
+          },
+        ],
+        { includeResultMetadata: false, returnDocument: 'after', upsert: true },
+      ),
+    )
+    return readCounter(key, result)
   }
 
   const table = sqlSequencesTable(payload, collection, key)
@@ -530,9 +522,12 @@ interface MarkerArgs {
  * Puts a marker called `key` in the sequences collection, and tells whether this caller got
  * it: `false` when another request has put it there less than `staleAfterMs` ago and has not
  * taken it away. One statement, so of two requests that try at the same moment exactly one
- * gets it, with or without transactions. The write joins the request's transaction when it
- * has one; a second request then waits in this statement until the first one's transaction
- * has ended.
+ * gets it, with or without transactions.
+ *
+ * On SQL the write joins the request's transaction when it has one; a second request then
+ * waits in this statement until the first one's transaction has ended. On MongoDB it is
+ * written outside of any transaction, because a second transaction would not wait there but
+ * be ended with a write conflict; the second request sees the marker at once and gets `false`.
  *
  * A marker is a document like a counter, with the time it was put there (in milliseconds) as
  * its `value`. One that is older than `staleAfterMs` belongs to a request that is gone (its
@@ -542,7 +537,6 @@ export async function takeMarker(req: PayloadRequest, { collection, key, staleAf
   const { payload } = req
   const now = Date.now()
   if (isMongo(payload)) {
-    const session = await getTransactionSession(payload, req)
     try {
       // Matches a marker that is stale, or none. With a fresh marker in place the filter
       // matches nothing, the upsert tries to insert a second document with the same `_id`,
@@ -550,17 +544,12 @@ export async function takeMarker(req: PayloadRequest, { collection, key, staleAf
       await mongoCollection(payload, collection).findOneAndUpdate(
         { _id: mongoSequenceId(payload, collection, key), value: { $lt: now - staleAfterMs } },
         [{ $set: { createdAt: { $ifNull: ['$createdAt', '$$NOW'] }, key, updatedAt: '$$NOW', value: now } }],
-        { includeResultMetadata: false, upsert: true, ...(session ? { session } : {}) },
+        { includeResultMetadata: false, upsert: true },
       )
       return true
     } catch (error) {
       if (mongoErrorCode(error) === MONGO_DUPLICATE_KEY) {
         return false
-      }
-      if (isMongoRetryable(error)) {
-        // Another transaction is working on the same document, and MongoDB has ended this
-        // one. The request can be sent again.
-        throw refusal('Another request changed this document at the same moment. Try again.', { status: 503 })
       }
       throw error
     }
@@ -584,15 +573,38 @@ export async function takeMarker(req: PayloadRequest, { collection, key, staleAf
   return (result?.rows?.length ?? 0) === 1
 }
 
-/** Takes the marker `key` away again, see {@link takeMarker}. */
-export async function dropMarker(req: PayloadRequest, { collection, key }: MarkerArgs): Promise<void> {
+/**
+ * Whether a marker of this request stays in place until the request's transaction has ended:
+ * on MongoDB with a transaction. There a second request cannot wait for the first one's
+ * commit inside a statement, so the marker is what it waits for, and what the first request
+ * wrote in its transaction is only visible to others once that has ended.
+ */
+export async function markerOutlastsTransaction(req: PayloadRequest): Promise<boolean> {
+  return isMongo(req.payload) && (await getTransactionID(req.payload, req)) !== undefined
+}
+
+/**
+ * Takes the marker `key` away again, see {@link takeMarker}: at once, or when
+ * {@link markerOutlastsTransaction} says so, after the request's transaction has ended,
+ * committed or not, and before the request's caller has its answer.
+ */
+export async function releaseMarker(req: PayloadRequest, { collection, key }: MarkerArgs): Promise<void> {
   const { payload } = req
   if (isMongo(payload)) {
-    const session = await getTransactionSession(payload, req)
-    await mongoCollection(payload, collection).deleteOne(
-      { _id: mongoSequenceId(payload, collection, key) },
-      session ? { session } : {},
-    )
+    const drop = async () => {
+      await mongoCollection(payload, collection).deleteOne({ _id: mongoSequenceId(payload, collection, key) })
+    }
+    const transactionID = await getTransactionID(payload, req)
+    if (transactionID === undefined) {
+      await drop()
+      return
+    }
+    try {
+      runAfterRollback(payload, transactionID, drop, drop)
+    } catch {
+      // The transaction has ended already, so nothing will end it again.
+      await drop()
+    }
     return
   }
   const db = internals(payload)
@@ -746,39 +758,6 @@ export async function ensureUniqueIndex(payload: Payload, collection: string, fi
   }
 }
 
-/**
- * How often the request whose turn it is tells the queue that its server is still there, in
- * milliseconds.
- */
-const TURN_BEAT_MS = 1_000
-/**
- * How long the request whose turn it is may stay silent before a waiting request moves the
- * queue past it, in milliseconds: ten missed beats. Only a server that has stopped, or one
- * that cannot run a timer for this long, is passed. Passing a request that is still at work is
- * safe, see `holdSequenceTurn`: the two then draw at the same moment and MongoDB ends one.
- */
-const TURN_LEASE_MS = 10_000
-/**
- * How long a request reports that it still has the turn, in milliseconds. After that it falls
- * silent and is passed like a server that stopped. MongoDB ends a transaction that is older
- * than `transactionLifetimeLimitSeconds`, 60 seconds by default, without telling the server
- * that opened it, so a request that still has the turn after this long is one whose
- * transaction is gone (host code that never ended it, for example). Without this limit such a
- * request would keep every other one waiting for as long as its server runs.
- */
-const TURN_HOLD_LIMIT_MS = 65_000
-/**
- * How long the queue waits for the request with the next ticket to take its turn before it is
- * skipped, in milliseconds. A waiting request looks every {@link TURN_POLL_MS}, so only one
- * that is gone (timed out, or its server stopped) or whose server is blocked for seconds
- * misses this. A skipped request that is still there takes a new ticket.
- */
-const TURN_CLAIM_MS = 2_000
-/** How long a request waits in the queue before it gives up, in milliseconds. */
-const TURN_WAIT_MS = 30_000
-/** How often the request that is next looks whether it is its turn, in milliseconds. */
-const TURN_POLL_MS = 10
-
 /** What this process still has to finish for transactions that were rolled back, by Payload instance and transaction id. */
 const rollbackWork = new WeakMap<Payload, Map<string, Promise<void>[]>>()
 
@@ -844,203 +823,4 @@ export const runAfterRollback = (
     pending.set(key, [...(pending.get(key) ?? []), run().catch(() => undefined)])
   })
   waitForRollbackWork(payload)
-}
-
-/** The turns held by this process, by Payload instance and transaction id. */
-const heldTurns = new WeakMap<Payload, Set<number | string>>()
-
-/**
- * Makes requests that are about to draw a number wait their turn, on MongoDB with
- * transactions. It returns once it is this request's turn; the turn passes on when the
- * request's transaction ends, committed or not. On any other database it returns at once:
- * there the counter's statement waits by itself.
- *
- * Why MongoDB needs it: a transaction there reads the data as it was at its first operation,
- * and a write to a document that another transaction changed since then (or is changing now)
- * is refused with a write conflict, which ends the whole transaction. Two requests that each
- * raise the counter in their own transaction can therefore not overlap. Because a request
- * takes its turn before its transaction has run anything, the transaction's view of the data
- * starts after the previous holder's commit, and its increment cannot conflict.
- *
- * The queue is one document with a fixed `_id` (see `mongoSequenceId`), written outside of
- * any transaction:
- *
- * - `next`: the last ticket handed out. A request takes a ticket by raising it.
- * - `serving`: the ticket whose turn it is. Tickets are served in the order they were taken,
- *   so a request that arrived earlier is never overtaken by later ones, however many there are.
- * - `claimed`: whether the owner of `serving` has taken its turn, and `since`: when `serving`
- *   or `claimed` last changed.
- * - `abandoned`: tickets whose request gave up waiting; they are passed over at once.
- *
- * A request waits until `serving` is its ticket, claims it, and on the end of its transaction
- * sets `serving` to the next ticket. While it has the turn it renews `since` every
- * {@link TURN_BEAT_MS}, for at most {@link TURN_HOLD_LIMIT_MS}. Two things keep the queue moving when a ticket's owner is gone: a
- * ticket that is not claimed within {@link TURN_CLAIM_MS} is skipped, and so is a claimed one
- * whose `since` is older than {@link TURN_LEASE_MS}. Both ages are measured by the database's
- * own clock (`$$NOW`), so servers whose clocks differ agree on them.
- *
- * What the queue is not: it is not what keeps numbers unique. When it is bypassed (a server
- * that was passed over although it was still at work, or one that died with its transaction
- * open, which MongoDB only ends after `transactionLifetimeLimitSeconds`), two transactions
- * raise the counter at once and MongoDB ends one of them with a write conflict, which
- * `nextSequenceValue` reports as "try again".
- *
- * Call it before the request's first database operation (the collection's `beforeOperation`
- * hook). A transaction that had already read something when it took its turn can still be
- * refused with a write conflict, when another request committed a number in between; the
- * caller of such a transaction runs it again, as for any write conflict on MongoDB.
- */
-export async function holdSequenceTurn(req: PayloadRequest, collection: string, name: string): Promise<void> {
-  const { payload } = req
-  if (!isMongo(payload)) {
-    return
-  }
-  const transactionID = await getTransactionID(payload, req)
-  if (transactionID === undefined) {
-    return
-  }
-  // One request can store several invoices in one transaction; it keeps the turn it has.
-  const held = heldTurns.get(payload) ?? new Set()
-  heldTurns.set(payload, held)
-  if (held.has(transactionID)) {
-    return
-  }
-  held.add(transactionID)
-
-  await indexBuildsSettled(payload, collection)
-  const queue = mongoCollection(payload, collection)
-  const _id = mongoSequenceId(payload, collection, `lock:${name}`)
-  const options = { includeResultMetadata: false, returnDocument: 'after' }
-
-  /** Takes the next ticket. The first call creates the queue with ticket 1 being served. */
-  const takeTicket = async (): Promise<number> => {
-    const queued = await upsertById(() =>
-      queue.findOneAndUpdate(
-        { _id },
-        [
-          {
-            $set: {
-              claimed: { $ifNull: ['$claimed', false] },
-              createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
-              key: `lock:${name}`,
-              next: { $add: [{ $ifNull: ['$next', 0] }, 1] },
-              serving: { $ifNull: ['$serving', 1] },
-              since: { $ifNull: ['$since', '$$NOW'] },
-              updatedAt: '$$NOW',
-            },
-          },
-        ],
-        { ...options, upsert: true },
-      ),
-    )
-    return Number(queued?.next)
-  }
-  /** Moves the queue past ticket `from` when it is still the one being served. */
-  const pass = (from: number, filter: Record<string, unknown> = {}) =>
-    queue.updateOne(
-      { _id, serving: from, ...filter },
-      [
-        {
-          $set: {
-            abandoned: { $filter: { cond: { $gt: ['$$this', from] }, input: { $ifNull: ['$abandoned', []] } } },
-            claimed: false,
-            serving: from + 1,
-            since: '$$NOW',
-            updatedAt: '$$NOW',
-          },
-        },
-      ],
-    )
-
-  let ticket: number | undefined
-  const deadline = Date.now() + TURN_WAIT_MS
-  try {
-    ticket = await takeTicket()
-    for (let lastStaleCheck = Date.now(); ; ) {
-      const state = await queue.findOne({ _id })
-      const serving = Number(state?.serving)
-      if (serving > ticket) {
-        // The queue went past this ticket while this server was too busy to claim it.
-        ticket = await takeTicket()
-        continue
-      }
-      if (serving === ticket && state?.claimed !== true) {
-        const claim = await queue.updateOne(
-          { _id, claimed: false, serving: ticket },
-          [{ $set: { claimed: true, since: '$$NOW', updatedAt: '$$NOW' } }],
-        )
-        if (claim.modifiedCount === 1) {
-          break
-        }
-        continue
-      }
-      if (serving < ticket && state?.claimed !== true && Array.isArray(state?.abandoned) && state.abandoned.includes(serving)) {
-        // The request with that ticket gave up waiting and said so: nobody will claim it.
-        await pass(serving, { claimed: false })
-        continue
-      }
-      if (Date.now() - lastStaleCheck > TURN_CLAIM_MS / 4) {
-        lastStaleCheck = Date.now()
-        // Move the queue on when the ticket being served has no owner any more: not claimed
-        // in time, or claimed longer ago than a transaction can live.
-        const stale = await pass(serving, {
-          $expr: { $lt: ['$since', { $subtract: ['$$NOW', { $cond: ['$claimed', TURN_LEASE_MS, TURN_CLAIM_MS] }] }] },
-        })
-        if (stale.modifiedCount === 1) {
-          continue
-        }
-      }
-      if (Date.now() > deadline) {
-        throw refusal(
-          `Timed out waiting for a number from series "${name}": the requests ahead took longer than ${TURN_WAIT_MS / 1000} seconds. Try again.`,
-          { status: 503 },
-        )
-      }
-      // Requests far back in the queue look less often than the one that is next.
-      await wait(Math.min(TURN_POLL_MS * (ticket - serving), 150) + Math.random() * 5)
-    }
-  } catch (error) {
-    held.delete(transactionID)
-    if (ticket !== undefined) {
-      // Tells the queue not to wait for this ticket. Best effort: without it the ticket is
-      // skipped after TURN_CLAIM_MS.
-      await queue.updateOne({ _id }, { $addToSet: { abandoned: ticket } }).catch(() => undefined)
-    }
-    throw error
-  }
-
-  const heldTicket = ticket
-  // Tells waiting requests that this server is still there. Not kept alive for: a process
-  // that is shutting down does not wait for this timer.
-  const claimedAt = Date.now()
-  const beat = setInterval(() => {
-    if (Date.now() - claimedAt > TURN_HOLD_LIMIT_MS) {
-      clearInterval(beat)
-      return
-    }
-    void queue
-      .updateOne({ _id, claimed: true, serving: heldTicket }, [{ $set: { since: '$$NOW' } }])
-      .catch(() => undefined)
-  }, TURN_BEAT_MS)
-  beat.unref?.()
-  const release = async () => {
-    clearInterval(beat)
-    held.delete(transactionID)
-    try {
-      await pass(heldTicket, { claimed: true })
-    } catch (error) {
-      // Waiting requests then move the queue on after TURN_LEASE_MS.
-      payload.logger.error(`Could not pass on the turn for number series "${name}": ${String(error)}`)
-    }
-  }
-
-  try {
-    // Registered for both ends of the transaction: the turn passes on after a commit and
-    // after a rollback alike, and in both cases before the request's caller has its answer.
-    runAfterRollback(payload, transactionID, release, release)
-  } catch (error) {
-    // The transaction ended while this request waited, so nothing will end it again.
-    await release()
-    throw error
-  }
 }

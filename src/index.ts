@@ -10,7 +10,7 @@ export { refundPayment, processRefund, processPendingRefunds, syncPaymentRefunds
 export type { RefundPaymentArgs } from './refunds'
 export { syncPaymentFromProvider, expirePendingPayments } from './payments'
 export { redactProviderData } from './utils/redactProviderData'
-export { removeStoredPaymentRefunds, repairUnreadableInvoiceFigures } from './upgrade'
+export { removeStoredPaymentRefunds, repairUnreadableInvoiceFigures, trimInvoiceNumbers } from './upgrade'
 export type { UpgradeStep } from './upgrade'
 export { PAYMENT_EXPIRY_TASK_SLUG, REFUND_SWEEP_TASK_SLUG, REFUND_TASK_SLUG } from './plugin/jobs'
 export type { PendingPaymentExpiryConfig, RefundJobsConfig } from './plugin/jobs'

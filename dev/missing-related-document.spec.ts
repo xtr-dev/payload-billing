@@ -253,6 +253,9 @@ describe('an invoice that exists but cannot be updated', () => {
     })
 
     expect((await reloadPayment(payment.id)).status).toBe('succeeded')
-    expect(errors).toEqual(['[Payments Collection] Failed to update invoice status: Error: invoice update refused'])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('[Payments Collection] Failed to update invoice status: Error: invoice update refused')
+    // The message says what settles the invoice later.
+    expect(errors[0]).toContain('reported or saved as succeeded again')
   })
 })

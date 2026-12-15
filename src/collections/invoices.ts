@@ -42,7 +42,7 @@ import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
 import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
 import { withoutPadding } from '../utils/paddedNumbers'
-import { isLinkRefusal, paymentLinks } from '../utils/paymentLink'
+import { paymentLinks } from '../utils/paymentLink'
 import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
 import { LOST_TO_ANOTHER_REQUEST, wait, writeConflictAnswer } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
@@ -55,7 +55,7 @@ import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
 import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, refuseWhenStale, settlementKept } from '../utils/staleSave'
-import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
+import { findSideEffectTarget } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
 
@@ -1332,6 +1332,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
         // An update that starts to record a payment writes itself into that payment before
         // its own write, and is refused when the payment has gone to another invoice.
+        // Once the invoice is stored, the payment is asked whether it still points at it: a
+        // request that lost its transaction in between has stored the invoice without the link.
+        afterChange: [links.invoiceKeepsLinkedPayment],
         beforeChange: [leaveUnchangedOut(sameDocument), links.invoiceLinksPayment, writeWithPendingStatus('payment')],
         beforeValidate: [
           keepWhatThePaymentRecorded('payment', 'removing its payment'),
@@ -1452,25 +1455,11 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             // A new invoice that records a payment is written into that payment, now that it
             // has an id. Creating the invoice locks the payment row until this request's
             // transaction ends (the invoice points at it), so the payment is updated inside
-            // that transaction. A payment that went to another invoice at the same moment
-            // fails the request (see `paymentLinks`); any other failure of the payment's
-            // update follows the rule of `runHookSideEffect`.
+            // that transaction. Any failure of that fails the request and the invoice is not
+            // kept (see `paymentLinks`): an invoice stored with a payment that does not point
+            // back at it is what the rule between the two forbids.
             if (doc.payment) {
-              let refused: unknown
-              await runHookSideEffect(
-                req,
-                () => links.linkNewInvoice(req, doc),
-                (error) => {
-                  if (isLinkRefusal(error)) {
-                    refused = error
-                  } else {
-                    logger.error(`Failed to link payment to invoice: ${String(error)}`)
-                  }
-                },
-              )
-              if (refused) {
-                throw refused as Error
-              }
+              await links.linkNewInvoice(req, doc)
             }
           }
 

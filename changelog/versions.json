@@ -3,6 +3,526 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.17.0",
+      "date": "2026-12-15",
+      "commit": "f5e542b",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "versions of payments, invoices and refunds follow read access, and notes of the last review (#219)",
+            "commit": "a7ca2a2",
+            "hash": "a7ca2a239e25730fd1fb4600fc872c20dc3d37d0",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "refuse API writes to payments, invoices and refunds unless the host's access allows them (#218)",
+            "commit": "ef91ab5",
+            "hash": "ef91ab5649cf0fd87f0d5a4c3e4188c3cb60a5c6",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "decide who gets a payment by a counter that only the plugin's statements write (#217)",
+            "commit": "583564b",
+            "hash": "583564ba8049ba0d0d5cd302baade77054573802",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "let the database decide between a takeover of a payment and the invoice that records it (#216)",
+            "commit": "0dadf21",
+            "hash": "0dadf2178eea79340f648cc7376cf7a6aa5b5b27",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep a payment on one invoice when a request stops halfway (#215)",
+            "commit": "ce89a49",
+            "hash": "ce89a49935a3f45d24b9eb243405706846227a6e",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep a payment on one invoice and treat all white space as padding (#214)",
+            "commit": "39629b8",
+            "hash": "39629b8bd2a920ab2f7a98fab2f32d964e4e218c",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "settle an invoice only when its payment becomes succeeded, and close three API-caller gaps (#212)",
+            "commit": "e93ab6e",
+            "hash": "e93ab6e2b9c4ab98b71c9f2bc81a17fbe0cbdad7",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "accept only the stored updatedAt as current, and keep paid, its date and its payment in one write (#205)",
+            "commit": "9c3598e",
+            "hash": "9c3598eb0be0f28e8e83855a3742f7fd9bd8ad04",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the paid state through stale and overlapping saves, and the number through host hooks and stopped servers (#201)",
+            "commit": "70573ba",
+            "hash": "70573ba8b282060b045958bb816c403e78f4cfb7",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep an issued number through overlapping updates, number MongoDB without a queue, and limit waits (#196)",
+            "commit": "97c32ab",
+            "hash": "97c32ab76bd5ce5b39bc7a2c259cd4c852937861",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse malformed money input, keep refund tax exact, and keep 0.16.0's unreadable figures operable (#195)",
+            "commit": "082d150",
+            "hash": "082d150d0bb1edc80cf5488a55e2cf156d4e1ca1",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "one number per invoice on every database, and limits on what API callers may set (#194)",
+            "commit": "29592e4",
+            "hash": "29592e4cb1b003241e0d9adaac1bc13d907c0d5e",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse money that is not a whole number, and keep tax figures and refund splits exact (#193)",
+            "commit": "3bd1275",
+            "hash": "3bd12750efe2560d031baaf4ec8f30431772008c",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": null,
+            "description": "export MollieProviderConfig from /mollie only (#190)",
+            "commit": "eb8d752",
+            "hash": "eb8d7528dc219b7afe739f64263ef03ce272241d",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "move the PDF API to its own entry and add customerNotes to invoices (#189)",
+            "commit": "d9816b7",
+            "hash": "d9816b71f7c8129f4441d0008e45955986a50d9f",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "calculate invoice tax per rate and record it on refunds (#187)",
+            "commit": "fd8ce30",
+            "hash": "fd8ce30b6ade6772819451816a88d62cc69d0c6b",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "number invoices consecutively per calendar year (#186)",
+            "commit": "99b67bf",
+            "hash": "99b67bf531297caad46f94b155018e2567604ef0",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "require Node.js ^22.23.5, ^24.22.3 or >=26.13.1 (#184)",
+            "commit": "86311fd",
+            "hash": "86311fde8bbfef61515695c90a25776151061a99",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "refuse API writes to payments, invoices and refunds unless the host's access allows them (#218)",
+            "commit": "ef91ab5",
+            "hash": "ef91ab5649cf0fd87f0d5a4c3e4188c3cb60a5c6",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "lock the figures of an issued or paid invoice for API callers (invoices.lockTotals) (#198)",
+            "commit": "cc21ced",
+            "hash": "cc21ced2cc87dc942d6b14c157571ab5bcb263f6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "move the PDF API to its own entry and add customerNotes to invoices (#189)",
+            "commit": "d9816b7",
+            "hash": "d9816b71f7c8129f4441d0008e45955986a50d9f",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "render invoices as PDF (#188)",
+            "commit": "9272320",
+            "hash": "9272320cea3e5bda3450bda99404c84b3e6854ff",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "calculate invoice tax per rate and record it on refunds (#187)",
+            "commit": "fd8ce30",
+            "hash": "fd8ce30b6ade6772819451816a88d62cc69d0c6b",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "number invoices consecutively per calendar year (#186)",
+            "commit": "99b67bf",
+            "hash": "99b67bf531297caad46f94b155018e2567604ef0",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "require Node.js ^22.23.5, ^24.22.3 or >=26.13.1 (#184)",
+            "commit": "86311fd",
+            "hash": "86311fde8bbfef61515695c90a25776151061a99",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": "invoices",
+            "description": "calculate the tax of an invoice created in the admin panel (#220)",
+            "commit": "f5e542b",
+            "hash": "f5e542b1c603491faa9732821da34bc95b2980b9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "versions of payments, invoices and refunds follow read access, and notes of the last review (#219)",
+            "commit": "a7ca2a2",
+            "hash": "a7ca2a239e25730fd1fb4600fc872c20dc3d37d0",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "decide who gets a payment by a counter that only the plugin's statements write (#217)",
+            "commit": "583564b",
+            "hash": "583564ba8049ba0d0d5cd302baade77054573802",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "let the database decide between a takeover of a payment and the invoice that records it (#216)",
+            "commit": "0dadf21",
+            "hash": "0dadf2178eea79340f648cc7376cf7a6aa5b5b27",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep a payment on one invoice when a request stops halfway (#215)",
+            "commit": "ce89a49",
+            "hash": "ce89a49935a3f45d24b9eb243405706846227a6e",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep a payment on one invoice and treat all white space as padding (#214)",
+            "commit": "39629b8",
+            "hash": "39629b8bd2a920ab2f7a98fab2f32d964e4e218c",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "select refunds that are not manual with a query the oldest MongoDB adapter can run (#213)",
+            "commit": "8029a2e",
+            "hash": "8029a2e6cf4a1b7e072031310079a641d948f3af",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "settle an invoice only when its payment becomes succeeded, and close three API-caller gaps (#212)",
+            "commit": "e93ab6e",
+            "hash": "e93ab6e2b9c4ab98b71c9f2bc81a17fbe0cbdad7",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "write single fields of a stored document the same way on every supported Payload (#210)",
+            "commit": "795ae86",
+            "hash": "795ae86efd998437ff23e4cfe8c4fa93194eef45",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse a requester's extra invoice PDF requests before the invoice is read (#206)",
+            "commit": "db0a379",
+            "hash": "db0a379782342000c28a7491a39498b97556b4bc",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "accept only the stored updatedAt as current, and keep paid, its date and its payment in one write (#205)",
+            "commit": "9c3598e",
+            "hash": "9c3598eb0be0f28e8e83855a3742f7fd9bd8ad04",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the paid state through stale and overlapping saves, and the number through host hooks and stopped servers (#201)",
+            "commit": "70573ba",
+            "hash": "70573ba8b282060b045958bb816c403e78f4cfb7",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "repair step inside a migration, lockTotals on empty 0.16.0 figures, refunds above read committed (#200)",
+            "commit": "60a8679",
+            "hash": "60a8679aba9f8596bf903b9548a82c358b327f48",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "share the invoice PDF queue fairly, break text where pdfmake breaks it, and replace characters the font lacks (#199)",
+            "commit": "de8219e",
+            "hash": "de8219e0e2d7d27191edcf2378d3e5f7f37e60ec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep an issued number through overlapping updates, number MongoDB without a queue, and limit waits (#196)",
+            "commit": "97c32ab",
+            "hash": "97c32ab76bd5ce5b39bc7a2c259cd4c852937861",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep long words on the invoice PDF page, bound its render time, and refuse figures it cannot print truthfully (#197)",
+            "commit": "29cb870",
+            "hash": "29cb870581612e8c7f7b8048d4c49b680eb01ff0",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse malformed money input, keep refund tax exact, and keep 0.16.0's unreadable figures operable (#195)",
+            "commit": "082d150",
+            "hash": "082d150d0bb1edc80cf5488a55e2cf156d4e1ca1",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "one number per invoice on every database, and limits on what API callers may set (#194)",
+            "commit": "29592e4",
+            "hash": "29592e4cb1b003241e0d9adaac1bc13d907c0d5e",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse money that is not a whole number, and keep tax figures and refund splits exact (#193)",
+            "commit": "3bd1275",
+            "hash": "3bd12750efe2560d031baaf4ec8f30431772008c",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "refuse invoices a PDF cannot show truthfully, and correct what it prints (#192)",
+            "commit": "3bad59a",
+            "hash": "3bad59aad1f48f795955745976a35cf0f4ed3a7f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the invoices table upgradable from 0.16.0 on SQLite (#191)",
+            "commit": "3451790",
+            "hash": "345179018a1cf0cf10c51f1476ddab528cdea10a",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "add a Works with section to the README (#208)",
+            "commit": "5fb7a59",
+            "hash": "5fb7a596cee1100fa4339e621d8ec499010acab1",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "link the Kiln live demo (#207)",
+            "commit": "f822813",
+            "hash": "f822813ecf1ac043ba82fc5471f1e439d8fc0128",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "state the SQLite single-writer limit, the MongoDB standalone void race and the corners of draft numbering (#202)",
+            "commit": "4521682",
+            "hash": "45216825cca964a26cc5ae00fca56a8d0044fc4a",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "refactor",
+            "scope": null,
+            "description": "export MollieProviderConfig from /mollie only (#190)",
+            "commit": "eb8d752",
+            "hash": "eb8d7528dc219b7afe739f64263ef03ce272241d",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps-dev",
+            "description": "move to vitest 5 and current test tools (#185)",
+            "commit": "076e28f",
+            "hash": "076e28fcf8a53b5c7ca7e6995f3efdaa939aab74",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps-dev",
+            "description": "bump graphql from 16.11.0 to 16.15.0 (#178)",
+            "commit": "6c8cebe",
+            "hash": "6c8cebe85e28afbfc758b1224e37e7d0945a0e54",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps-dev",
+            "description": "bump pino from 9.5.0 to 10.4.0 (#177)",
+            "commit": "f956ff8",
+            "hash": "f956ff8c72c0f8399c1a78b336aeb8c5771f3526",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps-dev",
+            "description": "bump the development group across 1 directory with 13 updates (#183)",
+            "commit": "fcc71e1",
+            "hash": "fcc71e135b69892be5fdca7fff2f493e1c88db5b",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "run CI on Node 22 and ignore majors that cannot land yet (#182)",
+            "commit": "9e1b556",
+            "hash": "9e1b5569de00c1bdfc9571a29f5106e62bfd4ac7",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps",
+            "description": "bump the actions group across 1 directory with 4 updates (#174)",
+            "commit": "9b519ff",
+            "hash": "9b519ffdcdccf7140e6db7641598335e7ebfcd27",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.16.0",
       "date": "2026-12-13",
       "commit": "72c1099",
@@ -514,65 +1034,6 @@
             "description": "README logo, badges and screenshots (#140)",
             "commit": "3b82e98",
             "hash": "3b82e98e63d412591c6fc78fa9abc4e75bb254d8",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.11.0",
-      "date": "2026-12-11",
-      "commit": "90dcf72",
-      "breaking": true,
-      "groups": {
-        "breaking": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
-            "commit": "391445a",
-            "hash": "391445af250f8a961f82cb32babf48408e1115ec",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
-            "commit": "391445a",
-            "hash": "391445af250f8a961f82cb32babf48408e1115ec",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "name the 0.11.0 section in the upgrade guide (#139)",
-            "commit": "90dcf72",
-            "hash": "90dcf72f2cf41132b078ea749abd025ade42fdec",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "answer the README's open questions from the line-by-line review (#137)",
-            "commit": "7f1188b",
-            "hash": "7f1188b3839fd388022b9a72a2cbe171409b87fe",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "shorten the README to a runnable path and move reference material to docs/ (#136)",
-            "commit": "7fb62a5",
-            "hash": "7fb62a50873407a7b0ad81f905d0fcdaeabd6138",
             "breaking": false,
             "notes": []
           }

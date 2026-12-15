@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.17.0](https://github.com/xtr-dev/payload-billing/compare/v0.16.0...v0.17.0) - 2026-12-15
+
+### Breaking
+- versions of payments, invoices and refunds follow read access, and notes of the last review ([#219](https://github.com/xtr-dev/payload-billing/issues/219)) ([a7ca2a2](https://github.com/xtr-dev/payload-billing/commit/a7ca2a239e25730fd1fb4600fc872c20dc3d37d0))
+- refuse API writes to payments, invoices and refunds unless the host's access allows them ([#218](https://github.com/xtr-dev/payload-billing/issues/218)) ([ef91ab5](https://github.com/xtr-dev/payload-billing/commit/ef91ab5649cf0fd87f0d5a4c3e4188c3cb60a5c6))
+- decide who gets a payment by a counter that only the plugin's statements write ([#217](https://github.com/xtr-dev/payload-billing/issues/217)) ([583564b](https://github.com/xtr-dev/payload-billing/commit/583564ba8049ba0d0d5cd302baade77054573802))
+- let the database decide between a takeover of a payment and the invoice that records it ([#216](https://github.com/xtr-dev/payload-billing/issues/216)) ([0dadf21](https://github.com/xtr-dev/payload-billing/commit/0dadf2178eea79340f648cc7376cf7a6aa5b5b27))
+- keep a payment on one invoice when a request stops halfway ([#215](https://github.com/xtr-dev/payload-billing/issues/215)) ([ce89a49](https://github.com/xtr-dev/payload-billing/commit/ce89a49935a3f45d24b9eb243405706846227a6e))
+- keep a payment on one invoice and treat all white space as padding ([#214](https://github.com/xtr-dev/payload-billing/issues/214)) ([39629b8](https://github.com/xtr-dev/payload-billing/commit/39629b8bd2a920ab2f7a98fab2f32d964e4e218c))
+- settle an invoice only when its payment becomes succeeded, and close three API-caller gaps ([#212](https://github.com/xtr-dev/payload-billing/issues/212)) ([e93ab6e](https://github.com/xtr-dev/payload-billing/commit/e93ab6e2b9c4ab98b71c9f2bc81a17fbe0cbdad7))
+- accept only the stored updatedAt as current, and keep paid, its date and its payment in one write ([#205](https://github.com/xtr-dev/payload-billing/issues/205)) ([9c3598e](https://github.com/xtr-dev/payload-billing/commit/9c3598eb0be0f28e8e83855a3742f7fd9bd8ad04))
+- keep the paid state through stale and overlapping saves, and the number through host hooks and stopped servers ([#201](https://github.com/xtr-dev/payload-billing/issues/201)) ([70573ba](https://github.com/xtr-dev/payload-billing/commit/70573ba8b282060b045958bb816c403e78f4cfb7))
+- keep an issued number through overlapping updates, number MongoDB without a queue, and limit waits ([#196](https://github.com/xtr-dev/payload-billing/issues/196)) ([97c32ab](https://github.com/xtr-dev/payload-billing/commit/97c32ab76bd5ce5b39bc7a2c259cd4c852937861))
+- refuse malformed money input, keep refund tax exact, and keep 0.16.0's unreadable figures operable ([#195](https://github.com/xtr-dev/payload-billing/issues/195)) ([082d150](https://github.com/xtr-dev/payload-billing/commit/082d150d0bb1edc80cf5488a55e2cf156d4e1ca1))
+- one number per invoice on every database, and limits on what API callers may set ([#194](https://github.com/xtr-dev/payload-billing/issues/194)) ([29592e4](https://github.com/xtr-dev/payload-billing/commit/29592e4cb1b003241e0d9adaac1bc13d907c0d5e))
+- refuse money that is not a whole number, and keep tax figures and refund splits exact ([#193](https://github.com/xtr-dev/payload-billing/issues/193)) ([3bd1275](https://github.com/xtr-dev/payload-billing/commit/3bd12750efe2560d031baaf4ec8f30431772008c))
+- export MollieProviderConfig from /mollie only ([#190](https://github.com/xtr-dev/payload-billing/issues/190)) ([eb8d752](https://github.com/xtr-dev/payload-billing/commit/eb8d7528dc219b7afe739f64263ef03ce272241d))
+- move the PDF API to its own entry and add customerNotes to invoices ([#189](https://github.com/xtr-dev/payload-billing/issues/189)) ([d9816b7](https://github.com/xtr-dev/payload-billing/commit/d9816b71f7c8129f4441d0008e45955986a50d9f))
+- calculate invoice tax per rate and record it on refunds ([#187](https://github.com/xtr-dev/payload-billing/issues/187)) ([fd8ce30](https://github.com/xtr-dev/payload-billing/commit/fd8ce30b6ade6772819451816a88d62cc69d0c6b))
+- number invoices consecutively per calendar year ([#186](https://github.com/xtr-dev/payload-billing/issues/186)) ([99b67bf](https://github.com/xtr-dev/payload-billing/commit/99b67bf531297caad46f94b155018e2567604ef0))
+- require Node.js ^22.23.5, ^24.22.3 or >=26.13.1 ([#184](https://github.com/xtr-dev/payload-billing/issues/184)) ([86311fd](https://github.com/xtr-dev/payload-billing/commit/86311fde8bbfef61515695c90a25776151061a99))
+
+### Features
+- lock the figures of an issued or paid invoice for API callers (invoices.lockTotals) ([#198](https://github.com/xtr-dev/payload-billing/issues/198)) ([cc21ced](https://github.com/xtr-dev/payload-billing/commit/cc21ced2cc87dc942d6b14c157571ab5bcb263f6))
+- render invoices as PDF ([#188](https://github.com/xtr-dev/payload-billing/issues/188)) ([9272320](https://github.com/xtr-dev/payload-billing/commit/9272320cea3e5bda3450bda99404c84b3e6854ff))
+
+### Fixes
+- **invoices:** calculate the tax of an invoice created in the admin panel ([#220](https://github.com/xtr-dev/payload-billing/issues/220)) ([f5e542b](https://github.com/xtr-dev/payload-billing/commit/f5e542b1c603491faa9732821da34bc95b2980b9))
+- select refunds that are not manual with a query the oldest MongoDB adapter can run ([#213](https://github.com/xtr-dev/payload-billing/issues/213)) ([8029a2e](https://github.com/xtr-dev/payload-billing/commit/8029a2e6cf4a1b7e072031310079a641d948f3af))
+- write single fields of a stored document the same way on every supported Payload ([#210](https://github.com/xtr-dev/payload-billing/issues/210)) ([795ae86](https://github.com/xtr-dev/payload-billing/commit/795ae86efd998437ff23e4cfe8c4fa93194eef45))
+- refuse a requester's extra invoice PDF requests before the invoice is read ([#206](https://github.com/xtr-dev/payload-billing/issues/206)) ([db0a379](https://github.com/xtr-dev/payload-billing/commit/db0a379782342000c28a7491a39498b97556b4bc))
+- repair step inside a migration, lockTotals on empty 0.16.0 figures, refunds above read committed ([#200](https://github.com/xtr-dev/payload-billing/issues/200)) ([60a8679](https://github.com/xtr-dev/payload-billing/commit/60a8679aba9f8596bf903b9548a82c358b327f48))
+- share the invoice PDF queue fairly, break text where pdfmake breaks it, and replace characters the font lacks ([#199](https://github.com/xtr-dev/payload-billing/issues/199)) ([de8219e](https://github.com/xtr-dev/payload-billing/commit/de8219e0e2d7d27191edcf2378d3e5f7f37e60ec))
+- keep long words on the invoice PDF page, bound its render time, and refuse figures it cannot print truthfully ([#197](https://github.com/xtr-dev/payload-billing/issues/197)) ([29cb870](https://github.com/xtr-dev/payload-billing/commit/29cb870581612e8c7f7b8048d4c49b680eb01ff0))
+- refuse invoices a PDF cannot show truthfully, and correct what it prints ([#192](https://github.com/xtr-dev/payload-billing/issues/192)) ([3bad59a](https://github.com/xtr-dev/payload-billing/commit/3bad59aad1f48f795955745976a35cf0f4ed3a7f))
+- keep the invoices table upgradable from 0.16.0 on SQLite ([#191](https://github.com/xtr-dev/payload-billing/issues/191)) ([3451790](https://github.com/xtr-dev/payload-billing/commit/345179018a1cf0cf10c51f1476ddab528cdea10a))
+
+### Other
+- add a Works with section to the README ([#208](https://github.com/xtr-dev/payload-billing/issues/208)) ([5fb7a59](https://github.com/xtr-dev/payload-billing/commit/5fb7a596cee1100fa4339e621d8ec499010acab1))
+- link the Kiln live demo ([#207](https://github.com/xtr-dev/payload-billing/issues/207)) ([f822813](https://github.com/xtr-dev/payload-billing/commit/f822813ecf1ac043ba82fc5471f1e439d8fc0128))
+- state the SQLite single-writer limit, the MongoDB standalone void race and the corners of draft numbering ([#202](https://github.com/xtr-dev/payload-billing/issues/202)) ([4521682](https://github.com/xtr-dev/payload-billing/commit/45216825cca964a26cc5ae00fca56a8d0044fc4a))
+- **deps-dev:** move to vitest 5 and current test tools ([#185](https://github.com/xtr-dev/payload-billing/issues/185)) ([076e28f](https://github.com/xtr-dev/payload-billing/commit/076e28fcf8a53b5c7ca7e6995f3efdaa939aab74))
+- **deps-dev:** bump graphql from 16.11.0 to 16.15.0 ([#178](https://github.com/xtr-dev/payload-billing/issues/178)) ([6c8cebe](https://github.com/xtr-dev/payload-billing/commit/6c8cebe85e28afbfc758b1224e37e7d0945a0e54))
+- **deps-dev:** bump pino from 9.5.0 to 10.4.0 ([#177](https://github.com/xtr-dev/payload-billing/issues/177)) ([f956ff8](https://github.com/xtr-dev/payload-billing/commit/f956ff8c72c0f8399c1a78b336aeb8c5771f3526))
+- **deps-dev:** bump the development group across 1 directory with 13 updates ([#183](https://github.com/xtr-dev/payload-billing/issues/183)) ([fcc71e1](https://github.com/xtr-dev/payload-billing/commit/fcc71e135b69892be5fdca7fff2f493e1c88db5b))
+- run CI on Node 22 and ignore majors that cannot land yet ([#182](https://github.com/xtr-dev/payload-billing/issues/182)) ([9e1b556](https://github.com/xtr-dev/payload-billing/commit/9e1b5569de00c1bdfc9571a29f5106e62bfd4ac7))
+- **deps:** bump the actions group across 1 directory with 4 updates ([#174](https://github.com/xtr-dev/payload-billing/issues/174)) ([9b519ff](https://github.com/xtr-dev/payload-billing/commit/9b519ffdcdccf7140e6db7641598335e7ebfcd27))
+
 ## [0.16.0](https://github.com/xtr-dev/payload-billing/compare/v0.15.1...v0.16.0) - 2026-12-13
 
 ### Breaking

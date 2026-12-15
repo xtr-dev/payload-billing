@@ -3,6 +3,65 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.11.0",
+      "date": "2026-12-11",
+      "commit": "90dcf72",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
+            "commit": "391445a",
+            "hash": "391445af250f8a961f82cb32babf48408e1115ec",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "retry failed webhooks, answer refusals with 400, and keep closed invoices closed (#138)",
+            "commit": "391445a",
+            "hash": "391445af250f8a961f82cb32babf48408e1115ec",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.11.0 section in the upgrade guide (#139)",
+            "commit": "90dcf72",
+            "hash": "90dcf72f2cf41132b078ea749abd025ade42fdec",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "answer the README's open questions from the line-by-line review (#137)",
+            "commit": "7f1188b",
+            "hash": "7f1188b3839fd388022b9a72a2cbe171409b87fe",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "shorten the README to a runnable path and move reference material to docs/ (#136)",
+            "commit": "7fb62a5",
+            "hash": "7fb62a50873407a7b0ad81f905d0fcdaeabd6138",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.10.0",
       "date": "2026-12-11",
       "commit": "b8b6a89",

@@ -8,7 +8,7 @@
   "entry": ["dev/payload.config.ts", "dev/invoice-pdf-docs-examples.ts"],
   // Only src/ carries the `!` that keeps it in `knip --production`: that run answers what the
   // published package itself needs, without the demo app and the tests.
-  "project": ["src/**/*.ts!", "dev/**/*.{ts,tsx,js,mjs,css}", "*.{js,ts}"],
+  "project": ["src/**/*.{ts,tsx}!", "dev/**/*.{ts,tsx,js,mjs,css}", "*.{js,ts}"],
 
   // The Next.js demo app lives in dev/ (`next dev dev`), not in the repository root where the
   // Next.js plugin looks, so the files Next.js loads by convention are listed here.

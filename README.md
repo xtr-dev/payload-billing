@@ -807,6 +807,9 @@ The `docs` folder is not in the npm package. The links go to GitHub.
   plugin options, customers, access control, environment variables, databases and transactions.
 - [Reference](https://github.com/xtr-dev/payload-billing/blob/main/docs/reference.md): collection
   fields and exported functions, constants and types.
+- [Upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md):
+  the one-off data changes a new version asks for, how to see which are pending, and how to run
+  them from a migration file, a script, the admin panel or at start.
 - [Upgrade notes](https://github.com/xtr-dev/payload-billing/blob/main/UPGRADING.md) and
   [contributing](https://github.com/xtr-dev/payload-billing/blob/main/CONTRIBUTING.md), with the
   demo app and how to run the tests on each database.

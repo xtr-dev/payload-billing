@@ -35,6 +35,7 @@ describe('billingPlugin', () => {
       'invoices',
       'refunds',
       'billing-sequences',
+      'billing-upgrade-steps',
     ])
   })
 

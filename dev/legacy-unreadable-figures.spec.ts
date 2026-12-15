@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import type { Invoice, Payment } from '../src/plugin/types/index'
 
-import { getPluginLogger, removeStoredPaymentRefunds, repairUnreadableInvoiceFigures } from '../src/index'
+import { getPluginLogger, getUpgradeStatus, removeStoredPaymentRefunds, repairUnreadableInvoiceFigures, runUpgradeSteps } from '../src/index'
 import { useBillingPlugin } from '../src/plugin/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
@@ -246,6 +246,15 @@ describe('repairUnreadableInvoiceFigures', () => {
       expect(await repairUnreadableInvoiceFigures.check(migrating)).toBe(0)
       // The older cleanup step is documented for migrations too. Nothing to remove here.
       expect(await removeStoredPaymentRefunds(migrating)).toBe(0)
+      // The status and the function that runs every step are what a migration file of this
+      // version calls. The run is recorded with what the migration says about itself.
+      await legacyInvoice('taxAmount')
+      expect((await getUpgradeStatus(migrating)).pendingSteps).toEqual(['repair-unreadable-invoice-figures'])
+      const results = await runUpgradeSteps(migrating, { trigger: 'migration' })
+      expect(results.find((result) => result.id === 'repair-unreadable-invoice-figures')).toMatchObject({ count: 1, outcome: 'ran', recorded: true })
+      const status = await getUpgradeStatus(migrating)
+      expect(status.pendingSteps).toEqual([])
+      expect(status.steps.find((step) => step.id === 'repair-unreadable-invoice-figures')?.lastRun).toMatchObject({ by: 'migration', count: 1 })
     } finally {
       await migrating.db.destroy?.()
     }

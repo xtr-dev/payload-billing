@@ -2,6 +2,9 @@ import type { CollectionConfig } from 'payload'
 
 import type { BillingPluginConfig } from '../plugin/config'
 
+import { defaults } from '../plugin/config'
+import { createUpgradeStepsCollection as upgradeSteps } from '../upgradeSteps/index'
+
 import { createInvoicesCollection as invoices } from './invoices'
 import { createPaymentsCollection as payments } from './payments'
 import { createRefundsCollection as refunds } from './refunds'
@@ -18,3 +21,9 @@ export const createRefundsCollection = (pluginConfig: BillingPluginConfig): Coll
   withRole(refunds(pluginConfig), 'refunds')
 export const createSequencesCollection = (pluginConfig: BillingPluginConfig): CollectionConfig =>
   withRole(sequences(pluginConfig), 'sequences')
+/**
+ * The collection that records the runs of the upgrade steps, see `src/upgradeSteps`. Hidden
+ * and closed to the API; only the plugin writes it.
+ */
+export const createUpgradeStepsCollection = (pluginConfig: BillingPluginConfig): CollectionConfig =>
+  withRole(upgradeSteps({ group: 'Billing', slug: pluginConfig.collections?.upgradeSteps ?? defaults.upgradeStepsCollection }), 'upgradeSteps')

@@ -3,10 +3,12 @@
 # Runs the upgrade that UPGRADING.md documents, for real: a database whose schema and data
 # were made by the published 0.16.0 is migrated with this build using `payload migrate:create`
 # and `payload migrate`, the invoices are read back, and the repair migration that UPGRADING.md
-# prints is created and run with the same commands.
+# prints is created and run with the same commands. A second copy of the 0.16.0 database is
+# upgraded with the other migration file UPGRADING.md prints, the one that runs every upgrade
+# step with one call. After each, the status of the upgrade steps must report nothing pending.
 #
 # On SQLite by default. With DATABASE_ADAPTER=postgres and DATABASE_URI set to a Postgres
-# server it runs on that server, in two databases of its own that it drops when it is done.
+# server it runs on that server, in three databases of its own that it drops when it is done.
 #
 # SQLite is where a schema change can fail while the same change passes on Postgres: SQLite
 # cannot alter a column, so Drizzle rebuilds the whole table when an existing column's
@@ -32,7 +34,7 @@ database_adapter="${DATABASE_ADAPTER:-sqlite}"
 export DATABASE_PREFIX="billing_upgrade_$$"
 cleanup() {
   if [ "$database_adapter" = postgres ] && [ -f "$host_directory/databases.mjs" ]; then
-    (cd "$host_directory" && node databases.mjs drop upgrade development) || true
+    (cd "$host_directory" && node databases.mjs drop upgrade development onecall) || true
   fi
   rm -rf "$host_directory"
 }
@@ -66,7 +68,8 @@ printf '%s' '{ "name": "payload-billing-upgrade-host", "private": true, "type": 
 # PLUGIN chooses the plugin build and DATABASE_NAME the database: a SQLite file of that name,
 # or a Postgres database on the server of DATABASE_URI. PUSH=1 leaves schema push on, which is
 # how Payload runs in development; without it the schema only changes through migrations, as
-# in production. LOCK_TOTALS sets this build's `invoices.lockTotals` option.
+# in production. LOCK_TOTALS sets this build's `invoices.lockTotals` option. MIGRATIONS names
+# the migrations directory, for the database that is upgraded with other migration files.
 cat > payload.config.js <<'CONFIG'
 import path from 'node:path'
 import { buildConfig } from 'payload'
@@ -80,7 +83,7 @@ export const postgresUrl = (name) => {
   return url.toString()
 }
 
-const options = { migrationDir: path.resolve('migrations'), push: process.env.PUSH === '1' }
+const options = { migrationDir: path.resolve(process.env.MIGRATIONS ?? 'migrations'), push: process.env.PUSH === '1' }
 const db =
   process.env.DATABASE_ADAPTER === 'postgres'
     ? (await import('@payloadcms/db-postgres')).postgresAdapter({ ...options, pool: { connectionString: postgresUrl(process.env.DATABASE_NAME) } })
@@ -131,6 +134,9 @@ DATABASES
 # stored. `verify` reads them back with this build and compares, then uses the collections.
 # `locked-before-repair` and `locked-after-repair` save invoices the previous version stored
 # with an empty or unreadable figure, as a signed-in user, with `invoices.lockTotals` on.
+# `status-pending` and `status-done` read the status of the upgrade steps before and after
+# they ran; `hide-record-table`, `without-record-table` and `show-record-table` are about a
+# database that does not have the table of the upgrade steps' record yet.
 cat > steps.mjs <<'STEPS'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -187,7 +193,70 @@ const refused = async (id, data, field) => {
   })
 }
 
-if (process.argv[2] === 'seed') {
+/**
+ * The status of the plugin's upgrade steps, as this build reports it, with the three steps
+ * that have work on a database of the previous version picked out.
+ */
+const upgradeStatus = async () => {
+  const { getUpgradeStatus } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
+  const status = await getUpgradeStatus(payload)
+  const step = (id) => status.steps.find((candidate) => candidate.id === id)
+  return {
+    figures: step('repair-unreadable-invoice-figures'),
+    links: step('link-recorded-payments'),
+    numbers: step('trim-invoice-numbers'),
+    status,
+  }
+}
+const rawSql = (raw) => payload.db.execute({ drizzle: payload.db.drizzle, raw })
+
+if (process.argv[2] === 'hide-record-table' || process.argv[2] === 'show-record-table') {
+  // A host that installed this build and has not migrated yet has every table but the new
+  // one. Renaming the table away and back puts the migrated database in that state without
+  // a second set of migration files.
+  const [from, to] = process.argv[2] === 'hide-record-table' ? ['billing_upgrade_steps', 'billing_upgrade_steps_hidden'] : ['billing_upgrade_steps_hidden', 'billing_upgrade_steps']
+  await rawSql(`ALTER TABLE "${from}" RENAME TO "${to}"`)
+  console.log(`Renamed the table ${from} to ${to}`)
+} else if (process.argv[2] === 'without-record-table') {
+  // Payload has started, which is the first thing to show. The status still comes from the
+  // data, says that the record is missing, and the collections serve requests.
+  const { figures, links, numbers, status } = await upgradeStatus()
+  assert.equal(status.recordStore.available, false)
+  assert.match(status.recordStore.message, /payload migrate:create/)
+  assert.deepEqual([figures.pending, numbers.pending, links.pending], [3, 3, 1])
+  assert.deepEqual([figures.lastRun, numbers.lastRun, links.lastRun], [null, null, null])
+  assert.deepEqual(status.pendingSteps, ['repair-unreadable-invoice-figures', 'trim-invoice-numbers', 'link-recorded-payments'])
+  assert.ok((await allInvoices()).length >= 14, 'invoices cannot be read while the table of the record is missing')
+  const made = await payload.create({ collection: 'invoices', data: { ...base, items } })
+  await payload.delete({ id: made.id, collection: 'invoices' })
+  console.log('Started, read the status and served the invoices without the table of the upgrade steps')
+} else if (process.argv[2] === 'status-pending') {
+  const { figures, links, numbers, status } = await upgradeStatus()
+  assert.equal(status.recordStore.available, true, status.recordStore.message)
+  assert.deepEqual(JSON.parse(process.env.EXPECT_PENDING), [figures.pending, numbers.pending, links.pending])
+  assert.deepEqual([figures.state, numbers.state, links.state], ['pending', 'pending', 'pending'])
+  assert.deepEqual([figures.lastRun, numbers.lastRun, links.lastRun], [null, null, null])
+  console.log(`The status reports ${status.pendingSteps.length} pending upgrade steps`)
+} else if (process.argv[2] === 'status-done') {
+  // After the documented steps: nothing is pending, and each step has the record of its run,
+  // with the version of this build, what it changed and where the run came from.
+  const { figures, links, numbers, status } = await upgradeStatus()
+  const { version } = JSON.parse(await readFile(path.resolve(process.env.PLUGIN, 'package.json'), 'utf8'))
+  assert.equal(status.recordStore.available, true, status.recordStore.message)
+  assert.equal(status.version, version, 'the build does not know its own version')
+  assert.deepEqual(status.pendingSteps, [], 'a step is still pending after the documented steps')
+  assert.deepEqual(status.steps.map((step) => [step.id, step.pending, step.running]), [
+    ['remove-stored-payment-refunds', 0, false],
+    ['repair-unreadable-invoice-figures', 0, false],
+    ['trim-invoice-numbers', 0, false],
+    ['link-recorded-payments', 0, false],
+  ])
+  assert.deepEqual(
+    [figures, numbers, links].map((step) => [step.state, step.lastRun?.by, step.lastRun?.version, step.lastRun?.count, step.runs]),
+    JSON.parse(process.env.EXPECT_COUNTS).map((count) => ['done', process.env.EXPECT_BY, version, count, 1]),
+  )
+  console.log(`The status reports no pending upgrade step, and three runs recorded as "${process.env.EXPECT_BY}" by version ${version}`)
+} else if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, items } })
   await payload.create({ collection: 'invoices', data: { ...base, discountAmount: 560, items, status: 'open', taxAmount: 1058 } })
   const paid = await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open', taxAmount: 1176 } })
@@ -401,6 +470,18 @@ else
   cp upgrade.db development.db
   cp seeded-upgrade.json seeded-development.json
 fi
+# A third one, for the upgrade with the migration file that runs every step with one call.
+if [ "$database_adapter" = postgres ]; then
+  node databases.mjs create onecall
+  (
+    export DATABASE_NAME=onecall
+    payload_cli migrate
+    NODE_ENV=production node steps.mjs seed
+  )
+else
+  cp upgrade.db onecall.db
+  cp seeded-upgrade.json seeded-onecall.json
+fi
 
 echo "== this build: the documented steps (payload migrate:create, payload migrate)"
 export PLUGIN=current
@@ -415,6 +496,14 @@ if grep -q '__new_' upgrade-up.txt; then
   grep -n '__new_' upgrade-up.txt | head -n 5 >&2
   exit 1
 fi
+# The record of the upgrade steps is a collection of this build, so its table has to be part
+# of what `migrate:create` writes.
+if ! grep -q 'CREATE TABLE.*billing_upgrade_steps' upgrade-up.txt; then
+  echo "The upgrade migration does not create the table of the upgrade steps' record" >&2
+  exit 1
+fi
+# The migration files as they are at this point, for the third database further down.
+cp -R migrations migrations-onecall
 payload_cli migrate
 NODE_ENV=production node steps.mjs verify
 
@@ -441,6 +530,16 @@ fi
 
 echo "== this build: invoices.lockTotals on invoices with an empty or unreadable figure, before the repair"
 LOCK_TOTALS=issued NODE_ENV=production node steps.mjs locked-before-repair
+
+echo "== this build: the status of the upgrade steps before they ran"
+EXPECT_PENDING='[3,3,1]' NODE_ENV=production node steps.mjs status-pending
+
+# A host that installed this build without running the migration for the new table: the
+# plugin has to start, report the steps from the data and serve requests.
+echo "== this build: a database without the table of the upgrade steps' record"
+NODE_ENV=production node steps.mjs hide-record-table
+NODE_ENV=production node steps.mjs without-record-table
+NODE_ENV=production node steps.mjs show-record-table
 
 # The repair step as UPGRADING.md gives it: the command is the one printed there, and the
 # migration file's content is the code block that follows it, cut out of the document, so that
@@ -491,10 +590,57 @@ expect_nothing_to_migrate "payload migrate after the repair migration ran a migr
 echo "== this build: invoices.lockTotals on the repaired invoices"
 LOCK_TOTALS=issued NODE_ENV=production node steps.mjs locked-after-repair
 
+# The migration above calls the functions of the three steps, as a host that wrote it for
+# 0.17 does. Their runs are recorded as well.
+echo "== this build: the status of the upgrade steps after the repair migration"
+EXPECT_BY=function EXPECT_COUNTS='[3,3,1]' NODE_ENV=production node steps.mjs status-done
+
+# The other form UPGRADING.md gives: one migration file that runs every step with one call,
+# on a copy of the 0.16.0 database that has seen none of the above. The schema migration and
+# this file run in one `payload migrate`, in that order, as on a deploy.
+echo "== this build: the one-call migration of UPGRADING.md on a second copy of the $previous_version database"
+(
+  export DATABASE_NAME=onecall MIGRATIONS=migrations-onecall
+  one_call_command="$(sed -n 's/.*`pnpm payload \(migrate:create run_billing_upgrade_steps[^`]*\)`.*/\1/p' "$repository_directory/UPGRADING.md" | head -n 1)"
+  if [ -z "$one_call_command" ]; then
+    echo "UPGRADING.md no longer names the command that creates the migration which runs the upgrade steps" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2086 # the command's words are separate arguments
+  payload_cli $one_call_command
+  one_call_migration="$(ls migrations-onecall/*_run_billing_upgrade_steps.ts)"
+  awk '/migrate:create run_billing_upgrade_steps/ { found = 1 } found && /^```/ { block += 1; next } found && block == 1 { print } block == 2 { exit }' \
+    "$repository_directory/UPGRADING.md" > "$one_call_migration"
+  if ! grep -q "runUpgradeSteps(payload, { trigger: 'migration' })" "$one_call_migration"; then
+    echo "Could not find the code block of the migration that runs the upgrade steps in UPGRADING.md" >&2
+    exit 1
+  fi
+  if ! one_call_output="$(payload_cli migrate 2>&1)"; then
+    printf '%s\n' "$one_call_output" >&2
+    echo "payload migrate failed on the migration of UPGRADING.md that runs the upgrade steps" >&2
+    exit 1
+  fi
+  printf '%s\n' "$one_call_output"
+  # Nothing on this copy saved an invoice in between, so all five invoices with an empty or
+  # unreadable figure are left for the step, next to the three numbers and the one payment.
+  for expected in \
+    "Upgrade step remove-stored-payment-refunds changed 0 document(s)" \
+    "Upgrade step repair-unreadable-invoice-figures changed 5 document(s)" \
+    "Upgrade step trim-invoice-numbers changed 3 document(s)" \
+    "Upgrade step link-recorded-payments changed 1 document(s)"; do
+    if ! printf '%s\n' "$one_call_output" | grep -qF "$expected"; then
+      echo "The migration that runs the upgrade steps did not report: $expected" >&2
+      exit 1
+    fi
+  done
+  expect_nothing_to_migrate "payload migrate after the migration that runs the upgrade steps ran a migration or failed"
+  EXPECT_BY=migration EXPECT_COUNTS='[5,3,1]' NODE_ENV=production node steps.mjs status-done
+)
+
 # Development mode: Payload pushes the schema itself when it starts. The same data, in a copy
 # taken before the migration, must survive that start.
 echo "== this build: schema push in development on a copy of the $previous_version database"
 export DATABASE_NAME=development PUSH=1
 NODE_ENV=development node steps.mjs verify
 
-echo "Upgrade from $previous_version on $database_adapter: migrations, the repair migration and schema push all keep the data"
+echo "Upgrade from $previous_version on $database_adapter: migrations, the repair migration, the one-call migration and schema push all keep the data"

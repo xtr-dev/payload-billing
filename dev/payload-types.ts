@@ -74,6 +74,7 @@ export interface Config {
     invoices: Invoice;
     refunds: Refund;
     'billing-sequences': BillingSequence;
+    'billing-upgrade-steps': BillingUpgradeStep;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -92,6 +93,7 @@ export interface Config {
     invoices: InvoicesSelect<false> | InvoicesSelect<true>;
     refunds: RefundsSelect<false> | RefundsSelect<true>;
     'billing-sequences': BillingSequencesSelect<false> | BillingSequencesSelect<true>;
+    'billing-upgrade-steps': BillingUpgradeStepsSelect<false> | BillingUpgradeStepsSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -266,7 +268,7 @@ export interface Payment {
 export interface Invoice {
   id: number;
   /**
-   * Invoice number. Drawn from the invoice number series (INV-2026-0001 by default) unless set explicitly
+   * Invoice number. Assigned from the invoice number series when the invoice is saved for the first time. It cannot be filled in or changed here
    */
   number?: string | null;
   /**
@@ -337,7 +339,7 @@ export interface Invoice {
      */
     totalAmount?: number | null;
     /**
-     * Key of a tax category from the plugin options. Sets the rate, label and reason of this line
+     * Key of a tax category: reduced (9%), standard (21%). Sets the rate, label and reason of this line. Leave empty for a line without a category
      */
     taxCategory?: string | null;
     /**
@@ -367,11 +369,11 @@ export interface Invoice {
    */
   discountAmount?: number | null;
   /**
-   * Tax amount in cents. Calculated when lines have a tax rate; a figure filled in here replaces the calculated tax
+   * Tax amount in cents. Calculated when lines have a tax rate or category; a figure filled in here replaces the calculated tax. For a tax of 0 on such lines, leave 0 here and tick "Tax Overridden"
    */
   taxAmount?: number | null;
   /**
-   * The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again
+   * The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again. Ticked on a new invoice with the tax amount left at 0: no tax, although the lines have a rate
    */
   taxOverridden?: boolean | null;
   /**
@@ -561,6 +563,53 @@ export interface BillingSequence {
    * The last number handed out in this series
    */
   value?: number | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "billing-upgrade-steps".
+ */
+export interface BillingUpgradeStep {
+  id: number;
+  /**
+   * The id of the upgrade step
+   */
+  step: string;
+  /**
+   * How many runs of the step ended without an error
+   */
+  runs?: number | null;
+  lastRunAt?: string | null;
+  /**
+   * The version of the plugin that ran the step
+   */
+  lastRunVersion?: string | null;
+  /**
+   * How many documents the last run changed
+   */
+  lastRunCount?: number | null;
+  /**
+   * What started the last run: migration, script, function, admin, auto-run or fresh-install
+   */
+  lastRunBy?: string | null;
+  /**
+   * The user who started the last run from the admin panel
+   */
+  lastRunUser?: string | null;
+  lastErrorAt?: string | null;
+  /**
+   * The message of the last run that failed; empty after a run that succeeded
+   */
+  lastError?: string | null;
+  /**
+   * When the run in progress last showed that it is alive, in milliseconds on the database server's clock
+   */
+  lockedAt?: number | null;
+  /**
+   * Names the run that holds the lock
+   */
+  lockedBy?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -837,6 +886,25 @@ export interface RefundsSelect<T extends boolean = true> {
 export interface BillingSequencesSelect<T extends boolean = true> {
   key?: T;
   value?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "billing-upgrade-steps_select".
+ */
+export interface BillingUpgradeStepsSelect<T extends boolean = true> {
+  step?: T;
+  runs?: T;
+  lastRunAt?: T;
+  lastRunVersion?: T;
+  lastRunCount?: T;
+  lastRunBy?: T;
+  lastRunUser?: T;
+  lastErrorAt?: T;
+  lastError?: T;
+  lockedAt?: T;
+  lockedBy?: T;
   updatedAt?: T;
   createdAt?: T;
 }

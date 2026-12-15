@@ -111,6 +111,12 @@ if [ "${DATABASE_ADAPTER:-sqlite}" = mongodb ]; then
   "
 fi
 
+# The spec files of the upgrade steps (upgrade-steps, upgrade-steps-missing-table,
+# upgrade-steps-endpoints, upgrade-steps-auto-run) all run on the oldest Payload, on every
+# database: each starts one instance, and they put documents in an old state with statements of
+# their own or with the helpers of src/utils/sequence.ts. What no spec file covers, on any
+# Payload, is the admin view itself; it was opened by hand on the Payload of the lockfile.
+
 excluded=""
 for name in $several_instances $own_single_field_writes $commit_failure_not_reported $mongodb_only; do
   excluded="$excluded --exclude dev/$name.spec.ts"

@@ -36,15 +36,12 @@ node --input-type=module --eval '
   const packageDirectory = "node_modules/@xtr-dev/payload-billing"
   const packageJson = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"))
 
-  // The package ships no React components: the placeholder /client and /rsc entry points
-  // were removed, and React must not come back as a peer dependency without a real import.
-  const expectedSubpaths = [".", "./mollie", "./pdf", "./pdfmake", "./stripe"]
+  // The /rsc entry point holds the admin view of the upgrade steps, the only React components
+  // of the package. The placeholder /client entry point of old versions stays removed.
+  const expectedSubpaths = [".", "./mollie", "./pdf", "./pdfmake", "./rsc", "./stripe"]
   const publishedSubpaths = Object.keys(packageJson.exports).sort()
   if (JSON.stringify(publishedSubpaths) !== JSON.stringify(expectedSubpaths)) {
     throw new Error(`Expected exports ${expectedSubpaths.join(", ")} but the tarball has ${publishedSubpaths.join(", ")}`)
-  }
-  if (packageJson.peerDependencies?.react) {
-    throw new Error("The package has no React import, so it must not declare a react peer dependency")
   }
 
   // Every condition of every export (import, types, default) has to point at a packed file.
@@ -72,10 +69,59 @@ node --input-type=module --eval '
     throw new Error(`The tarball contains declaration maps: ${declarationMaps.join(", ")}`)
   }
 
-  const importSpecifiers = publishedSubpaths.map((subpath) =>
-    subpath === "." ? packageJson.name : `${packageJson.name}/${subpath.slice(2)}`,
-  )
+  // The /rsc entry point is left out here and looked at further down: it needs React and
+  // @payloadcms/next, which this consumer does not have, so that the imports of all the
+  // others show that they load without the two.
+  const importSpecifiers = publishedSubpaths
+    .filter((subpath) => subpath !== "./rsc")
+    .map((subpath) => (subpath === "." ? packageJson.name : `${packageJson.name}/${subpath.slice(2)}`))
   await Promise.all(importSpecifiers.map((specifier) => import(specifier)))
+
+  // React and @payloadcms/next are needed by the admin view only. They are optional peer
+  // dependencies, and the files of the view and its entry point are the only ones that
+  // import them: a host without an admin panel (a worker, a script) loads the main entry
+  // without either, which the imports above have shown.
+  for (const peer of ["react", "@payloadcms/next"]) {
+    if (!packageJson.peerDependencies?.[peer] || !packageJson.peerDependenciesMeta?.[peer]?.optional) {
+      throw new Error(`${peer} must be an optional peer dependency`)
+    }
+  }
+  const reactImport = /(?:from\s*|import\(\s*|require\(\s*)["\x27](?:react|react\/[^"\x27]*|react-dom[^"\x27]*|next|next\/[^"\x27]*|@payloadcms\/(?:next|ui)[^"\x27]*)["\x27]/
+  const filesWithReact = []
+  for (const file of packedFiles.filter((name) => name.startsWith("dist/") && name.endsWith(".js"))) {
+    if (reactImport.test(await readFile(join(packageDirectory, file), "utf8"))) {
+      filesWithReact.push(file)
+    }
+  }
+  const expectedFilesWithReact = ["dist/upgradeSteps/admin/Panel.js", "dist/upgradeSteps/admin/View.js"]
+  if (JSON.stringify(filesWithReact.sort()) !== JSON.stringify(expectedFilesWithReact)) {
+    throw new Error(`Only the admin view of the upgrade steps may import React, Next.js or the Payload admin packages, found: ${filesWithReact.join(", ")}`)
+  }
+  // The entry point exports the two components that the plugin names in the host import map.
+  const rscSource = await readFile(join(packageDirectory, "dist/exports/rsc.js"), "utf8")
+  for (const component of ["UpgradeStepsView", "UpgradeStepsBanner"]) {
+    if (!new RegExp(`export const ${component}\\b`).test(rscSource)) {
+      throw new Error(`dist/exports/rsc.js does not export ${component}, which the plugin puts in the import map`)
+    }
+  }
+  // The panel with the buttons runs in the browser. Next.js knows that from the directive on
+  // the first line of the file, which therefore has to survive the build.
+  const panelSource = await readFile(join(packageDirectory, "dist/upgradeSteps/admin/Panel.js"), "utf8")
+  if (!/^["\x27]use client["\x27]/.test(panelSource)) {
+    throw new Error("dist/upgradeSteps/admin/Panel.js does not start with the use client directive")
+  }
+
+  // The build writes the version of package.json into the code, for the record of an upgrade
+  // step. A tarball with the placeholder of the source tree would record a version that
+  // never existed.
+  const { getUpgradeStatus, runUpgradeSteps } = await import(packageJson.name)
+  if (typeof getUpgradeStatus !== "function" || typeof runUpgradeSteps !== "function") {
+    throw new Error("The main entry must export getUpgradeStatus and runUpgradeSteps")
+  }
+  const { PACKAGE_VERSION } = await import(`./${packageDirectory}/dist/version.js`)
+  if (PACKAGE_VERSION !== packageJson.version) {
+    throw new Error(`dist/version.js says ${PACKAGE_VERSION} but the package is ${packageJson.version}`)
+  }
 
   // The Mollie entry point exports the provider and nothing else. The status mapping the
   // provider uses is internal, so a host cannot come to depend on it.
@@ -175,11 +221,11 @@ node --input-type=module --eval '
     throw new Error(`Only dist/exports/pdfmake.js may import pdfmake without the bundler-ignore comments, found: ${filesWithPlainImport.join(", ")}`)
   }
 
-  // The removed subpaths must be rejected by Node rather than resolve to a leftover file.
-  for (const removedSubpath of ["client", "rsc"]) {
-    const resolved = await import(`${packageJson.name}/${removedSubpath}`).then(() => true, () => false)
-    if (resolved) {
-      throw new Error(`${packageJson.name}/${removedSubpath} still resolves`)
+  // The removed subpath must be rejected by Node rather than resolve to a leftover file.
+  for (const removedSubpath of ["client"]) {
+    const reason = await import(`${packageJson.name}/${removedSubpath}`).then(() => "resolved", (error) => error.code)
+    if (reason !== "ERR_PACKAGE_PATH_NOT_EXPORTED") {
+      throw new Error(`${packageJson.name}/${removedSubpath} should not be exported, but importing it gave: ${reason}`)
     }
   }
 '
@@ -230,6 +276,12 @@ if ! printf '%s\n' "$type_check_output" | grep -q "payload-billing/dist/index.d.
 fi
 if printf '%s\n' "$type_check_output" | grep -E "payload-billing/dist/(pdf|exports/pdf)|pdfmake"; then
   echo "The main entry's types reach the PDF code or pdfmake (lines above)" >&2
+  exit 1
+fi
+# The same for the admin view of the upgrade steps: its types need React and @payloadcms/next,
+# which a host without an admin panel does not have.
+if printf '%s\n' "$type_check_output" | grep -E "payload-billing/dist/(upgradeSteps/admin|exports/rsc)"; then
+  echo "The main entry's types reach the admin view of the upgrade steps (lines above)" >&2
   exit 1
 fi
 if printf '%s\n' "$type_check_output" | grep -E "(payload-billing/dist/|^host-main-entry\.ts).*error TS"; then

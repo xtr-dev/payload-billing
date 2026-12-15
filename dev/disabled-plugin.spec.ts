@@ -34,6 +34,7 @@ describe('billingPlugin disabled configuration', () => {
       'invoices',
       'refunds',
       'billing-sequences',
+      'billing-upgrade-steps',
     ])
 
     for (const collection of result.collections?.slice(1) || []) {

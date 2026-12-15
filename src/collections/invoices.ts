@@ -206,6 +206,12 @@ const INVOICE_NUMBER_FIELDS = [
   'taxBreakdown.*.taxAmount',
 ]
 
+/**
+ * The default of the `taxAmount` field, which the database column has as well. The admin
+ * panel's create form sends it for an invoice whose tax the user did not fill in.
+ */
+const TAX_AMOUNT_DEFAULT = 0
+
 /** Whether a stored figure is "not a number", which 0.16.0 stored for text sent as a figure. */
 const isUnreadable = (value: unknown): boolean => typeof value === 'number' && Number.isNaN(value)
 
@@ -226,6 +232,16 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
   const links = paymentLinks({ invoicesSlug, paymentsSlug })
 
   const taxCategories = validateTaxCategories(pluginConfig)
+
+  // The help of a line's `taxCategory` in the admin panel names the keys that can be typed
+  // there. The field stays a text field: a select would turn the Postgres column into an enum,
+  // which is a schema change for every host, and a custom input needs a client component in
+  // the host's import map, which this package does not ship.
+  const taxCategoryKeys = Object.entries(taxCategories).map(([key, category]) => `${key} (${category.rate}%)`)
+  const taxCategoryHelp =
+    taxCategoryKeys.length > 0
+      ? `Key of a tax category: ${taxCategoryKeys.join(', ')}. Sets the rate, label and reason of this line. Leave empty for a line without a category`
+      : 'Key of a tax category. None are configured (the tax.categories option of the plugin), so leave this empty and use the tax rate'
 
   // `null` for `invoiceNumbers: 'timestamp'`, the numbers that need no counter.
   const numbering = resolveInvoiceNumbering(pluginConfig.invoiceNumbers)
@@ -702,9 +718,18 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'number',
       type: 'text',
       admin: {
-        description: numbering
-          ? 'Invoice number. Drawn from the invoice number series (INV-2026-0001 by default) unless set explicitly'
-          : 'Invoice number (auto-generated as INV-<unix-ms-timestamp>-<three digits>, e.g. INV-1755289904123-042, unless set explicitly)',
+        // The help says what a user of the admin panel can do, which is less than the host's
+        // own code can: with numbers from a series the panel, like every caller of the API,
+        // is refused a number it chose and a change of a stored one (see the `beforeValidate`
+        // hook below), so the field is read-only there and says so. The host's code still
+        // writes any number through the Local API. With timestamp numbers the field can be
+        // filled in.
+        description: !numbering
+          ? 'Invoice number. Leave empty to have one generated (INV-<unix-ms-timestamp>-<three digits>, e.g. INV-1755289904123-042)'
+          : numbering.assign === 'finalize'
+            ? 'Invoice number. Assigned from the invoice number series when the invoice leaves the draft status; until then a draft has a placeholder. It cannot be filled in or changed here'
+            : 'Invoice number. Assigned from the invoice number series when the invoice is saved for the first time. It cannot be filled in or changed here',
+        readOnly: !!numbering,
       },
       index: true,
       // Not `required: true`: that would make `number` mandatory in the host's generated types,
@@ -1134,7 +1159,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           name: 'taxCategory',
           type: 'text',
           admin: {
-            description: 'Key of a tax category from the plugin options. Sets the rate, label and reason of this line',
+            description: taxCategoryHelp,
             width: '25%',
           },
         },
@@ -1197,14 +1222,17 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'taxAmount',
       type: 'number',
       admin: {
-        description: 'Tax amount in cents. Calculated when lines have a tax rate; a figure filled in here replaces the calculated tax',
+        description:
+          'Tax amount in cents. Calculated when lines have a tax rate or category; a figure filled in here replaces the calculated tax. ' +
+          'For a tax of 0 on such lines, leave 0 here and tick "Tax Overridden"',
       },
       // The default is the one the column has had since before tax was calculated. It stays
       // because a changed column default makes Drizzle rebuild the whole `invoices` table on
       // SQLite, and that rebuild fails for a host upgrading from 0.16.0 (it copies columns the
       // old table does not have yet). The database keeps the default; Payload never gets to
-      // apply it, see the hook below.
-      defaultValue: 0,
+      // apply it, see the hook below. The admin panel's create form does send it, which the
+      // collection's `beforeValidate` hook allows for.
+      defaultValue: TAX_AMOUNT_DEFAULT,
       hooks: {
         beforeDuplicate: [
           // A copy made with Payload's duplicate is a new invoice, and its tax is calculated
@@ -1236,7 +1264,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       name: 'taxOverridden',
       type: 'checkbox',
       admin: {
-        description: 'The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again',
+        description:
+          'The tax amount was filled in by hand and replaces the calculated tax. Untick to calculate it from the lines again. ' +
+          'Ticked on a new invoice with the tax amount left at 0: no tax, although the lines have a rate',
       },
       defaultValue: false,
     },
@@ -1871,7 +1901,8 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             // Whose figure the tax is: the host's, or the plugin's own calculation. `hostTax` is
             // the host's figure, or `null` when there is none and the plugin calculates (which
             // gives 0 for an invoice without rates).
-            // - On create, a `taxAmount` in the data is the host's figure.
+            // - On create, a `taxAmount` in the data is the host's figure. One value is not
+            //   enough to say so: 0 on an invoice with rates, see below.
             // - On update, `taxAmount: null` withdraws the host's figure, and so does unticking
             //   `taxOverridden`. A `taxAmount` that differs from the stored one is a new figure
             //   of the host's.
@@ -1890,6 +1921,18 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               hostTax = null
             } else if (!stored) {
               hostTax = requireWholeAmount(sentTax, 'taxAmount')
+              // 0 is the field's default, and the admin panel's create form sends the default
+              // of every field the user left alone. A 0 on a new invoice whose lines have
+              // rates therefore says nothing about whose figure it is, and read as the
+              // host's it would store an invoice with 21% lines and no tax. It counts as "not
+              // sent" and the tax is calculated, unless the request also says
+              // `taxOverridden: true` ("Tax Overridden" ticked in the form), which is how a
+              // caller stores a tax of 0 on lines with rates on purpose. A JSON body over REST,
+              // GraphQL and the Local API are held to the same rule: nothing in the data
+              // tells them from the form. Any other figure is the host's without the flag.
+              if (hostTax === TAX_AMOUNT_DEFAULT && rated && data.taxOverridden !== true) {
+                hostTax = null
+              }
             } else if (data.taxOverridden === false && stored.taxOverridden === true) {
               hostTax = null
             } else if (sentTax !== (stored.taxAmount ?? null)) {

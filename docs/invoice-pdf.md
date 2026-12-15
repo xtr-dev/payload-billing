@@ -421,7 +421,8 @@ What the queue does not do:
 
 - The title, and the seller: logo, name, address, email, phone, website, registration number
   and tax id.
-- The customer from `customerInfo` and `billingAddress`, with their tax id.
+- The customer from `customerInfo` and `billingAddress`: company, name, address, email address
+  and tax id. A field the invoice does not have is left out.
 - The invoice number, the invoice date (`issuedAt`, or `createdAt` for an invoice without one),
   the due date, and the status. An invoice with the status `paid` shows `Paid on` with `paidAt`.
   Any other status is printed as it is (`Void`, `Uncollectible`), also when the invoice has a

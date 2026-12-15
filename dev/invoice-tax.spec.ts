@@ -227,10 +227,17 @@ describe('a tax total supplied by the host', () => {
     expect(invoice.items.map((item) => item.taxRate)).toEqual([21, 9])
   })
 
-  test('a supplied 0 is a figure too', async () => {
-    const invoice = await createInvoice({ items, taxAmount: 0 })
+  test('a supplied 0 is a figure too, when taxOverridden says so', async () => {
+    const invoice = await createInvoice({ items, taxAmount: 0, taxOverridden: true })
 
     expect([invoice.taxAmount, invoice.taxOverridden, invoice.amount]).toEqual([0, true, 15000])
+    expect(rows(invoice)).toEqual([])
+  })
+
+  test('a 0 alone on a new invoice is the default the admin form sends, and the tax is calculated', async () => {
+    const invoice = await createInvoice({ items, taxAmount: 0 })
+
+    expect([invoice.taxAmount, invoice.taxOverridden, invoice.amount]).toEqual([2550, false, 17550])
   })
 
   test('it survives an update that sends the whole invoice back, as the admin panel does', async () => {
@@ -287,15 +294,16 @@ describe('the tax amount column that exists since before tax was calculated', ()
     expect(rows(invoice)).toHaveLength(1)
   })
 
-  test('a 0 the caller sends is a host figure', async () => {
-    const invoice = await createInvoice({
-      items: [{ description: 'Hosting', quantity: 1, taxRate: 21, unitAmount: 10000 }],
-      taxAmount: 0,
-    })
+  // The admin panel's create form sends the default for a tax amount the user left alone, so
+  // a 0 on a new invoice with rates is told from the default by `taxOverridden` alone.
+  test('a 0 the caller sends is a host figure when taxOverridden is sent with it, and the default otherwise', async () => {
+    const items = [{ description: 'Hosting', quantity: 1, taxRate: 21, unitAmount: 10000 }]
 
-    expect(invoice.taxAmount).toBe(0)
-    expect(invoice.taxOverridden).toBe(true)
-    expect(invoice.amount).toBe(10000)
+    const own = await createInvoice({ items, taxAmount: 0, taxOverridden: true })
+    expect([own.taxAmount, own.taxOverridden, own.amount]).toEqual([0, true, 10000])
+
+    const left = await createInvoice({ items, taxAmount: 0 })
+    expect([left.taxAmount, left.taxOverridden, left.amount]).toEqual([2100, false, 12100])
   })
 })
 

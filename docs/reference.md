@@ -45,7 +45,7 @@ units for currencies without decimals such as JPY.
 | `subtotal` | Sum of the items' `totalAmount`. Calculated |
 | `discountAmount` | A whole number from 0 up to `subtotal`. Defaults to 0 |
 | `taxAmount` | Calculated when lines have a tax rate. Otherwise the figure you pass (a whole number from 0), or 0 |
-| `taxOverridden` | `true` when lines have a rate and you supplied `taxAmount` yourself. See [Your own tax amount](./invoices.md#your-own-tax-amount) |
+| `taxOverridden` | `true` when lines have a rate and you supplied `taxAmount` yourself. Send `true` with `taxAmount: 0` on a create to store a tax of 0 on lines with a rate. See [Your own tax amount](./invoices.md#your-own-tax-amount) |
 | `taxBreakdown` | Rows of `{ taxCategory, rate, label, reason, netAmount, taxAmount }`, one per tax rate, after discount. Calculated. Empty without rates and with your own `taxAmount` |
 | `amount` | `subtotal` - `discountAmount` + `taxAmount`, or `subtotal` - `discountAmount` with `pricesIncludeTax`. Calculated |
 | `dueDate` | Defaults to 30 days after creation |

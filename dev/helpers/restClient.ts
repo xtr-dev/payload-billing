@@ -29,15 +29,41 @@ export const restClient = async (payload: Payload) => {
   await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as never })
   const { token } = await payload.login({ collection: 'users', data: { email, password: 'test-password' } })
 
-  return async (method: 'DELETE' | 'GET' | 'PATCH' | 'POST', url: string, body?: unknown): Promise<RestResponse> => {
-    const response = await handleEndpoints({
-      config: payload.config,
-      request: new Request(`http://localhost/api${url}`, {
+  return async (
+    method: 'DELETE' | 'GET' | 'PATCH' | 'POST',
+    url: string,
+    body?: unknown,
+    /**
+     * `adminForm` sends the body the way the admin panel's document form does: as
+     * `multipart/form-data` with the JSON in one part named `_payload`.
+     */
+    encoding: 'adminForm' | 'json' = 'json',
+  ): Promise<RestResponse> => {
+    let request: Request
+    if (encoding === 'adminForm') {
+      const form = new FormData()
+      form.set('_payload', JSON.stringify(body))
+      // The form is encoded first, so that the request can state its length as a browser's
+      // does: an old Payload (3.37) reads a multipart body only when Content-Length is set.
+      const encoded = new Response(form)
+      const bytes = await encoded.arrayBuffer()
+      request = new Request(`http://localhost/api${url}`, {
+        body: bytes,
+        headers: {
+          Authorization: `JWT ${token}`,
+          'Content-Length': String(bytes.byteLength),
+          'Content-Type': encoded.headers.get('Content-Type')!,
+        },
+        method,
+      })
+    } else {
+      request = new Request(`http://localhost/api${url}`, {
         body: body === undefined ? undefined : JSON.stringify(body),
         headers: { Authorization: `JWT ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         method,
-      }),
-    })
+      })
+    }
+    const response = await handleEndpoints({ config: payload.config, request })
     return { body: (await response.json()) as RestResponse['body'], status: response.status }
   }
 }

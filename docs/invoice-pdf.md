@@ -55,6 +55,10 @@ that render fails with `Invoice PDFs need the "pdfmake" package, which is not in
 endpoint answers 501 with that message, and `renderInvoicePdf` throws it as an `APIError` with
 `status: 501`.
 
+A server that runs from Next.js `output: 'standalone'`, which is what most Docker images ship,
+needs three more lines, or it answers that same 501 with pdfmake installed. See
+[Standalone output and Docker images](#standalone-output-and-docker-images).
+
 ## Get a PDF
 
 ### The endpoint
@@ -849,10 +853,10 @@ sends. The PDF is rendered when the email is sent and is not stored.
 
 - **Next.js needs no configuration** with `next build` and `next start`. The plugin loads pdfmake
   from `node_modules` at run time and keeps it out of the bundle.
-- **`output: 'standalone'` and serverless deployments have not been tested.** They copy only the
-  files that Next.js traces, and a package that is kept out of the bundle may be missed. If
-  rendering fails there with a missing module or font file, add pdfmake to
-  [`outputFileTracingIncludes`](https://nextjs.org/docs/app/api-reference/config/next-config-js/output#caveats).
+- **`output: 'standalone'` needs three lines of configuration** when the project is built with
+  Turbopack, see [Standalone output and Docker images](#standalone-output-and-docker-images).
+- **Serverless deployments have not been tested.** They ship the files that Next.js traces, like
+  a standalone build, so the same three lines are the place to start.
 - A render happens in the request and is synchronous CPU work: 30 to 60 ms for an invoice of a
   few lines, and 0.3 to 1.2 s in our measurements for the largest invoices the default
   [limits](#limits) let through, on a busy machine; more for an invoice that is laid out twice
@@ -861,6 +865,131 @@ sends. The PDF is rendered when the email is sent and is not stored.
   twenty requests wait or one user asks for more than two PDFs at a time, see
   [Many requests at once](#many-requests-at-once). Lower the limits if a pause of a second is
   too long for your server.
+
+### Standalone output and Docker images
+
+With `output: 'standalone'`, Next.js copies to `.next/standalone` only those files of
+`node_modules` that it traced from an import. The plugin hides its import of pdfmake from the
+bundler on purpose: pdfmake is optional, and a project without it has to build. An import the
+bundler does not see is not traced either.
+
+What follows from that depends on the bundler. These are the results with Next.js 16.5,
+pdfmake 0.3.16 and Payload 3.96, with pnpm and with npm:
+
+- **Turbopack**, the default of `next build` since Next.js 16, leaves pdfmake out. Every PDF
+  answers 501 with `Invoice PDFs need the "pdfmake" package, which is not installed.`, although
+  the package is in your `package.json`. In a standalone server the message goes on to say that
+  the build left the package out.
+- **webpack** (`next build --webpack`) reads the built files once more, finds the import there
+  and ships pdfmake with its fonts. PDFs work without the lines below, and with them.
+
+For Turbopack, import the plugin's `pdfmake` entry in your Payload config:
+
+```js
+// payload.config.ts
+import '@xtr-dev/payload-billing/pdfmake'
+```
+
+And add two settings to the Next.js config:
+
+```js
+// next.config.mjs
+import { withPayload } from '@payloadcms/next/withPayload'
+import { realpathSync } from 'node:fs'
+import path from 'node:path'
+
+// The directory pdfmake is really in. With pnpm, node_modules/pdfmake is a link to it.
+const pdfmake = path.relative(process.cwd(), realpathSync('node_modules/pdfmake'))
+
+export default withPayload({
+  output: 'standalone',
+  serverExternalPackages: ['pdfmake'],
+  outputFileTracingIncludes: { '/*': [path.join(pdfmake, 'fonts/Roboto/*.ttf')] },
+})
+```
+
+Each of the three does one thing:
+
+- **The import** hands the plugin two imports of pdfmake that the bundler can see. Next.js
+  traces them, with the fifteen packages pdfmake depends on, and the plugin renders with what
+  they load. pdfmake is still loaded at the first PDF, not when the server starts. Add the line
+  only to a project that has pdfmake installed: without the package the build stops with
+  `Module not found: Can't resolve 'pdfmake'`.
+- **`serverExternalPackages`** keeps pdfmake out of the server bundle. Compiled into the bundle
+  it looks for its fonts in a directory that does not exist, and every PDF answers 500.
+- **`outputFileTracingIncludes`** adds the four files of the Roboto font. Turbopack traces
+  pdfmake's code but not its fonts, which the package only names by their path. The pattern has
+  to start at the real directory, as above. With pnpm, a pattern through the link
+  (`./node_modules/pdfmake/fonts/Roboto/*.ttf`) made the webpack build write a directory with
+  only the fonts in place of the link, and the server answered 501 again.
+
+The paths are relative to the directory `next build` runs in. Fonts of your own, from the
+[`fonts` option](#fonts), are files of your project: copy them into the image at the paths the
+option names.
+
+To check an image, ask it for a PDF. A build can pass and the image can start without pdfmake,
+because the package is only loaded at the first render. What the server answers tells you which
+line is missing:
+
+| Answer | Log line | Cause |
+|---|---|---|
+| 501 | `Invoice PDFs need the "pdfmake" package, which is not installed. […] This server runs from Next.js standalone output` | pdfmake was not traced. Add the import. |
+| 500 | `Invoice PDFs: a font file that pdfmake ships is not on the disk (/ROOT/node_modules/…)` | Turbopack compiled pdfmake into the bundle. Add `serverExternalPackages`. |
+| 500 | `The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of URL` | webpack compiled pdfmake into the bundle. Add `serverExternalPackages`. |
+| 500 | `Invoice PDFs: a font file that pdfmake ships is not on the disk (` a path in your image `)` | The fonts were not traced. Add `outputFileTracingIncludes`. |
+
+#### Without the import
+
+A project that cannot add the import has two other ways.
+
+The first is to build with webpack, `next build --webpack`, which needs none of the above.
+
+The second is to copy pdfmake into the standalone output after the build, with every package it
+depends on. `outputFileTracingIncludes` cannot do that on its own. It copies the files that a
+pattern matches and does not follow what those files import, so each of the sixteen packages
+would have to be listed. With pnpm that is still not enough: the packages are in directories of
+their own under `node_modules/.pnpm` and find each other through links to directories, which a
+pattern does not copy. With `'./node_modules/pdfmake/**/*'` as the only pattern, the server
+answered 500 with `Cannot find module 'pdfkit'`.
+
+This script copies the sixteen packages whole, as plain directories next to each other, which
+works with any package manager. Run it from the project's directory after `next build`, and
+before the Dockerfile copies `.next/standalone` to the image:
+
+```js
+// scripts/copy-pdfmake.mjs
+import { cpSync, existsSync, readFileSync, realpathSync } from 'node:fs'
+import path from 'node:path'
+
+const target = '.next/standalone/node_modules'
+const copied = new Set()
+
+/** The real directory of package `name` as Node finds it from `from`: in the nearest node_modules up the tree. */
+const find = (name, from) => {
+  for (let directory = from; ; directory = path.dirname(directory)) {
+    const candidate = path.join(directory, 'node_modules', name)
+    if (existsSync(path.join(candidate, 'package.json'))) return realpathSync(candidate)
+    if (directory === path.dirname(directory)) throw new Error(`${name} is not installed`)
+  }
+}
+
+const copy = (name, from) => {
+  if (copied.has(name)) return
+  copied.add(name)
+  const directory = find(name, from)
+  // Whole packages, with links replaced by what they point to: the font files come along, and
+  // the result does not depend on the package manager's layout.
+  cpSync(directory, path.join(target, name), { recursive: true, dereference: true })
+  const { dependencies = {} } = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'))
+  for (const dependency of Object.keys(dependencies)) copy(dependency, directory)
+}
+
+copy('pdfmake', process.cwd())
+console.log(`Copied ${copied.size} packages into ${target}: ${[...copied].join(', ')}`)
+```
+
+The script keeps one copy of each package name. That fits pdfmake 0.3.16, whose packages each
+come in one version. It adds about 23 MB to the image; the three lines above add about 4 MB.
 
 ## What it does not do
 

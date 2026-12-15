@@ -38,7 +38,7 @@ node --input-type=module --eval '
 
   // The package ships no React components: the placeholder /client and /rsc entry points
   // were removed, and React must not come back as a peer dependency without a real import.
-  const expectedSubpaths = [".", "./mollie", "./pdf", "./stripe"]
+  const expectedSubpaths = [".", "./mollie", "./pdf", "./pdfmake", "./stripe"]
   const publishedSubpaths = Object.keys(packageJson.exports).sort()
   if (JSON.stringify(publishedSubpaths) !== JSON.stringify(expectedSubpaths)) {
     throw new Error(`Expected exports ${expectedSubpaths.join(", ")} but the tarball has ${publishedSubpaths.join(", ")}`)
@@ -119,16 +119,33 @@ node --input-type=module --eval '
   if (pdfNamesInMainEntry.length > 0) {
     throw new Error(`The main entry must not export the PDF API, but exports ${pdfNamesInMainEntry.join(", ")}`)
   }
+  //
+  // The /pdfmake entry point was imported above with the others, and it registered its own
+  // imports of pdfmake with the plugin (for builds that ship only traced files). So the check
+  // runs twice: with that registration, as in a host that imports the entry, and with the
+  // registration taken away, as in every other host.
   const { loadPdfMake } = await import(`./${packageDirectory}/dist/pdf/render.js`)
-  const pdfError = await loadPdfMake().then(() => ({ message: "no error" }), (error) => error)
-  if (!pdfError.message.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
-    throw new Error(`Rendering a PDF without pdfmake should name the package, but answered: ${pdfError.message}`)
+  const { registeredPdfMake, registerPdfMake } = await import(`./${packageDirectory}/dist/pdf/registry.js`)
+  if (!registeredPdfMake()) {
+    throw new Error(`Importing ${packageJson.name}/pdfmake should register its imports of pdfmake`)
   }
-  // The client of the PDF endpoint has to read that sentence too: Payload shows the message of
-  // an error that is marked public and answers "Something went wrong" for other server errors.
-  // (No apostrophes in this script: it is inside a single-quoted shell string.)
-  if (pdfError.status !== 501 || pdfError.isPublic !== true) {
-    throw new Error(`Rendering a PDF without pdfmake should be a public 501, but has status ${pdfError.status} and isPublic ${pdfError.isPublic}`)
+  for (const host of ["that imports the /pdfmake entry", "that does not import the /pdfmake entry"]) {
+    const pdfError = await loadPdfMake().then(() => ({ message: "no error" }), (error) => error)
+    if (!pdfError.message.includes(`Invoice PDFs need the "pdfmake" package, which is not installed`)) {
+      throw new Error(`Rendering a PDF without pdfmake in a host ${host} should name the package, but answered: ${pdfError.message}`)
+    }
+    // The client of the PDF endpoint has to read that sentence too: Payload shows the message of
+    // an error that is marked public and answers "Something went wrong" for other server errors.
+    // (No apostrophes in this script: it is inside a single-quoted shell string.)
+    if (pdfError.status !== 501 || pdfError.isPublic !== true) {
+      throw new Error(`Rendering a PDF without pdfmake in a host ${host} should be a public 501, but has status ${pdfError.status} and isPublic ${pdfError.isPublic}`)
+    }
+    registerPdfMake(undefined)
+  }
+  // The /pdfmake entry point is imported for its effect and exports nothing.
+  const pdfmakeEntryExports = Object.keys(await import(`${packageJson.name}/pdfmake`))
+  if (pdfmakeEntryExports.length > 0) {
+    throw new Error(`Expected ${packageJson.name}/pdfmake to export nothing but it exports ${pdfmakeEntryExports.join(", ")}`)
   }
   // The comments that keep bundlers from following the import have to survive the build:
   // without them a Next.js host fails to build, or to find the fonts, as render.ts explains.
@@ -136,6 +153,26 @@ node --input-type=module --eval '
   const ignoredImports = renderSource.match(/import\(\/\* webpackIgnore: true \*\/ \/\* turbopackIgnore: true \*\/ .pdfmake/g) ?? []
   if (ignoredImports.length !== 2) {
     throw new Error(`Expected both pdfmake imports in dist/pdf/render.js to carry the bundler-ignore comments, found ${ignoredImports.length}`)
+  }
+
+  // The /pdfmake entry point is the opposite: its two imports are there to be followed by the
+  // bundler and by the file tracing of the build, so they must carry no such comment. They are
+  // the only plain imports of pdfmake in the package: one anywhere else would break the build
+  // of a host that has not installed it.
+  const entrySource = await readFile(join(packageDirectory, "dist/exports/pdfmake.js"), "utf8")
+  const plainImports = entrySource.match(/import\(.pdfmake(\/fonts\/Roboto\.js)?.\)/g) ?? []
+  if (plainImports.length !== 2) {
+    throw new Error(`Expected two plain imports of pdfmake in dist/exports/pdfmake.js, found ${plainImports.length}`)
+  }
+  const pdfmakeImport = /(?:import\(|from\s*|require\()\s*["\x27]pdfmake(?:\/[^"\x27]*)?["\x27]/
+  const filesWithPlainImport = []
+  for (const file of packedFiles.filter((name) => name.startsWith("dist/") && name.endsWith(".js"))) {
+    if (pdfmakeImport.test(await readFile(join(packageDirectory, file), "utf8"))) {
+      filesWithPlainImport.push(file)
+    }
+  }
+  if (JSON.stringify(filesWithPlainImport) !== JSON.stringify(["dist/exports/pdfmake.js"])) {
+    throw new Error(`Only dist/exports/pdfmake.js may import pdfmake without the bundler-ignore comments, found: ${filesWithPlainImport.join(", ")}`)
   }
 
   // The removed subpaths must be rejected by Node rather than resolve to a leftover file.

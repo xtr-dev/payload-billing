@@ -6,7 +6,7 @@
 // payment was pointed at.
 //
 // What a collected payment records (the invoice it was collected for, the amount) cannot be
-// changed by a caller of the API at all, and a payment whose refunds add up to its amount
+// changed by a caller of the API at all, and a payment with a refund that went through
 // cannot be set back to `succeeded`.
 import type { Payload } from 'payload'
 
@@ -111,7 +111,7 @@ describe('a succeeded payment pointed at another invoice', () => {
       const response = await rest('PATCH', `/payments/${payment.id}?depth=0`, { ...extra, invoice: second.id, updatedAt: current.updatedAt })
 
       expect(response.status).toBe(400)
-      expect(message(response)).toMatch(/payment is succeeded.*invoice cannot be changed/)
+      expect(message(response)).toMatch(/invoice of a succeeded payment cannot be changed/)
     }
 
     expect(String((await readPayment(payment.id)).invoice)).toBe(String(first.id))
@@ -130,7 +130,7 @@ describe('a succeeded payment pointed at another invoice', () => {
 
     expect(both.status).toBe(400)
     expect(amountOnly.status).toBe(400)
-    expect(message(amountOnly)).toMatch(/payment is succeeded.*amount cannot be changed/)
+    expect(message(amountOnly)).toMatch(/amount of a succeeded payment cannot be changed/)
     expect((await readPayment(payment.id)).amount).toBe(small.amount)
     expect((await readInvoice(large.id)).status).toBe('open')
   })
@@ -186,9 +186,15 @@ describe('a succeeded payment pointed at another invoice', () => {
     expect((await readPayment(payment.id)).amount).toBe(second.amount)
   })
 
-  test("the host's own code can do it, and that does not pay the other invoice either", async () => {
+  test("the host's own code can do it once the first invoice no longer records the payment, and that does not pay the other invoice either", async () => {
     const { invoice: first, payment } = await paidInvoiceWithPayment()
     const second = await openInvoice()
+
+    // A payment stays with the invoice that records it, for the host's code as well.
+    await expect(
+      payload.update({ id: payment.id, collection: 'payments', data: { invoice: second.id, status: 'succeeded' } as never }),
+    ).rejects.toMatchObject({ status: 400 })
+    await payload.update({ id: first.id, collection: 'invoices', data: { payment: null } as never })
 
     await payload.update({ id: payment.id, collection: 'payments', data: { invoice: second.id, status: 'succeeded' } as never })
 
@@ -272,7 +278,7 @@ describe('an invoice that was reopened on purpose', () => {
   })
 })
 
-describe('a payment whose refunds add up to its amount', () => {
+describe('a payment with refunds that went through', () => {
   const refund = (payment: Doc, amount: number, status = 'succeeded') =>
     payload.create({
       collection: 'refunds',
@@ -289,15 +295,32 @@ describe('a payment whose refunds add up to its amount', () => {
     const response = await rest('PATCH', `/payments/${payment.id}`, { status: 'succeeded', updatedAt: current.updatedAt })
 
     expect(response.status).toBe(400)
-    expect(message(response)).toMatch(/refunds add up to 5000.*cannot be set back to succeeded/)
+    expect(message(response)).toMatch(/cannot be set back to succeeded.*add up to 5000 of its amount of 5000/)
     expect((await readPayment(payment.id)).status).toBe('refunded')
     expect((await readInvoice(invoice.id)).status).toBe('open')
   })
 
-  test('a partially refunded payment, and one marked refunded by hand without refunds, can', async () => {
+  // A part of the money went back: `succeeded` would say that all of it is there, and the
+  // change of status would mark a reopened invoice paid again for the full amount.
+  test('a partially refunded payment cannot either, and its reopened invoice stays open', async () => {
+    const { invoice, payment } = await paidInvoiceWithPayment()
+    await refund(payment, 1000)
+    expect((await readPayment(payment.id)).status).toBe('partially_refunded')
+    await setInvoiceStatus(invoice, 'open')
+    const current = await form('payments', payment.id)
+
+    const response = await rest('PATCH', `/payments/${payment.id}`, { status: 'succeeded', updatedAt: current.updatedAt })
+
+    expect(response.status).toBe(400)
+    expect(message(response)).toMatch(/cannot be set back to succeeded.*add up to 1000 of its amount of 5000/)
+    expect((await readPayment(payment.id)).status).toBe('partially_refunded')
+    expect((await readInvoice(invoice.id)).status).toBe('open')
+  })
+
+  test('a payment whose only refund did not go through, and one marked refunded by hand without refunds, can', async () => {
     const partly = await paidInvoiceWithPayment()
-    await refund(partly.payment, 1000)
-    expect((await readPayment(partly.payment.id)).status).toBe('partially_refunded')
+    await refund(partly.payment, 1000, 'failed')
+    await payload.update({ id: partly.payment.id, collection: 'payments', data: { status: 'partially_refunded' } as never })
     const partlyForm = await form('payments', partly.payment.id)
     expect((await rest('PATCH', `/payments/${partly.payment.id}`, { status: 'succeeded', updatedAt: partlyForm.updatedAt })).status).toBe(200)
 

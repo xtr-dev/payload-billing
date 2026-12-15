@@ -36,6 +36,7 @@ import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
 import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
+import { paymentLinks } from '../utils/paymentLink'
 import { claimByUniqueText } from '../utils/sequence'
 import { writeConflictAnswer } from '../utils/transientError'
 
@@ -204,6 +205,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
   const refundsSlug = extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection)
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
 
+  // What keeps a payment with one invoice, see `paymentLinks`.
+  const links = paymentLinks({ invoicesSlug, paymentsSlug })
+
   // The built-in providers are always options, also when they are not configured: on Postgres
   // the options are an enum type, and an option that came and went with the config would be a
   // schema change each time. A provider the host registered under a key of its own is added,
@@ -233,7 +237,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
    */
   const collectedPaymentKeeps = (status: string, what: string, path: string) =>
     refusal(
-      `The payment is ${status}: its ${what} cannot be changed through the API, because it records money that was collected. ` +
+      `The ${what} of a ${status} payment cannot be changed through the API, because it records money that was collected. ` +
         'Correct it from your own code (Local API) if it is wrong.',
       { path },
     )
@@ -296,11 +300,11 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             return undefined
           },
           // `refunded` and `partially_refunded` follow from the payment's refunds. A caller of
-          // the API cannot set such a payment back to `succeeded` while the refunds that went
-          // through add up to its amount: the payment would say that the money is there, and
-          // the change of status would mark its invoice paid again, with money that has gone
-          // back to the customer. Refunds that failed or were canceled do not count, so a
-          // payment whose only refund did not go through can be corrected.
+          // the API cannot set such a payment back to `succeeded` while any refund of it went
+          // through: the payment would say that all of the money is there, and the change of
+          // status would mark its invoice paid again, with money that has gone back to the
+          // customer in part or in full. Refunds that failed or were canceled do not count,
+          // so a payment whose only refund did not go through can be corrected.
           async (args) => {
             const { operation, originalDoc, req, value } = args
             const stored: unknown = originalDoc?.status
@@ -310,9 +314,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             refuseWhenStale('payment', args)
             const amount: unknown = originalDoc?.amount
             const refunded = await sumSucceededRefunds(req.payload, pluginConfig, originalDoc?.id as Payment['id'], req)
-            if (typeof amount === 'number' && refunded >= amount) {
+            if (refunded > 0) {
               throw refusal(
-                `The payment is ${stored}: its refunds add up to ${refunded}, which is all of its amount (${amount}), so it cannot be set back to succeeded`,
+                `This payment cannot be set back to succeeded, because refunds of it went through. They add up to ${refunded} of its amount of ${String(amount)}.`,
                 { path: 'status' },
               )
             }
@@ -417,7 +421,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
         position: 'sidebar',
       },
       hooks: {
-        beforeChange: [leaveUnchangedOut(sameDocument)],
+        // A change of the invoice is one conditional statement of its own, so that of two
+        // requests that link the payment at the same moment the database lets one through.
+        beforeChange: [leaveUnchangedOut(sameDocument), links.paymentPointsElsewhere],
         beforeValidate: [
           // The link to the invoice is part of what a collected payment records: the invoice
           // points back at it as the payment that paid it. It is emptied under the same rule
@@ -450,6 +456,8 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             return undefined
           },
           refuseLinkCallerMayNotMake({ field: 'invoice', targetSlug: invoicesSlug, what: 'payment' }),
+          // For every caller: the payment stays with the invoice that records it.
+          links.paymentKeepsRecordingInvoice,
         ],
       },
       relationTo: invoicesSlug,
@@ -655,7 +663,9 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             // changes exactly when the payment's new status is committed.
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
-              await runHookSideEffect(req, async () => {
+              // The invoice finds this payment pointing at it and stored by this request, and
+              // records it without writing the payment again (see `whileStoring`).
+              await links.whileStoring(req, doc.id, () => runHookSideEffect(req, async () => {
                 // The payment is paid whether or not its invoice still exists: a deleted invoice
                 // leaves nothing to mark, and must not make the status update fail.
                 // Another request can change the invoice's status at this moment (a form that
@@ -713,7 +723,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                 logger.error(
                   `Failed to update invoice status: ${error}. Payment ${doc.id} is stored as succeeded; its invoice ${invoiceId} ` +
                     'is settled when the provider reports the payment again (a redelivered webhook, syncPaymentFromProvider)',
-                ))
+                )))
             }
           }
         },

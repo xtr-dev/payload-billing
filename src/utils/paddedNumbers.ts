@@ -17,20 +17,62 @@ type Adapter = {
 }
 
 /**
- * The white space that counts as padding around an invoice number: a space, a tab, a line feed
- * and a carriage return. That is what typing, pasting and a CSV import leave behind, and what
- * all three databases can be asked for in the same way.
+ * The code points that count as white space around an invoice number: exactly the ones that
+ * JavaScript's `String.prototype.trim()` removes (the white space and the line terminators of
+ * ECMAScript). The plugin trims a number with these when it stores one, so a number from before
+ * that (0.16.0 stored a number as it was sent) is "the same number with padding" when it
+ * differs from another by these characters only.
+ *
+ * Next to what a keyboard types (space, tab, the line endings) the list holds what arrives by
+ * paste or import: the no-break space of a web page or a spreadsheet, the byte order mark in
+ * front of the first field of a CSV file, the typographic spaces of U+2000 to U+200A, the
+ * ideographic space, the line and paragraph separators.
+ *
+ * This one list is where the JavaScript expression, the SQL conditions and the MongoDB filter
+ * below come from, so the three cannot disagree about a character. A character that is not
+ * here (the zero width space U+200B, the next-line control U+0085) is part of the number.
  */
-const NUMBER_PADDING = ' \t\n\r'
+const PADDING_CODE_POINTS = [
+  0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+  0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+]
 
-/** `number` without the white space of {@link NUMBER_PADDING} around it. */
-export const withoutPadding = (number: string): string => number.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '')
+/** A code point as four hexadecimal digits; every code point of the list fits in four. */
+const hex = (codePoint: number): string => codePoint.toString(16).padStart(4, '0')
 
-/** The SQL expression for the same, on Postgres and on SQLite. */
-const SQL_NUMBER_WITHOUT_PADDING = `trim("number", ' ' || char(9) || char(10) || char(13))`
+/**
+ * The list as the inside of a regular expression's character class, every character written
+ * as `\uXXXX`. JavaScript and Postgres both read that escape, and the text itself is plain
+ * ASCII, so it passes through any connection encoding unchanged.
+ */
+const PADDING_CLASS = PADDING_CODE_POINTS.map((codePoint) => `\\u${hex(codePoint)}`).join('')
 
-/** The MongoDB filter for a number with such white space around it. */
-const MONGO_PADDED_NUMBER = { number: { $regex: `^[${NUMBER_PADDING}]|[${NUMBER_PADDING}]$` } }
+const PADDING_AROUND = new RegExp(`^[${PADDING_CLASS}]+|[${PADDING_CLASS}]+$`, 'g')
+
+/** `number` without the white space of {@link PADDING_CODE_POINTS} around it. */
+export const withoutPadding = (number: string): string => number.replace(PADDING_AROUND, '')
+
+/**
+ * The SQL condition for a number with such white space at either end.
+ *
+ * - Postgres: a regular expression with the same character class. The pattern is written as
+ *   an escape string (`E'…'`, backslashes doubled), which Postgres reads the same whether or
+ *   not `standard_conforming_strings` is on.
+ * - SQLite has no regular expressions without an extension. Its `trim(X, Y)` removes every
+ *   character of Y from both ends of X, and `char()` makes a character from its code point.
+ */
+const sqlNumberIsPadded = (adapterName: string | undefined): string =>
+  adapterName === 'postgres'
+    ? `"number" ~ E'^[${PADDING_CLASS.replace(/\\/g, '\\\\')}]|[${PADDING_CLASS.replace(/\\/g, '\\\\')}]$'`
+    : `"number" <> trim("number", char(${PADDING_CODE_POINTS.join(', ')}))`
+
+/**
+ * The MongoDB filter for the same. MongoDB's regular expressions do not read `\uXXXX`, so the
+ * class holds the characters themselves; the pattern travels as UTF-8 text and is matched by
+ * character.
+ */
+const PADDING_CHARACTERS = String.fromCodePoint(...PADDING_CODE_POINTS)
+const MONGO_PADDED_NUMBER = { number: { $regex: `^[${PADDING_CHARACTERS}]|[${PADDING_CHARACTERS}]$` } }
 
 /**
  * The invoices whose stored number has white space around it: their id and that number.
@@ -64,11 +106,9 @@ export const paddedInvoiceNumbers = async (
   if (!table || typeof db.execute !== 'function') {
     return []
   }
-  const statement = `SELECT "id", "number" FROM ${table} WHERE "number" <> ${SQL_NUMBER_WITHOUT_PADDING} ORDER BY "id"`
   const result = await db.execute({
     drizzle: session ?? db.drizzle,
-    // Postgres has the function `char` under the name `chr`.
-    raw: db.name === 'postgres' ? statement.replace(/char\(/g, 'chr(') : statement,
+    raw: `SELECT "id", "number" FROM ${table} WHERE ${sqlNumberIsPadded(db.name)} ORDER BY "id"`,
   })
   return (result.rows ?? []).map((row) => ({ id: (row as { id: unknown }).id, number: String((row as { number: unknown }).number) }))
 }

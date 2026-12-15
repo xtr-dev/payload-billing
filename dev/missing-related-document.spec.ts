@@ -210,6 +210,13 @@ describe('a refund whose payment was deleted', () => {
 })
 
 describe('an invoice that exists but cannot be updated', () => {
+  // The tests above left invoices that record a payment which was deleted. SQLite gives the
+  // id of a deleted row to the next one, so a new payment could get the id such an invoice
+  // still names, and a payment that another invoice records cannot be given to a new invoice.
+  beforeAll(async () => {
+    await payload.delete({ collection: 'invoices', where: { id: { exists: true } } })
+  })
+
   /** Runs `run` while every update of the invoice fails, as a host's own validation hook could make it. */
   const whileInvoiceUpdatesFail = async (invoiceId: Invoice['id'], run: () => Promise<void>) => {
     const hooks = payload.collections.invoices.config.hooks.beforeChange

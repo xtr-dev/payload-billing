@@ -26,6 +26,12 @@ interface RefusalOptions {
  * instead, in the shape Payload uses for validation errors, which is what the admin panel reads
  * to show a message at a field.
  *
+ * Keep a colon out of a message when you can. The admin panel shows the message of a failed
+ * save in a toast, and Payload reads that text as its own "The following fields are invalid:
+ * a, b": what follows the first colon is cut at every comma and shown as a list under the
+ * words in front of it, with the number of pieces ("… through the API (2):"). A sentence with
+ * a colon and a comma comes out as a heading and fragments.
+ *
  * Not for failures the caller cannot fix (a provider that is not configured correctly, a host
  * callback that throws): those stay plain errors, are logged, and answer 500.
  */

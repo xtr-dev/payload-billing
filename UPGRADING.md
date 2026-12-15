@@ -57,7 +57,10 @@ What you have to do:
    Then create and run the second migration, which trims invoice numbers that 0.16.0 stored
    with white space around them, before the new version serves requests: see "Repairing both
    kinds at once" under [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema).
-   On MongoDB, run `trimInvoiceNumbers.run(payload)` from a script at the same point.
+   The same migration links payments to the invoice that records them, see
+   [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice).
+   On MongoDB, run `trimInvoiceNumbers.run(payload)` and `linkRecordedPayments.run(payload)`
+   from a script at the same point.
 
    Without the migration the plugin's collections do not work on Postgres and SQLite. Creating
    an invoice fails with the database's error about the missing `billing_sequences` table, and
@@ -194,11 +197,12 @@ for the same callers, and the current `updatedAt` does not lift them:
 
 - Its `invoice` and its `amount` cannot be changed (400). 0.16.0 accepted both. Sending back
   the values the payment has is no change, so a form that sends every field saves as before.
-- A payment whose `succeeded` refunds add up to its amount cannot be set back to `succeeded`
+- A `refunded` or `partially_refunded` payment cannot be set back to `succeeded` when one of
+  its refunds went through (a refund with status `succeeded`), for all of its amount or a part
   (400). That change of status would mark its invoice paid again with money that went back.
 
-A payment marks its invoice paid when its status changes to `succeeded` and when the plugin
-stores a provider's report of it, as before. Saving a payment that already is `succeeded`
+A payment marks its invoice paid when it is created as `succeeded`, when its status changes
+to `succeeded`, and when the plugin stores a provider's report of it, as before. Saving a payment that already is `succeeded`
 never does, also when the save sends `status: 'succeeded'`, which the admin panel's form
 always does: an invoice you reopened stays open while you edit its payment. It is paid again
 when the provider reports the payment again
@@ -219,8 +223,9 @@ What to change:
   `context: { billingAllowStatusBack: true }` for the update that may set the status back, or
   that changes the `invoice` or `amount` of a collected payment.
 - **A client or an admin that moves a collected payment to another invoice, or corrects its
-  amount,** gets a 400 now. Do it from your own code, and set the invoice it should pay to
-  `paid` with its `payment` there too: moving the payment marks no invoice paid.
+  amount,** gets a 400 now. Do it from your own code. To move a payment, see
+  [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice)
+  below: moving the payment marks no invoice paid.
 - **Code that sends `status: 'succeeded'` a second time to have the invoice marked paid**
   (after a hook of yours failed the first time, on SQLite or MongoDB without a replica set)
   no longer has that effect. Call `syncPaymentFromProvider`, or set the invoice to `paid`
@@ -264,26 +269,94 @@ payment was collected for was then never marked paid.
 
 For a caller of the API (REST, GraphQL, the admin panel, the Local API with
 `overrideAccess: false`), `invoice.payment` and `payment.invoice` now refuse, with HTTP 400 at
-the field, on create and on update:
-
-- a document the caller cannot read by your `read` access for its collection, or that does
-  not exist;
-- for `invoice.payment`, a payment that belongs to another invoice.
+the field, on create and on update, a document the caller cannot read by your `read` access
+for its collection, or that does not exist.
 
 What to change:
 
 - **A client that creates a payment for an invoice** needs `read` access to that invoice, and
   one that creates an invoice with a `payment` needs `read` access to that payment.
-- **A client or an admin that gives an invoice the payment of another invoice** empties
-  `invoice` on that payment first, or you do it from your own code (the Local API with
-  default access), which is not held to the rule. `context: { billingAllowStatusBack: true }`
-  lifts it for one call with `overrideAccess: false`.
+- Your own code (the Local API with default access) is not asked what it can read.
+  `context: { billingAllowStatusBack: true }` lifts the rule for one call with
+  `overrideAccess: false`.
 
 The rule cannot tell whose payment it is when the payment has no invoice yet, because a
 payment has no customer field. If customers sign in to the admin collection, the default
 access lets each of them read every payment; set `access` as the
 [README](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in)
 shows.
+
+### Breaking: a payment is the payment of one invoice
+
+`invoice.payment` is the payment an invoice records as the one that paid it, and
+`payment.invoice` is the invoice a payment was made for. In 0.16.0 nothing kept the two in
+step on an update. Marking an invoice paid by hand with a payment (`PATCH { status: 'paid',
+payment }`) left the payment pointing where it did, so a second invoice could be marked paid
+with the same payment, and one collected payment stood on two paid invoices.
+
+Now an invoice records only a payment that points at that invoice, for every caller: REST,
+GraphQL, the admin panel and your own code through the Local API.
+[One payment, one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#one-payment-one-invoice)
+has the details. What you see of it:
+
+- **Giving an invoice a `payment` writes the invoice into that payment**, on an update as
+  well as on a create, through the payment's own update (your hooks on payments run, and its
+  `updatedAt` moves). A payment that another invoice records is refused with a 400.
+- **For a caller of the API, a payment that points at another invoice** is refused as
+  `invoice.payment` also when that invoice does not record it: empty `invoice` on the payment
+  first. Your own code, and a call with `context: { billingAllowStatusBack: true }`, takes
+  such a payment over without that step.
+- **A payment's `invoice` cannot be emptied or changed while an invoice records the payment**
+  (400), also not with the current `updatedAt` and also not from your own code. 0.16.0
+  accepted it and left the invoice paid by a payment that pointed elsewhere. Empty `payment`
+  on the invoice first. That keeps the invoice's status: it stays `paid`, without a recorded
+  payment, as an invoice marked paid by hand is.
+- **Two requests that link one payment at the same moment**: one succeeds, the other gets a
+  409 (or a 503 on a MongoDB replica set).
+
+What to change:
+
+- **Code or an admin that moves a payment from one invoice to another** does it in this
+  order: empty `payment` on the first invoice, then set the second invoice's `payment` (with
+  `status: 'paid'` when it paid it). From your own code the second step also points the
+  payment at the second invoice. Over the API, empty `invoice` on the payment in between.
+- **Code that empties `payment.invoice` to stop a provider's report from marking a reopened
+  invoice paid again** empties `payment` on the invoice first.
+- **Code that reads a payment after linking an invoice to it** finds a later `updatedAt` on
+  the payment. A client that saves the payment afterwards sends the `updatedAt` it reads then.
+
+**Documents from before the upgrade.** An invoice that 0.16.0 marked paid by an update with
+a payment records a payment that does not point back at it, and two invoices may record the
+same payment. Nothing fails because of them. The plugin adds no unique index for this rule,
+so there is no schema change and no start that such data could stop. Both documents can be
+read and saved, and a further invoice that names such a payment is refused, because the
+plugin also asks the invoices whether one of them records it. To find them on SQLite or
+Postgres:
+
+```sql
+SELECT i.id AS invoice, i.number, p.id AS payment, p.invoice_id AS payment_points_at
+FROM invoices i JOIN payments p ON p.id = i.payment_id
+WHERE p.invoice_id IS NULL OR p.invoice_id <> i.id
+ORDER BY p.id;
+```
+
+The upgrade step `linkRecordedPayments` writes the missing link where it is beyond doubt: one
+invoice records the payment and the payment points nowhere. It writes only `payment.invoice`,
+straight to the database: no hook runs and `updatedAt` stays. A payment that two invoices
+record, or that points at another invoice than the one that records it, is logged as a
+warning that names the documents and left as it is, because which invoice the money belongs
+to is yours to say: empty `payment` on the invoice it did not pay and run the step again.
+`check` counts such invoices until then, and the plugin warns at every start while it finds
+any. The repair migration under "Repairing both kinds at once" in
+[tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema)
+runs it on Postgres and SQLite. On MongoDB, call `linkRecordedPayments.run(payload)` from a
+script (`pnpm payload run`). The step may run while 0.16.0 instances are still up; run it
+again when they are gone.
+
+The step is not required before the new version serves requests. Until it has run, the
+payments it would link are kept with their invoice by the plugin's look at the invoices, which
+two requests at the very same moment can both pass; with the link written, the database
+decides between them.
 
 ### Breaking: an API caller cannot mark a refund as paid out
 
@@ -293,8 +366,9 @@ GraphQL or the admin panel, without any refund at the provider.
 
 For a caller of the API (also the Local API with `overrideAccess: false`):
 
-- `status: 'succeeded'` is refused with HTTP 400, on create and on update, also for a `manual`
-  refund and one with a `providerId`;
+- a refund cannot be created as `succeeded` or set to `succeeded` (HTTP 400), also not a
+  `manual` refund or one with a `providerId`. A save that sends back the `succeeded` status a
+  refund already has is no change and is stored;
 - a refund that is `succeeded` cannot get another status (400);
 - the `payment` of a refund cannot be changed after it is created (400).
 
@@ -464,15 +538,19 @@ that sends the number without the white space stores it trimmed. The new series 
 its number out again: it compares numbers without the white space around them, with or
 without the step below (see
 [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
-for how soon it sees a padded number that a 0.16.0 instance stores during the deploy). To find them on SQLite or
-Postgres (plain spaces; the step below also finds tabs and line endings):
+for how soon it sees a padded number that a 0.16.0 instance stores during the deploy). White
+space is what JavaScript's `trim()` removes: the space, the tab and the line endings, and
+also the no-break space, the byte order mark and the other Unicode spaces that a paste or an
+import leaves on a number. The counter, the step below and the start-up warning all use that
+one list. To find them on SQLite or
+Postgres (plain spaces only; the step below finds all of them):
 
 ```sql
 SELECT id, number FROM invoices WHERE number <> trim(number);
 ```
 
-The upgrade step `trimInvoiceNumbers` stores these numbers without the white space (a space, a
-tab, a line feed, a carriage return), on SQLite, Postgres and MongoDB. It writes only
+The upgrade step `trimInvoiceNumbers` stores these numbers without the white space (all that
+`trim()` removes), on SQLite, Postgres and MongoDB. It writes only
 `number`, one invoice at a time, straight to the database: no hook runs, `updatedAt` stays,
 and stored versions of invoices are not touched. A number that another invoice already has in
 its trimmed form is not written, because two invoices would share a number then: the step
@@ -495,7 +573,7 @@ figure, which is refused until the figure is 0. When Payload starts and such inv
 the plugin logs one warning that names the step and the number of invoices; it never runs the
 step by itself.
 
-To run both steps as a migration, which is part of the upgrade on Postgres and SQLite, create an empty migration file with
+To run the steps as a migration, which is part of the upgrade on Postgres and SQLite, create an empty migration file with
 `pnpm payload migrate:create repair_invoice_figures --force-accept-warning` and replace its
 content with the code below. Without `--force-accept-warning` Payload asks "No schema changes
 detected. Would you like to create a blank migration file?", and without a terminal to answer
@@ -505,13 +583,15 @@ exit code 0 on Payload 3.37, where a CI step therefore passes without a file.
 ```typescript
 import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
 
-import { repairUnreadableInvoiceFigures, trimInvoiceNumbers } from '@xtr-dev/payload-billing'
+import { linkRecordedPayments, repairUnreadableInvoiceFigures, trimInvoiceNumbers } from '@xtr-dev/payload-billing'
 
 export async function up({ payload }: MigrateUpArgs): Promise<void> {
   const repaired = await repairUnreadableInvoiceFigures.run(payload)
   payload.logger.info(`Repaired ${repaired} invoice(s) with an empty or unreadable figure`)
   const trimmed = await trimInvoiceNumbers.run(payload)
   payload.logger.info(`Trimmed the number of ${trimmed} invoice(s)`)
+  const linked = await linkRecordedPayments.run(payload)
+  payload.logger.info(`Linked ${linked} payment(s) to the invoice that records them`)
 }
 
 export async function down(_args: MigrateDownArgs): Promise<void> {
@@ -519,8 +599,12 @@ export async function down(_args: MigrateDownArgs): Promise<void> {
 }
 ```
 
-Then run `pnpm payload migrate`. It logs how many invoices were repaired and how many numbers
-were trimmed, and records the migration as done, so the next `pnpm payload migrate` has
+The third step, `linkRecordedPayments`, writes an invoice into the payment it records where
+0.16.0 left that link out, see
+[a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice).
+
+Then run `pnpm payload migrate`. It logs how many invoices were repaired, how many numbers
+were trimmed and how many payments were linked, and records the migration as done, so the next `pnpm payload migrate` has
 nothing to run. The steps write outside the migration's transaction: if the migration fails
 for another reason after a step has run, what it repaired stays repaired, and the next run of
 the migration repairs 0.

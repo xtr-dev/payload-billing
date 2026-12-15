@@ -164,7 +164,7 @@ export const mayUndoSettlement = (args: SaveArgs): boolean => hostDecides(args) 
 export const settlementKept = (what: 'invoice' | 'payment', status: string, change: string, args: SaveArgs) => {
   const hasUpdatedAt = !Number.isNaN(moment((args.originalDoc as Record<string, unknown> | undefined)?.updatedAt))
   return refusal(
-    `The ${what} is ${status}: ${change} needs the ${what} as it is now. ` +
+    `The ${what} is ${status}, and ${change} needs the ${what} as it is now. ` +
       (hasUpdatedAt
         ? 'Send its current `updatedAt` along with the change.'
         : `This ${what} has no \`updatedAt\` to send. Save another change to it first (a note or a description), which gives it one, ` +

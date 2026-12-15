@@ -129,7 +129,11 @@ stored with the invoice that is created, so the next create starts after them.
 The counter compares without the white space around a number. Versions up to 0.16.0 stored a
 number as it was sent, so a database from then can hold `"INV-2026-0007 "` or
 `" INV-2026-0007"`. Those are stepped over like `INV-2026-0007`, whether or not the upgrade
-step `trimInvoiceNumbers` has trimmed them yet. The invoices with such numbers are read once
+step `trimInvoiceNumbers` has trimmed them yet. White space here is what JavaScript's
+`trim()` removes, which is what the plugin removes from a number it stores: the space, the
+tab and the line endings, and also the no-break space, the byte order mark and the other
+Unicode spaces that a paste or an import can leave on a number. A character that `trim()`
+keeps, such as the zero width space, is part of the number. The invoices with such numbers are read once
 and then again every 30 seconds, because finding them means looking at every invoice. This
 version never stores such a number itself, so the list only grows through another program: an
 instance of 0.16.0 that still runs during a deploy, or a tool that writes to the database. A
@@ -446,8 +450,10 @@ The same two rules hold for payments: a save with another `updatedAt` than the s
 gets the 409, and a payment that is `succeeded`, `partially_refunded` or `refunded` leaves
 those statuses, or loses its link to the invoice, only with the current `updatedAt` (see [Payments](./payments.md#a-form-saved-after-the-providers-message)).
 
-An API caller can set `payment` only to a payment they can read that does not belong to
-another invoice, see [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
+An invoice can record only a payment that no other invoice records, and it writes itself
+into that payment, see [One payment, one invoice](./payments.md#one-payment-one-invoice). An
+API caller can moreover set `payment` only to a payment they can read, see
+[Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
 
 Restoring a version (with Payload's `versions` on) is a save of old data by definition. It is
 not refused as an older copy, but it cannot take an invoice out of `paid` for a caller of the

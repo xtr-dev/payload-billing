@@ -86,14 +86,16 @@ const paidSixCents = async (): Promise<Payment> => {
   })) as unknown as Payment
 }
 
-const succeededRefunds = async (payment: Payment): Promise<Refund[]> =>
+const refundsWithStatus = async (payment: Payment, status: Refund['status']): Promise<Refund[]> =>
   (
     await payload.find({
       collection: 'refunds',
       depth: 0,
-      where: { and: [{ payment: { equals: payment.id } }, { status: { equals: 'succeeded' } }] },
+      where: { and: [{ payment: { equals: payment.id } }, { status: { equals: status } }] },
     })
   ).docs as unknown as Refund[]
+
+const succeededRefunds = (payment: Payment) => refundsWithStatus(payment, 'succeeded')
 
 describe('two refunds of one payment at the same moment', () => {
   test('one after the other: the first carries the cent of tax, the second none', async () => {
@@ -119,10 +121,12 @@ describe('two refunds of one payment at the same moment', () => {
     expect(stored.map((refund) => refund.taxAmount ?? 0).sort()).toEqual([0, 1])
   })
 
-  test('through REST, as refunds a provider reported: a refund that is stored saw the other one', async () => {
+  // Over REST a refund cannot be stored as succeeded, so these two are records with a provider
+  // id that wait for the provider's report. Their split is settled when they are created.
+  test('through REST, as refunds made at the provider: a refund that is stored saw the other one', async () => {
     const payment = await paidSixCents()
     const report = (providerId: string) =>
-      rest('POST', '/refunds', { amount: 3, currency: 'EUR', payment: payment.id, providerId, status: 'succeeded' })
+      rest('POST', '/refunds', { amount: 3, currency: 'EUR', payment: payment.id, providerId })
 
     const answers = await Promise.all([report(`re_race_${process.pid}_a`), report(`re_race_${process.pid}_b`)])
 
@@ -131,7 +135,7 @@ describe('two refunds of one payment at the same moment', () => {
     // nothing of it is stored.
     const statuses = answers.map((answer) => answer.status).sort()
     expect([[201, 201], [201, 503]]).toContainEqual(statuses)
-    const stored = await succeededRefunds(payment)
+    const stored = await refundsWithStatus(payment, 'pending')
     expect(stored).toHaveLength(statuses[1] === 201 ? 2 : 1)
     expect(stored.reduce((sum, refund) => sum + (refund.taxAmount ?? 0), 0)).toBe(1)
 

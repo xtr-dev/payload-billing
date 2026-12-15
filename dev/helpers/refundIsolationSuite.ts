@@ -74,6 +74,16 @@ export const describeRefundsAtIsolationLevel = (isolationLevel: 'repeatable read
                     // payment's status derived (afterChange) by the time these wait.
                     afterChange: [...(collection.hooks?.afterChange ?? []), hold],
                     beforeChange: [...(collection.hooks?.beforeChange ?? []), hold],
+                    // This host trusts whoever may write refunds to say that one was paid
+                    // out, which a caller of the API cannot do otherwise. It is what lets two
+                    // REST requests settle refunds at the same moment below.
+                    beforeOperation: [
+                      ...(collection.hooks?.beforeOperation ?? []),
+                      ({ args, req }) => {
+                        req.context.billingAllowStatusBack = true
+                        return args
+                      },
+                    ],
                   },
                 }),
               },

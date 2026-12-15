@@ -124,8 +124,12 @@ billingPlugin({
   write every billing document. The README has a config for that case, in which staff manage
   billing and a customer reads their own invoices and payments:
   [Set `access` before customers can sign in](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in).
-- `status` is an ordinary writable field on all three collections. Whoever may create or update
-  payments can store `succeeded`, and access control is the only guard.
+- `status` is an ordinary writable field on payments and invoices. Whoever may create or update
+  payments can store `succeeded`, and access control is the only guard. On refunds an API
+  caller cannot store `succeeded`, see [Refunds](./refunds.md#refund-from-the-admin-panel-or-rest).
+- Access to one collection does not reach into another through the link between an invoice
+  and a payment: an API caller can only link documents they can read, see
+  [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
 - Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,
   so keep `refunds.create` to the people who may pay money back.
 - Access functions decide per document. To hide single fields, such as `providerData`, add field
@@ -185,7 +189,7 @@ The plugin reads these itself:
 |---|---|
 | `PAYLOAD_SERVER_URL`, `PAYLOAD_PUBLIC_SERVER_URL`, `SERVER_URL`, `NEXT_PUBLIC_SERVER_URL` | The site's public origin, in that order, for the Mollie webhook URL and the test checkout. See [Server URL](./providers.md#server-url) |
 | `NODE_ENV` | With `production`, Mollie refuses missing, non-HTTPS and localhost URLs instead of falling back to localhost, and an enabled test provider makes Payload's initialization fail unless it has `allowInProduction` |
-| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's logger, for example `debug`. Defaults to `info` |
+| `PAYLOAD_BILLING_LOG_LEVEL` | Level of the plugin's log lines alone, for example `debug` or `error`. Without it the plugin logs at the level of Payload's logger (the `logger` option of your Payload config); with it, this level wins in both directions |
 | `PAYLOAD_TX_SILENCE_NO_TRANSACTIONS_WARNING` | `true` or `1` silences the startup warning on a database without transactions |
 
 `MOLLIE_API_KEY`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in the examples are names of

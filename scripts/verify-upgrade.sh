@@ -152,12 +152,17 @@ const figures = ({ amount, discountAmount, number, status, subtotal, taxAmount }
 })
 const allInvoices = async () => (await payload.find({ collection: 'invoices', limit: 100, sort: 'createdAt' })).docs
 // The invoices `seed` stores after the first six, by what the previous version left in them.
-const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, paddedNumber: 10, paddedSeriesNumber: 11, taxUnreadable: 8 }
+const LEGACY = {
+  discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, paddedNumber: 10, paddedOtherwise: 12, paddedSeriesNumber: 11, paidByHand: 13, taxUnreadable: 8,
+}
 // A number with a space behind it, outside of the series: the previous version stored it as sent.
 const PADDED_NUMBER = 'LEGACY-7 '
 // The same in the format of the new series: the counter has to step over it although the
 // database holds it as another value than the number the series would hand out.
 const PADDED_SERIES_NUMBER = 'INV-2026-0004 '
+// A series number with a no-break space behind it, as a paste from a web page or a spreadsheet
+// leaves it. It is white space to `trim()`, and so to the counter and the trimming step.
+const PADDED_OTHERWISE = 'INV-2026-0005\u00a0'
 // What `seed` stored, per database: the generated numbers differ between two seeded databases.
 const SEEDED_FILE = `seeded-${process.env.DATABASE_NAME}.json`
 
@@ -202,11 +207,22 @@ if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, discountAmount: Number.NaN, items, status: 'open', taxAmount: 100 } })
   await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_NUMBER } })
   await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_SERIES_NUMBER } })
+  await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_OTHERWISE } })
+  // An invoice marked paid by hand with a payment that was collected without an invoice. The
+  // previous version did not write the invoice into the payment on such an update.
+  const byHand = await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open' } })
+  const loose = await payload.create({
+    collection: 'payments',
+    data: { amount: byHand.amount, currency: 'EUR', provider: 'test', status: 'succeeded' },
+  })
+  await payload.update({ id: byHand.id, collection: 'invoices', data: { payment: loose.id, status: 'paid' } })
+  assert.equal((await payload.findByID({ id: loose.id, collection: 'payments', depth: 0 })).invoice ?? null, null, 'the previous version linked the payment back')
   await payload.create({ collection: 'users', data: { email: 'staff@example.com', password: 'upgrade-check-password' } })
   const seeded = (await allInvoices()).map(figures)
-  assert.equal(seeded.length, 12)
+  assert.equal(seeded.length, 14)
   assert.equal(seeded[LEGACY.paddedNumber].number, PADDED_NUMBER, 'the previous version did not store the number with its space')
   assert.equal(seeded[LEGACY.paddedSeriesNumber].number, PADDED_SERIES_NUMBER, 'the previous version did not store the series number with its space')
+  assert.equal(seeded[LEGACY.paddedOtherwise].number, PADDED_OTHERWISE, 'the previous version did not store the series number with its no-break space')
   assert.deepEqual(
     [LEGACY.emptyTaxA, LEGACY.emptyTaxB, LEGACY.taxUnreadable, LEGACY.discountUnreadable].map((index) => [seeded[index].taxAmount, seeded[index].discountAmount]),
     [[null, 0], [null, null], ['NaN', 0], [100, 'NaN']],
@@ -231,15 +247,15 @@ if (process.argv[2] === 'seed') {
   const saved = await payload.update({ id: invoices[1].id, collection: 'invoices', data: { notes: 'saved after the upgrade' } })
   assert.deepEqual(figures(saved), seeded[1])
 
-  // New invoices draw from the series and step over the three numbers that were there, the
-  // one stored with a space behind it included. This runs before the repair migration has
+  // New invoices draw from the series and step over the four numbers that were there, the
+  // two stored with white space behind them included. This runs before the repair migration has
   // trimmed that number, and on the development copy, where it never runs.
   const year = new Date().getFullYear()
   const numbers = []
   for (let count = 0; count < 3; count += 1) {
     numbers.push((await payload.create({ collection: 'invoices', data: { ...base, items } })).number)
   }
-  const expected = year === 2026 ? ['INV-2026-0002', 'INV-2026-0005', 'INV-2026-0006'] : [1, 2, 3].map((n) => `INV-${year}-000${n}`)
+  const expected = year === 2026 ? ['INV-2026-0002', 'INV-2026-0006', 'INV-2026-0007'] : [1, 2, 3].map((n) => `INV-${year}-000${n}`)
   assert.deepEqual(numbers, expected)
 
   // The new columns take values: a line with a rate gets its tax and a breakdown row.
@@ -255,7 +271,7 @@ if (process.argv[2] === 'seed') {
   // figure. The refund of 1000 from before the upgrade has no split and counts as if it took
   // its share at the time (174 of the 1176 tax in 6776), so this second 1000 gets its share of
   // what is left: 1000 of 5776 with 1002 tax is 173. The old refund itself is not rewritten.
-  const payment = (await payload.find({ collection: 'payments', limit: 1 })).docs[0]
+  const payment = (await payload.find({ collection: 'payments', limit: 1, sort: 'createdAt' })).docs[0]
   const refund = await payload.create({
     collection: 'refunds',
     data: { amount: 1000, currency: 'EUR', payment: payment.id, providerId: 're_new_1', status: 'succeeded' },
@@ -270,7 +286,7 @@ if (process.argv[2] === 'seed') {
   // counts as the 0 it was calculated with, so a save that leaves the figures alone goes
   // through, before the repair step has run as well as after it. A real change is refused.
   assert.equal(process.env.LOCK_TOTALS, 'issued')
-  const { repairUnreadableInvoiceFigures, trimInvoiceNumbers } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
+  const { linkRecordedPayments, repairUnreadableInvoiceFigures, trimInvoiceNumbers } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
   const seeded = JSON.parse(await readFile(SEEDED_FILE, 'utf8'))
   const invoices = await allInvoices()
   const markPaid = async (index) => {
@@ -301,7 +317,9 @@ if (process.argv[2] === 'seed') {
     assert.equal(await repairUnreadableInvoiceFigures.check(payload), 3)
     // The invoice whose number has a space behind it can be saved by a user as it is, and
     // keeps that number until the trimming step has run.
-    assert.equal(await trimInvoiceNumbers.check(payload), 2)
+    assert.equal(await trimInvoiceNumbers.check(payload), 3)
+    // The invoice that was marked paid by hand records a payment that does not point back.
+    assert.equal(await linkRecordedPayments.check(payload), 1)
     const noted = await asUser(invoices[LEGACY.paddedNumber].id, { notes: 'Saved with its old number' })
     assert.deepEqual([noted.notes, noted.number], ['Saved with its old number', PADDED_NUMBER])
   } else {
@@ -318,6 +336,11 @@ if (process.argv[2] === 'seed') {
     assert.equal(await trimInvoiceNumbers.check(payload), 0, 'the repair migration left a number with white space behind')
     assert.equal(invoices[LEGACY.paddedNumber].number, PADDED_NUMBER.trim())
     assert.equal(invoices[LEGACY.paddedSeriesNumber].number, PADDED_SERIES_NUMBER.trim())
+    assert.equal(invoices[LEGACY.paddedOtherwise].number, PADDED_OTHERWISE.trim())
+    assert.equal(await linkRecordedPayments.check(payload), 0, 'the repair migration left a recorded payment that does not point back')
+    const byHand = await payload.findByID({ id: invoices[LEGACY.paidByHand].id, collection: 'invoices', depth: 0 })
+    const itsPayment = await payload.findByID({ id: byHand.payment, collection: 'payments', depth: 0 })
+    assert.deepEqual([byHand.status, itsPayment.invoice], ['paid', byHand.id], 'the payment of the invoice paid by hand does not point at it')
     const numbers = (await payload.find({ collection: 'invoices', limit: 100 })).docs.map((invoice) => invoice.number)
     assert.equal(new Set(numbers).size, numbers.length, 'two invoices share a number after the repair migration')
     assert.equal(invoices[LEGACY.paddedNumber].notes, 'Saved with its old number')
@@ -431,10 +454,16 @@ if ! printf '%s\n' "$repair_output" | grep -q "Repaired 3 invoice(s)"; then
   echo "The repair migration did not report the three invoices it had to repair" >&2
   exit 1
 fi
-# The two invoices whose number the previous version stored with a space behind it.
-if ! printf '%s\n' "$repair_output" | grep -q "Trimmed the number of 2 invoice(s)"; then
+# The three invoices whose number the previous version stored with white space behind it.
+if ! printf '%s\n' "$repair_output" | grep -q "Trimmed the number of 3 invoice(s)"; then
   printf '%s\n' "$repair_output" >&2
-  echo "The repair migration did not report the two invoice numbers it had to trim" >&2
+  echo "The repair migration did not report the three invoice numbers it had to trim" >&2
+  exit 1
+fi
+# The payment of the invoice that the previous version marked paid by an update.
+if ! printf '%s\n' "$repair_output" | grep -q "Linked 1 payment(s)"; then
+  printf '%s\n' "$repair_output" >&2
+  echo "The repair migration did not report the payment it had to link to its invoice" >&2
   exit 1
 fi
 

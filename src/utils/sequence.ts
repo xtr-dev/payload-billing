@@ -857,6 +857,96 @@ export async function replaceTextWithMore(
   return (result?.rows?.length ?? 0) === 1
 }
 
+interface ReplaceRelationshipArgs {
+  /** Slug of the collection that holds the document. */
+  collection: string
+  /** The id the relationship must still hold for the write to happen, `null` for an empty one. */
+  expected: null | number | string
+  /** Name of a top-level relationship field that points into one collection. */
+  field: string
+  /** The document's id, in the type the collection uses. */
+  id: number | string
+  /** The `updatedAt` the document must still have for the write to happen (ISO text). Left out, it is not compared. */
+  unchangedSince?: string
+  /** An `updatedAt` to store with the same statement (ISO text). Left out, the document keeps its own. */
+  updatedAt?: string
+  /** The id to store, `null` to empty the relationship. */
+  value: null | number | string
+}
+
+/**
+ * Stores a relationship of one document with one statement that only applies while the
+ * relationship still holds `expected` (and, when asked, while the document still has the
+ * `updatedAt` the caller read), and tells whether it did. Nothing else of the document is
+ * written and no hook runs. The write joins the request's transaction when it has one.
+ *
+ * This is how two requests that both want to link one document are told apart on every
+ * database, with or without transactions: the database applies the statement of one of them,
+ * and the other finds the relationship changed and gets `false`. A check on the document as
+ * each request read it earlier cannot do that, because both read it before either wrote.
+ *
+ * - Postgres in a transaction: the row stays locked until the request's transaction ends, also
+ *   when the value stored is the one that was there. A second request waits in its own
+ *   statement and is then judged by what the first one committed.
+ * - MongoDB in a transaction: a write of a document that another open transaction has written
+ *   ends this transaction; that is reported as a 503. A statement that stores what is there
+ *   already writes nothing, so a caller that needs the document to count as written passes
+ *   `updatedAt`.
+ */
+export async function replaceRelationship(
+  req: PayloadRequest,
+  { id, collection, expected, field, unchangedSince, updatedAt, value }: ReplaceRelationshipArgs,
+): Promise<boolean> {
+  const { payload } = req
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  if (isMongo(payload)) {
+    const model = internals(payload).collections?.[collection]
+    if (typeof model?.updateOne !== 'function') {
+      throw new Error(`Cannot write "${field}" of collection "${collection}": its Mongoose model was not found`)
+    }
+    try {
+      // Mongoose turns the ids and the dates into the types the collection stores them in. A
+      // filter on `null` also matches a document that does not have the field at all.
+      const result = (await model.updateOne(
+        { _id: id, [field]: expected, ...(unchangedSince === undefined ? {} : { updatedAt: new Date(unchangedSince) }) },
+        { $set: { [field]: value, ...(updatedAt === undefined ? {} : { updatedAt: new Date(updatedAt) }) } },
+        { ...(session ? { session } : {}), timestamps: false },
+      )) as { matchedCount?: number }
+      return result.matchedCount === 1
+    } catch (error) {
+      if (isMongoRetryable(error)) {
+        throw Object.assign(refusal('Another request changed this document at the same moment. Try again.', { status: 503 }), {
+          [LOST_TO_ANOTHER_REQUEST]: true,
+        })
+      }
+      throw error
+    }
+  }
+  const column = `${toSnakeCase(field)}_id`
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column, 'updated_at'])
+  const db = internals(payload)
+  if (!table || typeof db.execute !== 'function') {
+    throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
+  }
+  const assignments = [
+    `"${column}" = ${value === null ? 'NULL' : sqlIdLiteral(payload, value)}`,
+    ...(updatedAt === undefined ? [] : [`"updated_at" = ${sqlLiteral(payload, new Date(updatedAt))}`]),
+  ]
+  const conditions = [
+    `"id" = ${sqlIdLiteral(payload, id)}`,
+    expected === null ? `"${column}" IS NULL` : `"${column}" = ${sqlIdLiteral(payload, expected)}`,
+    ...(unchangedSince === undefined ? [] : [`"updated_at" = ${sqlLiteral(payload, new Date(unchangedSince))}`]),
+  ]
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw: `UPDATE ${table} SET ${assignments.join(', ')} WHERE ${conditions.join(' AND ')} RETURNING "id"`,
+    }),
+  )
+  return (result?.rows?.length ?? 0) === 1
+}
+
 interface WriteDocumentFieldsArgs {
   /** Slug of the collection that holds the document. */
   collection: string

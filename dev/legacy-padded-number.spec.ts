@@ -13,6 +13,7 @@ import { getPluginLogger, trimInvoiceNumbers } from '../src/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { warnAboutPendingUpgradeSteps } from '../src/upgrade'
+import { writeDocumentFields } from '../src/utils/sequence'
 import { restClient } from './helpers/restClient'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
@@ -51,7 +52,9 @@ const read = (id: number | string) => payload.findByID({ id, collection: 'invoic
 /** An invoice whose stored number is `number`, written past the hooks, the way 0.16.0 left it. */
 const storedWithNumber = async (number: string, status: 'draft' | 'open' = 'open'): Promise<Doc> => {
   const invoice = (await payload.create({ collection: 'invoices', data: { ...base, status } as never })) as unknown as Doc
-  await payload.db.updateOne({ id: invoice.id, collection: 'invoices', data: { number, updatedAt: invoice.updatedAt }, returning: false })
+  // Written as single fields, which also works on the oldest supported Payload, where the
+  // database adapter's own update writes a whole row.
+  await writeDocumentFields(payload, undefined, { id: invoice.id, collection: 'invoices', dates: { updatedAt: invoice.updatedAt }, texts: { number } })
   const stored = await read(invoice.id)
   expect(stored.number).toBe(number)
   return stored
@@ -65,6 +68,12 @@ describe('an invoice whose stored number has white space around it', () => {
     ['a trailing space', (number: string) => `${number} `],
     ['a leading space', (number: string) => ` ${number}`],
     ['a trailing line feed', (number: string) => `${number}\n`],
+    ['a trailing no-break space', (number: string) => `${number}\u00a0`],
+    ['a leading byte order mark', (number: string) => `\ufeff${number}`],
+    ['a trailing vertical tab', (number: string) => `${number}\v`],
+    ['a trailing form feed', (number: string) => `${number}\f`],
+    ['a trailing ideographic space', (number: string) => `${number}\u3000`],
+    ['a trailing line separator', (number: string) => `${number}\u2028`],
   ])('with %s: a note, the whole form, a status change and a payment all go through', async (_name, pad) => {
     const invoice = await storedWithNumber(pad(legacyNumber()))
 
@@ -127,6 +136,26 @@ describe('trimInvoiceNumbers', () => {
     expect(await read(untouched.id)).toEqual(untouched)
     expect(await trimInvoiceNumbers.check(payload)).toBe(0)
     expect(await trimInvoiceNumbers.run(payload)).toBe(0)
+  })
+
+  test('removes every kind of white space that a saved number is trimmed of', async () => {
+    // What a paste from a web page, a spreadsheet export or the first field of a CSV file
+    // with a byte order mark adds to a number, next to the plain space and the line ending.
+    const paddings = ['\u00a0', '\v', '\f', '\ufeff', '\u3000', '\u2028', '\u2029', '\u1680', '\u2003', '\u202f', '\u205f']
+    const invoices: { id: number | string; number: string }[] = []
+    for (const [index, padding] of paddings.entries()) {
+      const number = legacyNumber()
+      const stored = await storedWithNumber(index % 2 === 0 ? `${number}${padding}` : `${padding}${number}`)
+      invoices.push({ id: stored.id, number })
+    }
+
+    expect(await trimInvoiceNumbers.check(payload)).toBe(paddings.length)
+    expect(await trimInvoiceNumbers.run(payload)).toBe(paddings.length)
+
+    for (const { id, number } of invoices) {
+      expect((await read(id)).number).toBe(number)
+    }
+    expect(await trimInvoiceNumbers.check(payload)).toBe(0)
   })
 
   test('a number that another invoice has in its trimmed form is reported, not written', async () => {

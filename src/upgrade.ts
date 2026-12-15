@@ -7,6 +7,9 @@ import { paddedInvoiceNumbers, withoutPadding } from './utils/paddedNumbers'
 /** The part of a Mongoose model this file uses: the MongoDB driver's collection behind it. */
 type MongoModel = {
   collection: {
+    aggregate: (pipeline: Record<string, unknown>[]) => { toArray: () => Promise<Record<string, unknown>[]> }
+    /** The name of the collection in the database, which is what a `$lookup` from another collection names. */
+    collectionName: string
     countDocuments: (filter: Record<string, unknown>) => Promise<number>
     find: (filter: Record<string, unknown>, options?: Record<string, unknown>) => { toArray: () => Promise<Record<string, unknown>[]> }
     updateMany: (filter: Record<string, unknown>, update: Record<string, unknown>) => Promise<{ modifiedCount: number }>
@@ -246,8 +249,10 @@ const MONGO_DUPLICATE_KEY = 11000
  *   runs, `updatedAt` stays as it is, and stored versions of invoices (the `versions` option)
  *   are not touched. It runs outside of any transaction of the caller.
  *
- * Only a space, a tab, a line feed and a carriage return are removed. The step may run while
- * instances of 0.16.0 are still up. They can store new such numbers, so run it again once
+ * What is removed is the white space JavaScript's `trim()` removes, which is also what this
+ * version removes from a number it stores: the space, the tab and the line endings, and the
+ * ones that arrive by paste or import, such as the no-break space and the byte order mark.
+ * The step may run while instances of 0.16.0 are still up. They can store new such numbers, so run it again once
  * they are gone.
  */
 export const trimInvoiceNumbers: UpgradeStep = {
@@ -316,10 +321,141 @@ export const trimInvoiceNumbers: UpgradeStep = {
   sinceVersion: '0.17.0',
 }
 
+/** An invoice that records a payment which does not point back at it. */
+type UnlinkedRecording = {
+  invoice: unknown
+  payment: unknown
+  /** The invoice the payment points at; `null` when it points nowhere. */
+  pointsAt: unknown
+}
+
+/**
+ * The invoices that record a payment (`invoice.payment`) which does not point back at them
+ * (`payment.invoice`), ordered by payment. One query that joins the two collections; empty on
+ * a database it cannot ask. An invoice whose payment no longer exists is not among them.
+ */
+const unlinkedRecordings = async (payload: Payload): Promise<UnlinkedRecording[]> => {
+  // Asked of the config, not of the running plugin: inside a migration file the plugin has
+  // not been started (see `collectionSlugByRole`).
+  const invoicesSlug = collectionSlugByRole(payload, 'invoices')
+  const paymentsSlug = collectionSlugByRole(payload, 'payments')
+  const db = payload.db as unknown as { collections?: Record<string, MongoModel | undefined> } & SqlAdapter
+  if (db.name === 'mongoose') {
+    const invoices = db.collections?.[invoicesSlug]
+    const payments = db.collections?.[paymentsSlug]
+    if (!invoices || !payments) {
+      return []
+    }
+    const found = await invoices.collection
+      .aggregate([
+        { $match: { payment: { $ne: null } } },
+        { $lookup: { as: 'recorded', foreignField: '_id', from: payments.collection.collectionName, localField: 'payment' } },
+        { $unwind: '$recorded' },
+        // A payment without the field compares as unequal to every invoice id.
+        { $match: { $expr: { $ne: ['$recorded.invoice', '$_id'] } } },
+        { $sort: { payment: 1, _id: 1 } },
+        { $project: { _id: 1, payment: 1, pointsAt: { $ifNull: ['$recorded.invoice', null] } } },
+      ])
+      .toArray()
+    return found.map((row) => ({ invoice: row._id, payment: row.payment, pointsAt: row.pointsAt ?? null }))
+  }
+  const invoices = resolveSqlTable(payload, toSnakeCase(invoicesSlug), ['id', 'payment_id'])
+  const payments = resolveSqlTable(payload, toSnakeCase(paymentsSlug), ['id', 'invoice_id'])
+  if (!invoices || !payments || typeof db.execute !== 'function') {
+    return []
+  }
+  const result = await db.execute({
+    drizzle: db.drizzle,
+    raw:
+      `SELECT i."id" AS "invoice", p."id" AS "payment", p."invoice_id" AS "points_at" ` +
+      `FROM ${invoices} i JOIN ${payments} p ON p."id" = i."payment_id" ` +
+      `WHERE p."invoice_id" IS NULL OR p."invoice_id" <> i."id" ORDER BY p."id", i."id"`,
+  })
+  return (result.rows ?? []).map((row) => {
+    const { invoice, payment, points_at: pointsAt } = row as { invoice: unknown; payment: unknown; points_at: unknown }
+    return { invoice, payment, pointsAt: pointsAt ?? null }
+  })
+}
+
+/**
+ * Upgrade step for invoices that record a payment which does not point back at them.
+ *
+ * This version keeps a payment with one invoice: an invoice that records a payment
+ * (`invoice.payment`) is written into that payment (`payment.invoice`), and a payment that
+ * points at one invoice cannot be recorded by another. Versions up to 0.16.0 wrote that link
+ * back only when an invoice was created with a payment. An invoice that was marked paid by
+ * hand with a payment, by an update, left the payment pointing nowhere, and nothing kept a
+ * second invoice from recording the same payment.
+ *
+ * Such documents work without the step: both can be read and saved, and an invoice that
+ * names a payment is still refused when another invoice records it, because the invoices are
+ * asked as well. What the step adds is the link itself, which is what decides between two
+ * requests that reach for one payment at the same moment.
+ *
+ * - `check` returns how many invoices record a payment that does not point back at them. One
+ *   query that joins invoices and payments.
+ * - `run` writes the invoice into the payment where that is beyond doubt: one invoice records
+ *   the payment and the payment points nowhere. It returns how many payments it changed. A
+ *   payment that two invoices record, or that points at another invoice than the one that
+ *   records it, is left as it is and logged as a warning that names the documents: which
+ *   invoice the money belongs to is for a person to say. Take the payment off the invoice it
+ *   did not pay (empty `payment` there) and run the step again; `check` counts these until
+ *   then. Only `payment.invoice` is written, straight to the database: no hook runs and
+ *   `updatedAt` stays as it is. It runs outside of any transaction of the caller.
+ *
+ * The step may run while instances of 0.16.0 are still up. They can store new such
+ * invoices, so run it again once they are gone.
+ */
+export const linkRecordedPayments: UpgradeStep = {
+  id: 'link-recorded-payments',
+  check: async (payload) => (await unlinkedRecordings(payload)).length,
+  run: async (payload) => {
+    const logger = createContextLogger(payload, 'Upgrade')
+    const paymentsSlug = collectionSlugByRole(payload, 'payments')
+    const db = payload.db as unknown as { collections?: Record<string, MongoModel | undefined> } & SqlAdapter
+    const byPayment = new Map<string, UnlinkedRecording[]>()
+    for (const recording of await unlinkedRecordings(payload)) {
+      byPayment.set(String(recording.payment), [...(byPayment.get(String(recording.payment)) ?? []), recording])
+    }
+    let changed = 0
+    for (const recordings of byPayment.values()) {
+      const [{ invoice, payment, pointsAt }] = recordings
+      if (recordings.length > 1 || pointsAt !== null) {
+        logger.warn(
+          `Payment ${String(payment)} is recorded as the payment of invoice(s) ${recordings.map((recording) => String(recording.invoice)).join(', ')}` +
+            // An id is a number, text or, on MongoDB, an ObjectId, which prints as its hex text.
+            (pointsAt === null ? '' : ` and points at invoice ${String(pointsAt as number | string)}`) +
+            '; it was left as it is. A payment can be the payment of one invoice: empty `payment` on the invoice it did not pay.',
+        )
+        continue
+      }
+      // Both statements apply only while the payment still points nowhere, so a link that a
+      // request wrote since the query above is not overwritten.
+      if (db.name === 'mongoose') {
+        const result = await db.collections?.[paymentsSlug]?.collection.updateOne({ _id: payment, invoice: null }, { $set: { invoice } })
+        changed += result?.modifiedCount ?? 0
+      } else {
+        const table = resolveSqlTable(payload, toSnakeCase(paymentsSlug), ['id', 'invoice_id'])
+        const result = await db.execute!({
+          drizzle: db.drizzle,
+          raw:
+            `UPDATE ${table!} SET "invoice_id" = ${sqlIdLiteral(payload, invoice as number | string)} ` +
+            `WHERE "id" = ${sqlIdLiteral(payload, payment as number | string)} AND "invoice_id" IS NULL RETURNING "id"`,
+        })
+        changed += result.rows?.length ?? 0
+      }
+    }
+    return changed
+  },
+  safeWhileOldInstancesRun: true,
+  sinceVersion: '0.17.0',
+}
+
 /** The upgrade steps a start checks, with the call the warning tells the host to make. */
 const UPGRADE_STEPS: { call: string; step: UpgradeStep }[] = [
   { call: 'repairUnreadableInvoiceFigures.run(payload)', step: repairUnreadableInvoiceFigures },
   { call: 'trimInvoiceNumbers.run(payload)', step: trimInvoiceNumbers },
+  { call: 'linkRecordedPayments.run(payload)', step: linkRecordedPayments },
 ]
 
 /**

@@ -293,14 +293,14 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
               }
               if (value === 'succeeded') {
                 throw refusal(
-                  'A refund cannot be set to succeeded through the API: that status says the money went back, and it marks the payment refunded. ' +
+                  'A refund cannot be set to succeeded through the API. That status says the money went back and marks the payment refunded. ' +
                     'The plugin stores it when the provider reports the refund. Record a refund made another way from your own code (Local API).',
                   { path: 'status' },
                 )
               }
               if (stored === 'succeeded') {
                 throw refusal(
-                  'This refund is succeeded: its status cannot be changed through the API, because it records money that went back. ' +
+                  'The status of a succeeded refund cannot be changed through the API, because it records money that went back. ' +
                     'Correct it from your own code (Local API) if it is wrong.',
                   { path: 'status' },
                 )

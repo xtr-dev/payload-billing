@@ -301,8 +301,16 @@ describe('the link from a collected payment to its invoice', () => {
     expect(message(without)).toMatch(/payment is succeeded.*removing its invoice.*updatedAt/)
     expect(String((await readPayment(payment.id)).invoice)).toBe(String(invoice.id))
 
-    // Decided on the payment as it is now, it goes through, as for the status.
+    // Decided on the payment as it is now, it is still refused while the invoice records
+    // the payment: the invoice would be paid by a payment that points nowhere.
     const current = await form('payments', payment.id)
+    const recorded = await rest('PATCH', `/payments/${payment.id}`, { invoice: null, updatedAt: current.updatedAt })
+    expect(recorded.status).toBe(400)
+    expect(message(recorded)).toMatch(/payment of an invoice/)
+
+    // Taken off the invoice first, it goes through, as for the status.
+    const invoiceForm = await form('invoices', invoice.id)
+    expect((await rest('PATCH', `/invoices/${invoice.id}`, { payment: null, updatedAt: invoiceForm.updatedAt })).status).toBe(200)
     const withCurrent = await rest('PATCH', `/payments/${payment.id}`, { invoice: null, updatedAt: current.updatedAt })
     expect(withCurrent.status).toBe(200)
     expect((await readPayment(payment.id)).invoice ?? null).toBeNull()
@@ -314,6 +322,7 @@ describe('the link from a collected payment to its invoice', () => {
 
     const collected = await openInvoiceWithPayment()
     await succeed(collected.payment)
+    await payload.update({ id: collected.invoice.id, collection: 'invoices', data: { payment: null } as never })
     const unlinked = (await payload.update({ id: collected.payment.id, collection: 'payments', data: { invoice: null } as never })) as unknown as Doc
     expect(unlinked.invoice ?? null).toBeNull()
   })

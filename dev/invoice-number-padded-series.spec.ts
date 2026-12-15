@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { trimInvoiceNumbers } from '../src/index'
 import { writeDocumentFields } from '../src/utils/sequence'
 import { billingPlugin } from '../src/plugin'
-import { paddedNumberReading } from '../src/utils/paddedNumbers'
+import { paddedInvoiceNumbers, paddedNumberReading, withoutPadding } from '../src/utils/paddedNumbers'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -102,5 +102,85 @@ describe('numbers that 0.16.0 stored with white space around them', () => {
     } finally {
       paddedNumberReading.maxAgeMs = maxAgeMs
     }
+  })
+
+  // What counts as white space around a number is what JavaScript's `trim()` removes, because
+  // that is what the plugin does to a number it stores. A number padded with a no-break space
+  // (pasted from a web page or a spreadsheet) or a byte order mark (the first field of a CSV
+  // file) is the same number on paper as one padded with a plain space.
+  const TRIMMED_BY_JAVASCRIPT = [
+    0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0020, 0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+    0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+  ].map((codePoint) => String.fromCodePoint(codePoint))
+  const codePointOf = (character: string) => `U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`
+
+  test('the list of white space above is exactly what trim() removes, and so is what the plugin removes', () => {
+    const listedOtherwise: string[] = []
+    const trimmedOtherwise: string[] = []
+    for (let codePoint = 0; codePoint <= 0x10ffff; codePoint += 1) {
+      // Half of a surrogate pair is no character on its own.
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+        continue
+      }
+      const character = String.fromCodePoint(codePoint)
+      const padded = `${character}PAD-1${character}`
+      if ((padded.trim() === 'PAD-1') !== TRIMMED_BY_JAVASCRIPT.includes(character)) {
+        listedOtherwise.push(codePointOf(character))
+      }
+      if (withoutPadding(padded) !== padded.trim()) {
+        trimmedOtherwise.push(codePointOf(character))
+      }
+    }
+    expect(listedOtherwise).toEqual([])
+    expect(trimmedOtherwise).toEqual([])
+  })
+
+  test('every kind of white space that trim() removes counts, in front of a number and behind it', async () => {
+    const maxAgeMs = paddedNumberReading.maxAgeMs
+    paddedNumberReading.maxAgeMs = 0
+    try {
+      // Starts without padded numbers, whatever the tests above left behind.
+      await trimInvoiceNumbers.run(payload)
+      const sequence = Number((await nextNumber()).replace('PAD-', ''))
+      // Every second number is taken, so each draw has to step over one of them.
+      const stored: { character: string; number: string; sequence: number }[] = []
+      for (const [index, character] of [...TRIMMED_BY_JAVASCRIPT, ...TRIMMED_BY_JAVASCRIPT].entries()) {
+        const taken = sequence + 1 + index * 2
+        const number = index < TRIMMED_BY_JAVASCRIPT.length ? `PAD-${taken}${character}` : `${character}PAD-${taken}`
+        await storedWithNumber(number)
+        stored.push({ character, number, sequence: taken })
+      }
+
+      const found = (await paddedInvoiceNumbers(payload, 'invoices')).map(({ number }) => number)
+      for (const { character, number } of stored) {
+        expect(found.includes(number), `${codePointOf(character)} in ${JSON.stringify(number)} is found as padding`).toBe(true)
+      }
+
+      for (const { character, sequence: taken } of stored) {
+        expect(await nextNumber(), `after the number padded with ${codePointOf(character)}`).toBe(`PAD-${taken + 1}`)
+      }
+      const printed = (await allNumbers()).map((number) => number.trim())
+      expect(new Set(printed).size).toBe(printed.length)
+
+      expect(await trimInvoiceNumbers.run(payload)).toBe(stored.length)
+      expect(await trimInvoiceNumbers.check(payload)).toBe(0)
+      const afterwards = await allNumbers()
+      expect(afterwards.filter((number) => number !== number.trim())).toEqual([])
+      expect(new Set(afterwards).size).toBe(afterwards.length)
+    } finally {
+      paddedNumberReading.maxAgeMs = maxAgeMs
+    }
+  })
+
+  // Characters that look like white space and that trim() leaves in place are part of the
+  // number: the plugin stores them when a number is sent with them, so two such numbers are
+  // two numbers.
+  test('a character that trim() keeps is part of the number', async () => {
+    for (const character of ['​', '\u0085', '᠎']) {
+      const invoice = await storedWithNumber(`KEPT-${codePointOf(character)}${character}`)
+      const found = (await paddedInvoiceNumbers(payload, 'invoices')).map(({ id }) => String(id))
+      expect(found.includes(String(invoice.id)), codePointOf(character)).toBe(false)
+    }
+    expect(await trimInvoiceNumbers.check(payload)).toBe(0)
   })
 })

@@ -84,7 +84,6 @@ own_single_field_writes="
   invoice-pdf-queue
   invoice-pdf-refusals
   invoice-tax-figure
-  legacy-padded-number
   pending-payment-expiry
   provider-data-secrets
   stale-save-host-hook

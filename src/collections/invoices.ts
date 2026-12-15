@@ -4,7 +4,6 @@ import type {
   CollectionBeforeOperationHook,
   CollectionBeforeValidateHook,
   CollectionConfig,
-  CollectionSlug,
   Field,
   FieldHook,
   Payload,
@@ -42,6 +41,8 @@ import {
 import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
 import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
+import { withoutPadding } from '../utils/paddedNumbers'
+import { isLinkRefusal, paymentLinks } from '../utils/paymentLink'
 import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
 import { LOST_TO_ANOTHER_REQUEST, wait, writeConflictAnswer } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
@@ -220,6 +221,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
   const paymentsSlug = extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection)
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
   const sequencesSlug = pluginConfig.collections?.sequences ?? defaults.sequencesCollection
+
+  // What keeps a payment with one invoice, see `paymentLinks`.
+  const links = paymentLinks({ invoicesSlug, paymentsSlug })
 
   const taxCategories = validateTaxCategories(pluginConfig)
 
@@ -1326,10 +1330,13 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       },
       hooks: {
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
-        beforeChange: [leaveUnchangedOut(sameDocument), writeWithPendingStatus('payment')],
+        // An update that starts to record a payment writes itself into that payment before
+        // its own write, and is refused when the payment has gone to another invoice.
+        beforeChange: [leaveUnchangedOut(sameDocument), links.invoiceLinksPayment, writeWithPendingStatus('payment')],
         beforeValidate: [
           keepWhatThePaymentRecorded('payment', 'removing its payment'),
-          refuseLinkCallerMayNotMake({ backField: 'invoice', field: 'payment', targetSlug: paymentsSlug, what: 'invoice' }),
+          refuseLinkCallerMayNotMake({ field: 'payment', targetSlug: paymentsSlug, what: 'invoice' }),
+          links.invoiceMayRecordPayment,
         ],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
@@ -1442,35 +1449,28 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           if (operation === 'create') {
             logger.info(`Invoice created: ${doc.number}`)
 
-            // If invoice has a linked payment, update the payment to link back to this invoice.
-            // Creating the invoice locks the payment row until this request's transaction ends
-            // (the invoice points at it), so the payment is updated inside that transaction.
+            // A new invoice that records a payment is written into that payment, now that it
+            // has an id. Creating the invoice locks the payment row until this request's
+            // transaction ends (the invoice points at it), so the payment is updated inside
+            // that transaction. A payment that went to another invoice at the same moment
+            // fails the request (see `paymentLinks`); any other failure of the payment's
+            // update follows the rule of `runHookSideEffect`.
             if (doc.payment) {
-              const paymentId = typeof doc.payment === 'object' ? doc.payment.id : doc.payment
-              await runHookSideEffect(req, async () => {
-                // Only a database without foreign keys stores an invoice that points at a missing
-                // payment. There is no payment to link back then, and the invoice is kept.
-                if (!(await findSideEffectTarget(req, paymentsSlug, paymentId))) {
-                  logger.warn(`Invoice ${doc.id} points at payment ${paymentId}, which does not exist; no payment was linked back`)
-                  return
-                }
-                logger.info(`Linking payment ${paymentId} back to invoice ${doc.id}`)
-
-                await req.payload.update({
-                  // The payments slug is configurable: without generated types CollectionSlug is plain string
-                  // and the cast looks redundant to ESLint, but tsc needs it when the host app has generated types
-                  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
-                  collection: paymentsSlug as CollectionSlug,
-                  id: paymentId,
-                  data: {
-                    invoice: doc.id,
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  } as any,
-                  req,
-                })
-
-                logger.info(`Payment ${paymentId} linked to invoice ${doc.id}`)
-              }, (error) => logger.error(`Failed to link payment to invoice: ${String(error)}`))
+              let refused: unknown
+              await runHookSideEffect(
+                req,
+                () => links.linkNewInvoice(req, doc),
+                (error) => {
+                  if (isLinkRefusal(error)) {
+                    refused = error
+                  } else {
+                    logger.error(`Failed to link payment to invoice: ${String(error)}`)
+                  }
+                },
+              )
+              if (refused) {
+                throw refused as Error
+              }
             }
           }
 
@@ -1567,7 +1567,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           const storedNumber = operation === 'update' ? originalDoc?.number : undefined
           if (operation === 'update' && typeof data.number === 'string' && data.number.trim() !== '' && data.number !== storedNumber) {
             // Spaces around a number are typing errors, on an update as on a create.
-            data.number = data.number.trim()
+            data.number = withoutPadding(data.number)
           }
 
           // An issued invoice keeps a date of issue. `null` here is a date the request cleared
@@ -1618,7 +1618,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             } else {
               // Spaces around a number the caller passed are typing errors, and would make
               // `INV-2026-0007 ` a different number from the `INV-2026-0007` of the series.
-              data.number = data.number.trim()
+              data.number = withoutPadding(data.number)
               if (!staysUnissued) {
                 data.issuedAt ??= new Date().toISOString()
               }

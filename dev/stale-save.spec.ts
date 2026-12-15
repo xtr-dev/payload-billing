@@ -17,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Rest = Awaited<ReturnType<typeof restClient>>
@@ -28,17 +29,17 @@ let graphql: (query: string) => Promise<{ data?: Record<string, any>; errors?: {
 
 beforeAll(async () => {
   const config = buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'stale-save' }),
     email: testEmailAdapter,
-    plugins: [billingPlugin({ providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ collections: withStaffWrites(), providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })
   payload = await getPayload({ config, key: 'stale-save' })
   rest = await restClient(payload)
   const email = `graphql-${process.pid}-${Date.now()}@example.com`
-  await payload.create({ collection: 'users', data: { email, password: 'test-password' } as never })
+  await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as never })
   const { token } = await payload.login({ collection: 'users', data: { email, password: 'test-password' } })
   graphql = async (query) => {
     const response = await GRAPHQL_POST(config)(

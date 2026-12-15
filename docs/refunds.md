@@ -93,6 +93,11 @@ documents from it.
 
 ## Refund from the admin panel or REST
 
+Creating a refund in the admin panel or over REST needs `create` access on the refunds collection,
+which nobody has by default: set `collections.refunds.access`, see
+[Access control](./configuration.md#access-control). `payload.create` from your own code needs
+none.
+
 A refund created under **Billing > Refunds**, over REST or with `payload.create`, without a
 `providerId`, is only reserved. Turn on [refund jobs](#refund-jobs) to have it sent through
 Payload's jobs queue, or call `processRefund(payload, refund.id)` yourself after the create has

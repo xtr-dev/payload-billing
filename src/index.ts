@@ -4,6 +4,7 @@ export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo,
 export type { Invoice, InvoiceTaxBreakdownRow, Payment, Refund } from './plugin/types/index'
 export { calculateInvoiceTotals, calculateRefundTax } from './utils/tax'
 export type { EarlierRefund, InvoiceTotals, InvoiceTotalsInput, RefundTax, RefundTaxOptions, RefundTaxSource, TaxableLine, TaxBreakdownRow } from './utils/tax'
+export { isAdminCollectionUser } from './collections/access'
 export type { BillingCollectionAccess } from './collections/access'
 export type { PaymentProvider, ProviderData, InitPayment, ProviderRefund, ProviderRefundRequest } from './providers/types'
 export { refundPayment, processRefund, processPendingRefunds, syncPaymentRefunds, syncOpenRefunds } from './refunds'

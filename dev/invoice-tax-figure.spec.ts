@@ -20,6 +20,7 @@ import type { Invoice } from '../src/plugin/types/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { errorPaths, restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -32,11 +33,11 @@ const tax: BillingPluginConfig['tax'] = {
 
 const start = async (name: string, collections?: BillingPluginConfig['collections']): Promise<Payload> => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ collections, providers: [testProvider({ enabled: true })], tax })],
+    plugins: [billingPlugin({ collections: withStaffWrites(collections), providers: [testProvider({ enabled: true })], tax })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })

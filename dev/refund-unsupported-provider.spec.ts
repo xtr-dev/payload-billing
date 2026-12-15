@@ -28,6 +28,7 @@ import { useBillingPlugin } from '../src/plugin/index'
 import { testProvider } from '../src/providers/test'
 import { stripeProvider } from '../src/providers/stripe'
 import { databaseAdapter } from './helpers/databaseAdapter'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -48,11 +49,13 @@ let sequence = 0
 
 beforeAll(async () => {
   const config = await buildConfig({
+    collections: [staffUsers],
     db: databaseAdapter({ name: 'refund-unsupported', sqliteUrl: `file:${sqlitePath}` }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
+        collections: withStaffWrites(),
         providers: [
           testProvider({ enabled: true }),
           // No webhook secret: no endpoint is registered and nothing here calls Stripe
@@ -193,7 +196,7 @@ describe('a refund the provider would have to issue is refused before it reserve
   test('creating the refund over REST as an admin user is refused and stores nothing', async () => {
     const payment = await stripePayment()
     const email = `staff-${process.pid}-${++sequence}@example.com`
-    await payload.create({ collection: 'users', data: { email, password: 'test-password' } as any })
+    await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as any })
     const { token } = await payload.login({
       collection: 'users',
       data: { email, password: 'test-password' },

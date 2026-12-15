@@ -19,6 +19,7 @@ import { testProvider } from '../src/providers/test'
 import { applyPaymentStatus, updateInvoiceOnPaymentSuccess } from '../src/providers/utils'
 import type { BillingPluginConfig } from '../src/plugin/config'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -51,21 +52,21 @@ const hostHook: CollectionAfterChangeHook = async ({ doc, operation, req }) => {
 const onDuplicatePayment = vi.fn()
 
 const pluginConfig: BillingPluginConfig = {
-  collections: {
+  collections: withStaffWrites({
     invoices: {
       extend: (collection: CollectionConfig): CollectionConfig => ({
         ...collection,
         hooks: { ...collection.hooks, afterChange: [hostHook, ...(collection.hooks?.afterChange ?? [])] },
       }),
     },
-  },
+  }),
   hooks: { onDuplicatePayment },
   providers: [testProvider({ enabled: true })],
 }
 
 beforeAll(async () => {
   const config = buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'invoice-paid-together' }),
     email: testEmailAdapter,
     graphQL: { disable: true },

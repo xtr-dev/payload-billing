@@ -23,6 +23,7 @@ import type { RestResponse } from './restClient'
 import { billingPlugin } from '../../src/plugin'
 import { testProvider } from '../../src/providers/test'
 import { restClient } from './restClient'
+import { staffUsers, withStaffWrites } from './staffAccess'
 import { testEmailAdapter } from './testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -242,11 +243,11 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
 
     beforeAll(async () => {
       const config = await buildConfig({
-        collections: [],
+        collections: [staffUsers],
         db: testDatabaseAdapter({ name: `payment-link-race-${mode}`, transactions }),
         email: testEmailAdapter,
         graphQL: { disable: true },
-        plugins: [billingPlugin({ collections: { invoices: { extend: hostHooks }, payments: { extend: hostPaymentHooks } }, providers: [testProvider({ enabled: true })] })],
+        plugins: [billingPlugin({ collections: withStaffWrites({ invoices: { extend: hostHooks }, payments: { extend: hostPaymentHooks } }), providers: [testProvider({ enabled: true })] })],
         secret: 'test-secret_key',
         typescript: { autoGenerate: false },
       })

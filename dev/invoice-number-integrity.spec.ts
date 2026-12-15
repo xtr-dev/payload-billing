@@ -19,6 +19,7 @@ import { testProvider } from '../src/providers/test'
 import { invoiceNumberSteps, resolveInvoiceNumbering } from '../src/utils/invoiceNumber'
 import { releaseMarker, sqlLockWait, takeMarker } from '../src/utils/sequence'
 import { writeConflictAnswer } from '../src/utils/transientError'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -43,7 +44,7 @@ interface StartArgs {
 
 const start = async ({ database, extend, instance = 'a', invoiceNumbers, mongodb, withTestProvider }: StartArgs): Promise<Payload> => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({
       name: database,
       ...(mongodb ? { mongodb } : {}),
@@ -57,7 +58,7 @@ const start = async ({ database, extend, instance = 'a', invoiceNumbers, mongodb
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
-        collections: extend ? { invoices: { extend } } : {},
+        collections: withStaffWrites(extend ? { invoices: { extend } } : {}),
         invoiceNumbers,
         ...(withTestProvider ? { providers: [testProvider({ enabled: true })] } : {}),
       }),
@@ -101,7 +102,7 @@ const update = (payload: Payload, id: number | string, data: Record<string, unkn
 const adminUser = async (payload: Payload): Promise<AsUser> => {
   const user = await payload.create({
     collection: 'users',
-    data: { email: `admin-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`, password: 'test-password' },
+    data: { email: `admin-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`, password: 'test-password', role: 'staff' },
   })
   return { overrideAccess: false, user: { ...user, collection: 'users' } as never }
 }

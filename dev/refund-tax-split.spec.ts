@@ -14,6 +14,7 @@ import type { Invoice, Payment, Refund } from '../src/plugin/types/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { errorPaths, restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 let payload: Payload
@@ -21,12 +22,13 @@ let rest: Awaited<ReturnType<typeof restClient>>
 
 beforeAll(async () => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'refund-tax-split' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
+        collections: withStaffWrites(),
         providers: [testProvider({ enabled: true })],
         tax: { categories: { high: { label: 'VAT 21%', rate: 21 }, low: { label: 'VAT 9%', rate: 9 } } },
       }),

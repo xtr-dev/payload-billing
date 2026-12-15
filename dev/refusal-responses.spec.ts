@@ -27,6 +27,7 @@ import { testProvider } from '../src/providers/test'
 import { stripeProvider } from '../src/providers/stripe'
 import { validateProductionUrl } from '../src/providers/utils'
 import { databaseAdapter } from './helpers/databaseAdapter'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -43,6 +44,7 @@ let sequence = 0
 beforeAll(async () => {
   const config = await buildConfig({
     collections: [
+      staffUsers,
       {
         slug: 'customers',
         fields: [
@@ -56,6 +58,7 @@ beforeAll(async () => {
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
+        collections: withStaffWrites(),
         customerInfoExtractor: (customer) => {
           if (customer.name === 'Broken') {
             throw new Error('extractor reads a field that is not there')
@@ -76,7 +79,7 @@ beforeAll(async () => {
   payload = await getPayload({ config })
 
   const email = `staff-${process.pid}@example.com`
-  await payload.create({ collection: 'users', data: { email, password: 'test-password' } as any })
+  await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as any })
   token = (await payload.login({ collection: 'users', data: { email, password: 'test-password' } })).token as string
 })
 

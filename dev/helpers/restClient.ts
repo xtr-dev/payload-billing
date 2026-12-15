@@ -14,8 +14,10 @@ export interface RestResponse {
 }
 
 /**
- * REST requests against a Payload instance as a signed-in admin user, through Payload's own
- * request handler, so no HTTP server is needed. This is what the admin panel and a host's
+ * REST requests against a Payload instance as a signed-in member of staff, through Payload's own
+ * request handler, so no HTTP server is needed. The user gets the role `staff`, which is what
+ * `staffWrites` of ./staffAccess asks for: the config of the spec needs `staffUsers` and
+ * `withStaffWrites` from there, or these requests can read and not write. This is what the admin panel and a host's
  * front end send, and it is where a string in a number field or a body that is not what the
  * types say can arrive, which the Local API's types keep out of a test.
  *
@@ -24,7 +26,7 @@ export interface RestResponse {
  */
 export const restClient = async (payload: Payload) => {
   const email = `staff-${process.pid}-${Date.now()}@example.com`
-  await payload.create({ collection: 'users', data: { email, password: 'test-password' } as never })
+  await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as never })
   const { token } = await payload.login({ collection: 'users', data: { email, password: 'test-password' } })
 
   return async (method: 'DELETE' | 'GET' | 'PATCH' | 'POST', url: string, body?: unknown): Promise<RestResponse> => {

@@ -88,7 +88,7 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 - [Works with](#works-with)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
-- [Set `access` before customers can sign in](#set-access-before-customers-can-sign-in)
+- [Set `access`: who may read and write](#set-access-who-may-read-and-write)
 - [Other security defaults](#other-security-defaults)
 - [Before you deploy](#before-you-deploy)
 - [How a payment moves](#how-a-payment-moves)
@@ -104,7 +104,7 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 
 ## Works with
 
-- [`@xtr-dev/payload-ecommerce`](https://plugins.xtr.dev/ecommerce/): this plugin takes the payments for its orders. A hook on the payments collection moves the order to processing, cancelled or refunded as the payment changes; [Kiln](https://kiln.xtr.dev/shop)'s shop works this way.
+- [`@xtr-dev/payload-ecommerce`](https://plugins.xtr.dev/ecommerce/): this plugin takes the payments for its orders. A hook on the payments collection moves the order to processing, cancelled or refunded as the payment changes; [Kiln](https://kiln.xtr.dev/shop)'s shop works this way. Its checkout, the order sync and its refund button write through the Local API, so they need no [`access`](#set-access-who-may-read-and-write) on the billing collections.
 - [`@xtr-dev/payload-mailing`](https://plugins.xtr.dev/mailing/): attach an invoice PDF to an email in its `beforeSend` hook, see [Attach the PDF to an email](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#attach-the-pdf-to-an-email).
 - [`@xtr-dev/payload-tx`](https://plugins.xtr.dev/tx/) is installed with this plugin and handles its database transactions.
 
@@ -142,9 +142,10 @@ pnpm add @xtr-dev/payload-billing
 **2. Add it to `payload.config.ts`** with the test provider. The `payload.config.ts` example at
 the top of this page is the whole change for this quick start.
 
-If customers can sign in to the same collection as your admin users, also
-[set `access`](#set-access-before-customers-can-sign-in) here. Without it, each of them can read
-and change every invoice, payment and refund.
+The quick start needs no `access`: your own routes create the documents. Before you go further,
+read [Set `access`](#set-access-who-may-read-and-write). Without it the billing collections are
+read-only in the admin panel, and if customers can sign in to the same collection as your admin
+users, each of them can read every invoice, payment and refund.
 
 **3. Update the types and the schema.**
 
@@ -246,8 +247,9 @@ scenario decides how the payment ends. Pick a method and **Instant Success**, an
 {"payment":"succeeded","invoice":"paid"}
 ```
 
-Both documents are also in the admin panel under **Billing**. With **Declined Payment** the return
-route answers `{"payment":"failed","invoice":"open"}`.
+Both documents are also in the admin panel under **Billing**, read-only until you
+[set `access`](#set-access-who-may-read-and-write). With **Declined Payment** the return route
+answers `{"payment":"failed","invoice":"open"}`.
 
 <p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-billing/main/.github/assets/screenshots/admin-invoice-paid.png" width="820" alt="An invoice in the Payload admin panel with status Paid and its Payment field linked to the payment that paid it."></p>
 
@@ -258,21 +260,36 @@ route answers `{"payment":"failed","invoice":"open"}`.
 - On SQLite, and on MongoDB without a replica set, Payload logs a warning from the plugin at
   startup about writes that are not atomic. It does not affect the quick start.
 
-Next: [set `access`](#set-access-before-customers-can-sign-in) if customers can sign in, check the
+Next: [set `access`](#set-access-who-may-read-and-write) for your staff and customers, check the
 [other security defaults](#other-security-defaults), then go live with
 [Mollie](#go-live-with-mollie) or [Stripe](#go-live-with-stripe).
 
-## Set `access` before customers can sign in
+## Set `access`: who may read and write
 
-> [!WARNING]
-> Until you set the plugin's `access` option, every user who can sign in to the admin panel's user
-> collection (normally `users`) can read all invoices, mark payments as succeeded and create
-> refunds.
+> [!IMPORTANT]
+> Until you set the plugin's `access` option, payments, invoices and refunds are read-only in the
+> admin panel, and REST and GraphQL refuse every create, update and delete with a 403. Every user
+> who can sign in to the admin panel's user collection (normally `users`) can read all of them.
 
-The plugin allows a request when its user signed in through the collection named in `admin.user`
-of your Payload config. It does not look at a role, and it allows `delete` too. If only your staff
-can sign in there, the default is what you want. If customers register in that collection, give
-all three billing collections an `access` that tells staff from customers:
+The defaults, for a caller of the API (REST, GraphQL, the admin panel):
+
+| Operation | Default |
+|---|---|
+| `read` | Allowed when the request's user signed in through the collection named in `admin.user` of your Payload config. The plugin does not look at a role |
+| `create`, `update`, `delete` | Refused for everyone |
+
+Writes are refused because a billing document records money. A payment set to `succeeded` marks
+its invoice paid, and a refund that is created gets paid out. The plugin cannot know who your staff
+are, so you name them.
+
+Your own server code is not a caller of the API. The Local API skips access control, so the
+routes of the quick start, the plugin's webhooks, its jobs and its `refundPayment` function (see
+[Refund a payment](#refund-a-payment)) work whatever `access` says. If only your server creates
+payments and invoices, you need `access` for reads alone.
+
+To let staff work on billing documents in the admin panel, and to keep customers who register in
+the same users collection from reading other people's invoices, give all three collections an
+`access` that tells staff from customers:
 
 ```typescript
 import type { Access } from 'payload'
@@ -306,15 +323,32 @@ With this config, staff read and write all three collections. A customer reads t
 `customer` is their own user and the payments of those invoices, and gets a 403 on every write and
 on refunds. Anonymous requests get a 403 on everything.
 
-- **Name all four operations.** `access` replaces only the operations it names, and the others
-  keep the default. Setting `read` alone leaves `create`, `update` and `delete` open to customers.
+- **`access` replaces only the operations it names.** An operation you leave out keeps its
+  default: `read` stays open to every user of the admin collection, and a write stays refused.
 - **Protect the `role` field too.** Payload's default lets a signed-in user update user documents,
   so without field access on `role` a customer can make themselves staff.
-- **`status` is an ordinary writable field.** `update` access is the only thing between a user and
-  a payment marked `succeeded`, which marks its invoice paid.
+- **`status` is an ordinary writable field.** `create` and `update` access are the only things
+  between a user and a payment marked `succeeded`, which marks its invoice paid. Give them to staff
+  only. [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#let-customers-create-payments)
+  shows what to add before you let customers create payments over REST.
+- **Leave out what nobody needs.** If staff never delete payments, do not set `delete`.
 
-The Local API skips access control, so your own server code, the plugin's webhooks and its
-`refundPayment` function (see [Refund a payment](#refund-a-payment)) work whatever `access` says.
+If nobody but your staff can sign in to the admin collection, the plugin exports the check it
+uses for `read`, and you can allow the writes with it:
+
+```typescript
+import { billingPlugin, isAdminCollectionUser } from '@xtr-dev/payload-billing'
+
+const writes = { create: isAdminCollectionUser, update: isAdminCollectionUser, delete: isAdminCollectionUser }
+
+billingPlugin({
+  providers: [/* ... */],
+  collections: { payments: { access: writes }, invoices: { access: writes }, refunds: { access: writes } },
+})
+```
+
+This is what 0.16.0 did by default. It is only safe while customers cannot sign up in that
+collection: `isAdminCollectionUser` allows every user of it.
 
 [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control)
 has the config for customers in an auth collection of their own, and shows how to hide a payment's
@@ -600,7 +634,7 @@ Which function to call depends on the situation and the provider. `refundPayment
 | Situation | Mollie, test provider | Stripe |
 |---|---|---|
 | Pay money back from your code | `refundPayment` | Refund in the Stripe dashboard |
-| Staff create a refund in the admin panel or over REST | Turn on the `refundJobs` option, or the refund is stored and never sent | The create is refused, unless the refund has `manual` set, which keeps it as a record that is never sent, or has Stripe's refund id in `providerId`, which records a refund made in the Stripe dashboard |
+| Staff create a refund in the admin panel or over REST (needs `create` [access](#set-access-who-may-read-and-write) on refunds) | Turn on the `refundJobs` option, or the refund is stored and never sent | The create is refused, unless the refund has `manual` set, which keeps it as a record that is never sent, or has Stripe's refund id in `providerId`, which records a refund made in the Stripe dashboard |
 | A refund stayed `pending` because the provider was unreachable | `processPendingRefunds(payload)` from a cron, or `refundJobs` | Does not occur |
 | A refund is `processing` and Mollie's webhook cannot reach you | `syncOpenRefunds(payload)` from a cron, or `refundJobs` | Does not occur |
 | The refund was made in the provider's dashboard | Mollie: nothing, the webhook creates the refund document | The webhook updates only the payment's status. To have a refund document as well, create one with Stripe's refund id (`re_...`) in `providerId` |

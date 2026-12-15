@@ -6,7 +6,8 @@ The fields of the three collections and everything the package exports. The
 ## Collections
 
 All three collections are in the **Billing** group of the admin panel, with Payload's standard list
-and edit views. Amounts are integers in the currency's smallest unit: cents for EUR and USD, whole
+and edit views. They are read-only there, and for REST and GraphQL, until you set `access`, see
+[Access control](./configuration.md#access-control). Amounts are integers in the currency's smallest unit: cents for EUR and USD, whole
 units for currencies without decimals such as JPY.
 
 ### Payments
@@ -129,6 +130,7 @@ From `@xtr-dev/payload-billing`:
 | `syncOpenRefunds` | `payload` | `Promise<SyncOpenRefundsResult>`: `{ synced: Refund[], failed: { paymentId, error }[] }`. A payment whose sync throws is logged, listed in `failed` and polled again by the next run | |
 | `syncPaymentFromProvider` | `payload`, `paymentId`: the payment id | `Promise<Payment>`: the payment as stored afterwards, see [Recover a missed webhook](./payments.md#recover-a-missed-webhook) | The payment does not exist, has no `providerId`, or its provider has no `syncPayment` (the test provider); the provider cannot be reached; storing the update fails |
 | `expirePendingPayments` | `payload`, `{ afterHours? }`. Defaults to the `pendingPaymentExpiry` option's `afterHours`, and to 24 without that option | `Promise<ExpirePendingPaymentsResult>`: `{ canceled: Payment[], updated: Payment[], skipped: { paymentId, reason }[], failed: { paymentId, error }[] }`, see [Expire pending payments](./payments.md#expire-pending-payments). A payment whose check throws is logged, listed in `failed` and tried again by the next run | `afterHours` is not a positive number |
+| `isAdminCollectionUser` | Payload's access arguments: `{ req }` | `boolean`: whether the request's user signed in through the admin collection (`admin.user`). The default `read` access of the three collections, and the default of every operation up to 0.16.0. Pass it as `access` to allow the writes again, see [The check of 0.16.0](./configuration.md#the-check-of-0160) | |
 | `redactProviderData` | `providerData`, `payment: { provider?, returnToken? }` | A copy of `providerData` with the payment's return token replaced by `{returnToken}` and, for a `stripe` payment, without any `client_secret` and with every `next_action` reduced to its `type`. The payments collection applies it to every write. For provider data you keep elsewhere, and to clean rows from before it existed, see the [upgrade notes](../UPGRADING.md) | |
 | `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](../UPGRADING.md). Can be called from a migration file or a script | |
 | `repairUnreadableInvoiceFigures` | An upgrade step, not a function: `{ id, sinceVersion, safeWhileOldInstancesRun, check(payload), run(payload) }` | `check` resolves to the number of invoices whose `taxAmount` or `discountAmount` 0.16.0 stored as "not a number" (Postgres and SQLite) or whose `taxAmount` it stored empty (every database); `run` writes 0 there and resolves to the number of invoices it changed. Running it again changes nothing. Both can be called from a migration file or a script. See the [upgrade notes](../UPGRADING.md). Its type is exported as `UpgradeStep` | |

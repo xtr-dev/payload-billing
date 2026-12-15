@@ -6,6 +6,158 @@ Until 1.0, a minor version can contain breaking changes.
 
 ## Unreleased
 
+### Breaking: the API refuses writes to payments, invoices and refunds until you set `access`
+
+Up to 0.16.0 every user of the admin collection (`admin.user`, normally `users`) could create,
+update and delete payments, invoices and refunds over REST, GraphQL and in the admin panel. Now
+nobody can, until your config says who may. `read` is unchanged: every user of the admin
+collection reads all three.
+
+What you see without a change to your config:
+
+- In the admin panel the three collections are read-only. There is no **Create New** button, and a
+  document opens without **Save**, **Delete** and **Duplicate**.
+- REST and GraphQL answer a create, update or delete with HTTP 403, "You are not allowed to
+  perform this action." So does the Local API when you call it with `overrideAccess: false`.
+- At start the plugin logs one `info` line that says the three collections refuse writes
+  through the API. It stops once you set `access` for a write.
+
+What keeps working without a change:
+
+- Your own code through the Local API (`payload.create`, `payload.update`, `payload.delete`),
+  which overrides access by default. A checkout route that creates the payment on your server,
+  as in the README's quick start, is not affected.
+- The provider webhooks, the test provider's checkout page and endpoints, `refundPayment`,
+  `processRefund`, the sweeps, the refund jobs, the expiry of pending payments,
+  `syncPaymentFromProvider`, `renderInvoicePdf` and the PDF endpoint, and the upgrade steps.
+- Reading, for whoever could read before.
+
+Why: `status` is an ordinary writable field. Whoever may update a payment can set it to
+`succeeded`, which marks its invoice paid, and whoever may create a refund starts a payout. On a
+site where customers sign up in the admin collection, the old default gave every one of them that
+power, and the plugin cannot tell such a site from one where only staff sign in.
+
+What to do depends on who writes through the API on your site.
+
+**Nobody does: only your server code and the webhooks write.** Change nothing.
+
+**Staff work in the admin panel.** Say who your staff are, with a role of your own, for the
+operations they need. This is the recommended form:
+
+```typescript
+import type { Access } from 'payload'
+import { billingPlugin } from '@xtr-dev/payload-billing'
+
+// `role` is a field of your own users collection. Give it field access, so that a user
+// cannot change their own role.
+const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+const staffWrites = { create: isStaff, update: isStaff, delete: isStaff }
+
+billingPlugin({
+  providers: [/* ... */],
+  collections: {
+    payments: { access: staffWrites },
+    invoices: { access: staffWrites },
+    refunds: { access: staffWrites },
+  },
+})
+```
+
+Leave out an operation that staff do not need, for example `delete` on payments and refunds: it
+then stays refused.
+
+**You want exactly what 0.16.0 did.** The old rule is exported as `isAdminCollectionUser`. It
+allows every user of the admin collection and looks at no role:
+
+```typescript
+import { billingPlugin, isAdminCollectionUser } from '@xtr-dev/payload-billing'
+
+const writes = { create: isAdminCollectionUser, update: isAdminCollectionUser, delete: isAdminCollectionUser }
+
+billingPlugin({
+  providers: [/* ... */],
+  collections: {
+    payments: { access: writes },
+    invoices: { access: writes },
+    refunds: { access: writes },
+  },
+})
+```
+
+This is only safe when customers cannot sign up in the admin collection. If anybody but your staff
+can get an account there (a public registration form, `POST /api/users` open to visitors), each of
+those accounts can mark payments as succeeded and create refunds with this config. Use the role
+check above instead.
+
+**Customers create payments over REST or GraphQL from the browser.** Up to 0.16.0 this worked
+only for customers in the admin collection, or with an `access` of your own. If you set
+`collections.payments.access.create` yourself, it still applies. If you relied on the default,
+open `create` on payments, for pending payments only:
+
+```typescript
+import type { Access } from 'payload'
+import { billingPlugin } from '@xtr-dev/payload-billing'
+
+const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+
+// A customer may create a payment that is still to be paid, and nothing else
+const staffOrPendingOnly: Access = ({ req, data }) => {
+  if (!req.user) return false
+  if (req.user.role === 'staff') return true
+  // Payload also asks without data, to tell the admin panel what the user may do
+  return !data || data.status === undefined || data.status === 'pending'
+}
+
+// Staff read every document, a customer the documents whose `customerPath` is their own id
+const staffOrOwner = (customerPath: string): Access => ({ req }) => {
+  if (!req.user) return false
+  if (req.user.role === 'staff') return true
+  return { [customerPath]: { equals: req.user.id } }
+}
+
+billingPlugin({
+  providers: [/* ... */],
+  customerRelationSlug: 'users',
+  collections: {
+    invoices: { access: { read: staffOrOwner('customer'), create: isStaff, update: isStaff } },
+    payments: { access: { read: staffOrOwner('invoice.customer'), create: staffOrPendingOnly, update: isStaff } },
+    refunds: { access: { read: isStaff, create: isStaff, update: isStaff } },
+  },
+})
+```
+
+With this config the plugin and your access still refuse, for a customer:
+
+- a payment for an invoice the customer cannot read, or that does not exist (400 at `invoice`);
+- a payment created with a status other than `pending` (403, from `staffOrPendingOnly`);
+- every update and delete of a payment, the customer's own included (403);
+- every write to invoices and refunds (403).
+
+They do not check the `amount` the customer sends: a payment for less than its invoice is
+collected and leaves the invoice unpaid. And without the check on `status` in `create`, a
+customer could create a payment as `succeeded` and so mark their own invoice paid; no rule of
+the plugin refuses that for a caller who has `create` access. A route on your server that creates
+the payment with the Local API avoids both, and needs no `access` at all.
+[Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control)
+has the details.
+
+Also check:
+
+- **Scripts and integrations that call REST or GraphQL with an API key** of an admin user get a
+  403 on writes until that user is allowed by your `access`.
+- **`collections.<name>.access` that sets `read` only**, as the examples for customers who read
+  their own invoices did: the writes were open to admin users next to it and are closed now. Add
+  the writes for your staff.
+- **`collections.<name>.extend` that replaces `access`** is not affected: `extend` runs last and
+  what it returns is used as it is.
+- **Tests of your own** that write as an admin user with `overrideAccess: false` need the same
+  `access`.
+- **With `@xtr-dev/payload-ecommerce` 0.11.0** and its `ecommerceBilling()`: the checkout, the
+  order that follows its payment, and the refund button and endpoint keep working without
+  `access`, because they write with the Local API. `ecommerceBilling()` only narrows the access the
+  billing collections already have, so it opens nothing: shop admins who create or change payments
+  and refunds in the admin panel or over REST need the `access` above.
+
 ### Breaking: Node.js 18 and 20 are no longer supported
 
 `engines.node` was `^18.20.2 || >=20.9.0` and is now `^22.23.5 || ^24.22.3 || >=26.13.1`: Node.js 22
@@ -289,7 +441,7 @@ What to change:
 The rule cannot tell whose payment it is when the payment has no invoice yet, because a
 payment has no customer field. If customers sign in to the admin collection, the default
 access lets each of them read every payment; set `access` as the
-[README](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in)
+[README](https://github.com/xtr-dev/payload-billing#set-access-who-may-read-and-write)
 shows.
 
 ### Breaking: a payment is the payment of one invoice
@@ -410,7 +562,8 @@ For a caller of the API (also the Local API with `overrideAccess: false`):
 What to change:
 
 - **Staff who record a refund made by hand (bank transfer, cash) in the admin panel** can
-  still create it with **Manual** ticked, as `pending`. Setting it to `succeeded` is for your
+  still create it with **Manual** ticked, as `pending`, once your `access` lets them create
+  refunds (see the first entry of this version). Setting it to `succeeded` is for your
   own code: `payload.update({ collection: 'refunds', id, data: { status: 'succeeded' } })`
   from an endpoint or a job of yours, or with `context: { billingAllowStatusBack: true }`
   when that code calls with `overrideAccess: false`. To keep it in the admin panel for some

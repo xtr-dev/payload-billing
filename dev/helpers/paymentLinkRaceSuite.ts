@@ -502,6 +502,26 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
       })
     })
 
+    describe('a hook of the host on payments that ends the transaction while an update links its invoice', () => {
+      test('fails the update with a 503, and the invoice does not record the payment', async () => {
+        const payment = await newPayment('pending', { description: END_TRANSACTION_AFTER_PAYMENT })
+        const invoice = await openInvoice()
+
+        const updated = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { payment: payment.id })
+
+        const recording = await expectRuleHolds(payment.id, `answered ${updated.status}`)
+        if (transactions) {
+          // The link went with the transaction, and the invoice was stored without it.
+          expect(updated.status).toBe(503)
+          expect(JSON.stringify(updated.body)).toContain('lost its database transaction')
+          expect(recording).toBeUndefined()
+        } else {
+          expect(updated.status).toBe(200)
+          expect(recording).toBe(invoice.id)
+        }
+      })
+    })
+
     describe('a hook of the host on payments that refuses the invoice', () => {
       test('fails an update of the invoice, which is stored without the payment or not at all', async () => {
         const payment = await newPayment('pending', { description: REFUSE_INVOICE })

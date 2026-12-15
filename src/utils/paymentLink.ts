@@ -477,10 +477,12 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     if (sameDocument(paymentId, (originalDoc as Record<string, unknown>).payment)) {
       return undefined
     }
+    // Read before the link: a hook that runs with the payment's update can end the transaction.
+    const transaction = await getTransactionID(req.payload, req)
     await linkInTurn(req, paymentId, invoiceId, false)
     // Noted only when the payment was written: one that does not exist is left alone.
     if (sameDocument(givenInRequest.get(req)?.get(String(paymentId))?.invoice, invoiceId)) {
-      notes(linkedByUpdate, req).set(String(invoiceId), { payment: paymentId, transaction: await getTransactionID(req.payload, req) })
+      notes(linkedByUpdate, req).set(String(invoiceId), { payment: paymentId, transaction })
     }
     return undefined
   }

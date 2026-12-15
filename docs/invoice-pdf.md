@@ -56,7 +56,8 @@ endpoint answers 501 with that message, and `renderInvoicePdf` throws it as an `
 `status: 501`.
 
 A server that runs from Next.js `output: 'standalone'`, which is what most Docker images ship,
-needs three more lines, or it answers that same 501 with pdfmake installed. See
+needs one more import and two Next.js settings, or it answers that same 501 with pdfmake
+installed. See
 [Standalone output and Docker images](#standalone-output-and-docker-images).
 
 ## Get a PDF
@@ -853,10 +854,10 @@ sends. The PDF is rendered when the email is sent and is not stored.
 
 - **Next.js needs no configuration** with `next build` and `next start`. The plugin loads pdfmake
   from `node_modules` at run time and keeps it out of the bundle.
-- **`output: 'standalone'` needs three lines of configuration** when the project is built with
-  Turbopack, see [Standalone output and Docker images](#standalone-output-and-docker-images).
+- **`output: 'standalone'` needs an import and two Next.js settings** when the project is built
+  with Turbopack, see [Standalone output and Docker images](#standalone-output-and-docker-images).
 - **Serverless deployments have not been tested.** They ship the files that Next.js traces, like
-  a standalone build, so the same three lines are the place to start.
+  a standalone build, so the same setup is the place to start.
 - A render happens in the request and is synchronous CPU work: 30 to 60 ms for an invoice of a
   few lines, and 0.3 to 1.2 s in our measurements for the largest invoices the default
   [limits](#limits) let through, on a busy machine; more for an invoice that is laid out twice
@@ -890,25 +891,30 @@ For Turbopack, import the plugin's `pdfmake` entry in your Payload config:
 import '@xtr-dev/payload-billing/pdfmake'
 ```
 
-And add two settings to the Next.js config:
+And add two settings to the Next.js config, one of which needs the folder pdfmake is in:
 
 ```js
 // next.config.mjs
 import { withPayload } from '@payloadcms/next/withPayload'
-import { realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-// The directory pdfmake is really in. With pnpm, node_modules/pdfmake is a link to it.
-const pdfmake = path.relative(process.cwd(), realpathSync('node_modules/pdfmake'))
+// The folder of this file, which is the folder Next.js reads the patterns below from.
+const projectDirectory = path.dirname(fileURLToPath(import.meta.url))
+// The folder pdfmake is really in, found the way Node finds the package from this file.
+const pdfmakeDirectory = path.dirname(createRequire(import.meta.url).resolve('pdfmake/package.json'))
 
 export default withPayload({
   output: 'standalone',
   serverExternalPackages: ['pdfmake'],
-  outputFileTracingIncludes: { '/*': [path.join(pdfmake, 'fonts/Roboto/*.ttf')] },
+  outputFileTracingIncludes: {
+    '/*': [path.join(path.relative(projectDirectory, pdfmakeDirectory), 'fonts/Roboto/*.ttf')],
+  },
 })
 ```
 
-Each of the three does one thing:
+Each part does one thing:
 
 - **The import** hands the plugin two imports of pdfmake that the bundler can see. Next.js
   traces them, with the fifteen packages pdfmake depends on, and the plugin renders with what
@@ -918,18 +924,57 @@ Each of the three does one thing:
 - **`serverExternalPackages`** keeps pdfmake out of the server bundle. Compiled into the bundle
   it looks for its fonts in a directory that does not exist, and every PDF answers 500.
 - **`outputFileTracingIncludes`** adds the four files of the Roboto font. Turbopack traces
-  pdfmake's code but not its fonts, which the package only names by their path. The pattern has
-  to start at the real directory, as above. With pnpm, a pattern through the link
+  pdfmake's code but not its fonts, which the package only names by their path.
+- **The two constants** give that setting the path of the fonts, see below.
+
+**The path of the fonts.** Next.js reads the patterns of `outputFileTracingIncludes` from the
+project folder, which is the folder of the Next.js config, and not from the folder the command
+was started in. So the example takes both ends of the path from the config file: its own folder,
+and the folder in which Node finds pdfmake from there. `require.resolve` returns the real
+folder. That matters in two cases:
+
+- With pnpm, `node_modules/pdfmake` is a link. A pattern through the link
   (`./node_modules/pdfmake/fonts/Roboto/*.ttf`) made the webpack build write a directory with
   only the fonts in place of the link, and the server answered 501 again.
+- In a workspace, pdfmake can be in the `node_modules` of the workspace root, and the app's own
+  `node_modules` has no `pdfmake` at all. This is so with npm workspaces. The pattern then
+  starts with `..`.
 
-The paths are relative to the directory `next build` runs in. Fonts of your own, from the
-[`fonts` option](#fonts), are files of your project: copy them into the image at the paths the
-option names.
+`pdfmake/package.json` can be resolved because pdfmake 0.3.16 has no `exports` field, which
+would hide it.
+
+We ran the example as it is printed here with Next.js 16.5.1, built with Turbopack and with
+webpack, and each standalone server answered with the PDF: in a single project with pnpm, in a
+pnpm workspace and in an npm workspace with the app in a subfolder, and with `next build
+<folder>` started from another folder. In the workspaces no `outputFileTracingRoot` was needed.
+Next.js took the folder of the lockfile as the root of the tracing, and the standalone output
+held the workspace from its root, with the server at `app/server.js`. A project that sets
+`outputFileTracingRoot` itself was not tested; pdfmake's folder has to be inside that root.
+The same code also worked as `next.config.ts`, in a project whose `package.json` has
+`"type": "module"`.
+
+**The key `'/*'`.** Next.js matches each key of `outputFileTracingIncludes` as a glob against
+the path of every route, and a key counts when it matches any part of the path. Payload's REST
+API, where the PDF endpoint is, is the route `/api/[...slug]`. `'/*'` matches it, and every
+other route except the home page `/`. That is the reason for the key: a page or route of your
+own that calls `renderInvoicePdf` gets the fonts too. In a standalone build all routes share
+one `node_modules`, so one route with the fonts is enough. To see what a build did, look for
+`Roboto` in `.next/server/app/(payload)/api/[...slug]/route.js.nft.json`, which lists the files
+traced for that route.
+
+**Other commands.** The import and both settings can stay in place for every command; only
+`output: 'standalone'` is about the Docker build. With them, `next dev` and `next build` with
+`next start` rendered the same PDF. The Payload config is also loaded outside Next.js, and the
+import works there: `payload generate:types` ran, and a script under `payload run` and a test
+under vitest each rendered a PDF. Outside a bundler the import only registers, and Node loads
+pdfmake from `node_modules` at the first render.
+
+Fonts of your own, from the [`fonts` option](#fonts), are files of your project: copy them into
+the image at the paths the option names.
 
 To check an image, ask it for a PDF. A build can pass and the image can start without pdfmake,
 because the package is only loaded at the first render. What the server answers tells you which
-line is missing:
+part is missing:
 
 | Answer | Log line | Cause |
 |---|---|---|
@@ -989,7 +1034,7 @@ console.log(`Copied ${copied.size} packages into ${target}: ${[...copied].join('
 ```
 
 The script keeps one copy of each package name. That fits pdfmake 0.3.16, whose packages each
-come in one version. It adds about 23 MB to the image; the three lines above add about 4 MB.
+come in one version. It adds about 23 MB to the image; the setup above adds about 4 MB.
 
 ## What it does not do
 

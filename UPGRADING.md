@@ -313,6 +313,13 @@ has the details. What you see of it:
   payment, as an invoice marked paid by hand is.
 - **Two requests that link one payment at the same moment**: one succeeds, the other gets a
   409 (or a 503 on a MongoDB replica set).
+- **A new invoice whose payment cannot be linked is not stored**, whatever the reason: the
+  payment went to another invoice at the same moment, or the payment's update failed (a hook
+  of yours on payments that throws). 0.16.0 logged the failed update and stored the invoice.
+  On a database without transactions the plugin removes the stored invoice again; the number
+  it drew stays used.
+- **An update of many invoices with one `payment`** (the admin panel's "edit many", a `where`
+  update) gives the payment to one of the invoices and answers the others with an error.
 
 What to change:
 

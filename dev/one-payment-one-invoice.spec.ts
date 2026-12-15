@@ -19,7 +19,7 @@ import { getPluginLogger, linkRecordedPayments } from '../src/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { warnAboutPendingUpgradeSteps } from '../src/upgrade'
-import { restClient } from './helpers/restClient'
+import { errorPaths, restClient } from './helpers/restClient'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -196,6 +196,24 @@ describe('an update of an invoice that names a payment', () => {
     expect(saved.status).toBe(200)
     // The payment was not written: a form that holds it stays current.
     expect((await readPayment(payment.id)).updatedAt).toBe(before.updatedAt)
+  })
+})
+
+describe('a payment id that no payment can have', () => {
+  // Text where the database has numbers, or text that is no ObjectId. The read of such a
+  // payment can fail in the database; the answer is still the one for a payment that does
+  // not exist, at the field.
+  test.each([['not-an-id'], [987_654_321]])('is refused at the field on an update and on a new invoice (%s)', async (id) => {
+    const invoice = await openInvoice()
+
+    const updated = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { payment: id, updatedAt: invoice.updatedAt })
+    expect(updated.status).toBe(400)
+    expect(errorPaths(updated)).toEqual(['payment'])
+    expect((await readInvoice(invoice.id)).payment ?? null).toBeNull()
+
+    const created = await rest('POST', '/invoices?depth=0', { ...invoiceData, payment: id })
+    expect(created.status).toBe(400)
+    expect(errorPaths(created)).toEqual(['payment'])
   })
 })
 

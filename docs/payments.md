@@ -393,9 +393,23 @@ What follows from it:
 - **Two requests that reach for one payment at the same moment** are decided by the
   database: one of them links the payment, the other is answered 409 (on MongoDB with a
   replica set it can be a 503, "try again"). This holds on every database, with and without
-  transactions. On a database without transactions (SQLite by default, MongoDB without a
-  replica set) a new invoice that loses this way has been stored by then; it is left without
-  the payment and the answer says so.
+  transactions.
+- **A new invoice whose payment cannot be linked is not stored.** That is the invoice that
+  loses to another request, and also one whose payment could not be updated for another
+  reason, such as a hook of yours on payments that throws. On a database without transactions
+  (SQLite by default, MongoDB without a replica set) the invoice has been stored by then. The
+  plugin removes it again, so a caller that tries again does not get a second invoice. The
+  number it drew stays used.
+- **An update of many invoices that names one payment** gives it to one of them. The others
+  are answered with an error that says the request gave the payment to more than one
+  invoice.
+- **A request that stops halfway** does not leave an invoice with a payment that does not
+  point at it. After an update has stored an invoice with a new payment, the plugin asks the
+  payment once more whether it points at the invoice. When the request lost its database
+  transaction in between (MongoDB ended it for another request, or an operation of a hook
+  failed with the request), the payment is taken off the invoice again, a status the same
+  update changed is set back, and the update is answered 503. This matters most in an update
+  of many invoices, which goes on after one of its invoices failed.
 - **Several payments can point at one invoice.** That is a second attempt to pay it, see
   [Two payments for one invoice](#two-payments-for-one-invoice). The invoice records one of
   them, and when a later one succeeds for an invoice that is not paid yet, it replaces the

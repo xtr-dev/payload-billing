@@ -65,6 +65,9 @@ const logged = async (work: () => Promise<unknown>) => {
   try {
     await work()
     await settled().catch(() => undefined)
+    // The status shows a step as ended as soon as its lock is given back, which is a moment
+    // before the run that held it has logged what it changed.
+    await sleep(500)
     return {
       error: spies.error.mock.calls.map((call) => String(call[0])),
       info: spies.info.mock.calls.map((call) => String(call[0])),

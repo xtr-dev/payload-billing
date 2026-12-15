@@ -181,6 +181,7 @@ export const defaultInvoicePdfTemplate = ({
           ...(customer.company ? [styled(customer.company, { bold: true })] : []),
           ...(customer.name ? [customer.company ? prose(customer.name) : styled(customer.name, { bold: true })] : []),
           ...customer.address.map((line) => prose(line)),
+          ...(customer.email ? [prose(customer.email)] : []),
           ...(customer.taxId ? [pair(labels.customerTaxId, customer.taxId)] : []),
         ],
         width: '*',

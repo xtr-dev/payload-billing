@@ -90,6 +90,14 @@ const buildConfigWithSQLite = () => {
             customUiRoute: '/test-payment',
           })
         ],
+        // Two tax categories, so that an invoice made in the admin panel can name one on a
+        // line and have its tax calculated.
+        tax: {
+          categories: {
+            reduced: { label: 'VAT 9%', rate: 9 },
+            standard: { label: 'VAT 21%', rate: 21 },
+          },
+        },
         // Staff may create, update and delete payments, invoices and refunds in the admin panel
         // and over REST and GraphQL. Without `access` the three collections are read-only there.
         collections: withStaffWrites({

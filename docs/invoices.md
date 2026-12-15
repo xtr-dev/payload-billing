@@ -115,6 +115,10 @@ this or a later series (next year's first number, taken today), or look like a n
 series without being one. With `invoiceNumbers: 'timestamp'` the field stays editable for
 everyone, as it was in 0.16.
 
+In the admin panel the **Number** field is therefore read-only when numbers come from a series,
+on the create form and on the edit form. It is empty on a new invoice and shows the number after
+the first save.
+
 A `number` your code passes is stored as it is and does not move the counter. It has to be
 unique: a number that is in use is refused with a validation error on the field. Spaces around it
 are removed, on create and on update. Apart from that, numbers are compared as text, exactly:
@@ -906,6 +910,10 @@ On a line with a category, `taxRate`, `taxLabel` and `taxReason` cannot be set: 
 is replaced by the category's, or by the line's stored copy. The admin panel shows them as
 editable fields all the same, and a change there is dropped without a message.
 
+When you empty **Tax Category** on a stored line in the admin panel, the line keeps the rate and
+label that the form sends back with it, as a line with a plain `taxRate`. Empty **Tax Rate** as
+well for a line without tax.
+
 A copy made with Payload's duplicate (the **Duplicate** button, `payload.duplicate`) is a new
 invoice with new rows: its category lines get the rates of the current options, and the copy is
 refused when one of them names a category that has been removed.
@@ -1076,6 +1084,29 @@ number of cents from 0.
   `true` and `taxBreakdown` is empty: a total that was not calculated per rate cannot be divided
   over the rates, so the invoice shows it as one figure. The lines keep their rates.
 
+One figure needs a second field on a new invoice: 0. A `taxAmount` of 0 on a create whose lines
+have rates is not taken as your figure, and the tax is calculated. The reason is the admin
+panel: its create form sends 0, the default of the field, for every invoice whose tax amount
+the user left alone, and nothing tells that request from yours. To store a tax of 0 on lines
+with rates, send `taxOverridden: true` with it:
+
+```typescript
+await payload.create({
+  collection: 'invoices',
+  data: { ...invoice, items: [{ description: 'Export order', quantity: 1, taxCategory: 'high', unitAmount: 10000 }], taxAmount: 0, taxOverridden: true },
+})
+// taxAmount 0, taxOverridden true, amount 10000
+```
+
+This holds for REST, GraphQL and the Local API alike. Any other figure is yours without the
+flag, and so is a 0 on an invoice without rates.
+
+In the admin panel's create form:
+
+- Leave **Tax Amount** at 0 and the tax is calculated from the lines.
+- Type a figure and it replaces the calculated tax. After the save **Tax Overridden** is ticked.
+- For a tax of 0 on lines with a rate, leave **Tax Amount** at 0 and tick **Tax Overridden**.
+
 On an update, a `taxAmount` that differs from the stored one counts as your figure. The same
 value sent back, as the admin panel does with every field, changes nothing.
 
@@ -1116,4 +1147,6 @@ A refund records how much of its amount is tax, in `taxAmount` and `taxBreakdown
 - Payments carry no tax. A payment's `amount` is what was paid.
 - There are no credit notes yet. Invoice lines cannot be negative.
 - It does not lock issued or paid invoices, see [Amounts](#amounts).
-- The admin panel shows `taxCategory` as a text field, not as a list of your categories.
+- The admin panel shows `taxCategory` as a text field, not as a list of your categories. The
+  help text under the field names the keys and rates you configured. A list would change the
+  column's type on Postgres, which every host would have to migrate.

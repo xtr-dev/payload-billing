@@ -199,6 +199,7 @@ describe('the default template', () => {
       'Zoë Brûlée / Αλέξανδρος Παπαδόπουλος / Иван Петров',
       '12 Rue de l’Église',
       '75001 Paris',
+      'zoe@example.com',
       'Tax ID FR40303265045',
       `Invoice number ${invoice.number}`,
       'Invoice date Dec 13, 2026',
@@ -787,6 +788,8 @@ describe('tax on an invoice without a breakdown', () => {
       ...customerData,
       items: [{ description: 'Service', quantity: 1, taxCategory: 'reverse', unitAmount: 10000 }],
       taxAmount: 0,
+      // A 0 on a new invoice with rates is the host's figure only with this flag.
+      taxOverridden: true,
     })
     // The host's figure replaces the calculation: no breakdown is stored, the line keeps its reason.
     expect(invoice.taxOverridden).toBe(true)

@@ -219,6 +219,15 @@ What you have to do:
    there is no migration; Payload creates the collection and its unique index on `key` when it
    starts.
 
+   **If your project has no migrations directory**, because Payload pushes the schema of
+   your database and you never ran `migrate:create`, do not run these two commands, here or in
+   the tax entry below. `migrate:create` would write your whole schema into a first migration,
+   every table of your project and not only this upgrade. `pnpm payload migrate` then asks
+   whether to go on although data will be lost, and without a terminal to answer on it ends
+   with exit code 13 (Payload 3.96). Let Payload push the schema as it did for your earlier upgrades, and run
+   the three data steps from a script: see
+   [Without migrations](#without-migrations-the-three-steps-from-a-script).
+
    Then create and run the second migration, which trims invoice numbers that 0.16.0 stored
    with white space around them, before the new version serves requests: see "Repairing both
    kinds at once" under [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema).
@@ -227,7 +236,8 @@ What you have to do:
    [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice).
    On MongoDB, run the same three steps from a script (`pnpm payload run`) at the same point:
    `repairUnreadableInvoiceFigures.run(payload)`, `trimInvoiceNumbers.run(payload)` and
-   `linkRecordedPayments.run(payload)`.
+   `linkRecordedPayments.run(payload)`. The script is under
+   [Without migrations](#without-migrations-the-three-steps-from-a-script).
 
    Of the three, only the trimmed numbers have to be in place before the new version serves
    requests. The other two steps are part of the upgrade as well, but nothing depends on
@@ -292,7 +302,8 @@ Other things that changed with it:
   the one before it to commit, hooks included. On MongoDB no create waits for another.
 - `number` can no longer be set or changed through REST, GraphQL or the admin panel (400 on
   `number`), on a new invoice, a draft or an issued one. Your own code can still write any
-  number with the Local API. With `invoiceNumbers: 'timestamp'` the field stays editable.
+  number with the Local API. With `invoiceNumbers: 'timestamp'` the field stays editable. In
+  the admin panel the **Number** field is read-only when numbers come from a series.
 - Through REST, GraphQL and the admin panel, `issuedAt` has to lie in the current calendar year
   (or in the last 24 hours) and at most 24 hours ahead. The Local API takes any date. With `invoiceNumbers: 'timestamp'`
   there is no such limit.
@@ -595,8 +606,9 @@ An invoice without rates behaves as before: you pass `taxAmount`, and
 
 What you have to do:
 
-1. **On Postgres and SQLite, create and run a migration.** One migration covers this entry and
-   the invoice numbers above: `migrate:create` writes every schema change of the installed
+1. **On Postgres and SQLite, create and run a migration.** A project without a migrations
+   directory skips this step and lets Payload push the schema, see the invoice numbers above.
+   One migration covers this entry and the invoice numbers above: `migrate:create` writes every schema change of the installed
    version into the file it creates. If you created `invoice_numbers` above with this version,
    skip this step. A second `migrate:create` finds nothing to add, asks whether to create a
    blank migration, and without a terminal to answer on creates no file; the
@@ -814,7 +826,53 @@ the migration repairs 0.
 `pnpm test:upgrade` in the plugin's repository runs exactly this, the command and the file
 above, on a database that 0.16.0 filled, on SQLite and on Postgres.
 
-Or from a script (`pnpm payload run`): `await repairUnreadableInvoiceFigures.check(payload)`
+#### Without migrations: the three steps from a script
+
+For a project on Postgres or SQLite that has no migrations directory, and for MongoDB. Do not
+create a migration for this. Save the script below as `scripts/billing-upgrade.ts`:
+
+```typescript
+import config from '@payload-config'
+import { linkRecordedPayments, repairUnreadableInvoiceFigures, trimInvoiceNumbers } from '@xtr-dev/payload-billing'
+import { getPayload } from 'payload'
+
+const payload = await getPayload({ config })
+const repaired = await repairUnreadableInvoiceFigures.run(payload)
+payload.logger.info(`Repaired ${repaired} invoice(s) with an empty or unreadable figure`)
+const trimmed = await trimInvoiceNumbers.run(payload)
+payload.logger.info(`Trimmed the number of ${trimmed} invoice(s)`)
+const linked = await linkRecordedPayments.run(payload)
+payload.logger.info(`Linked ${linked} payment(s) to the invoice that records them`)
+await payload.db.destroy?.()
+process.exit(0)
+```
+
+Run it once after you installed the new version, with the server stopped:
+
+```bash
+pnpm payload run scripts/billing-upgrade.ts
+```
+
+Outside production Payload pushes the schema when the script starts it, as it does when your
+server starts, so the new tables and columns are there before the steps run. If your database
+gets its schema another way, bring the schema up to date first.
+
+The script logs the three counts and ends with exit code 0. A second run logs 0 three times.
+Until it has run, the plugin warns at every start, once for each step that still has work.
+
+On SQLite the start after the one that pushed the new tables can fail once with
+`index payload_locked_documents_rels_order_idx already exists`, as described under the invoice
+numbers above. That goes for the script too. Run it again; no data is lost.
+
+If you cannot run a script against the database, call the same three `run` functions from the
+`onInit` of your Payload config. They change nothing once the data is repaired, so they can
+stay there for the release that upgrades.
+
+We ran both on SQLite, on a database that 0.16.0 had created by schema push and filled, in a
+project without a migrations directory: the script repaired 5 invoices, trimmed 3 numbers and
+linked 1 payment, and the next run found nothing to do.
+
+From a script you can also ask first: `await repairUnreadableInvoiceFigures.check(payload)`
 returns how many invoices still need it, `await repairUnreadableInvoiceFigures.run(payload)` how
 many it changed. Running it twice is harmless; the second run returns 0. It may run while
 instances of 0.16.0 are still up, but those can store new such figures, so run it once more
@@ -841,7 +899,11 @@ Other changes:
   the invoice now gets 21% tax on that line on top of what you calculated yourself. Remove the
   key, or stop passing your own `taxAmount`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
-  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate. When you add
+  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate. One figure
+  is not taken as yours on a new invoice: `taxAmount: 0`, which the admin panel's create form
+  sends for every invoice. With rates on the lines the tax is then calculated. Send
+  `taxOverridden: true` with it to store a tax of 0, see
+  [Your own tax amount](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#your-own-tax-amount). When you add
   rates to an existing invoice without sending `taxAmount`, the plugin calculates the tax and
   your earlier figure is replaced.
 - **New refunds get `taxAmount`**, and `taxBreakdown` when the refunded invoice has rates. The

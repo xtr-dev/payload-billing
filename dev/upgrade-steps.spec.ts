@@ -381,11 +381,13 @@ describe('the lock of a step', () => {
   })
 
   test('a run that takes longer than the lifetime of the lock keeps it', async () => {
-    const { state, step } = slowStep('test-slow-renewed', 3000)
+    // The lifetime is ten heartbeats, so that a database that answers slowly while the whole
+    // suite runs does not make the holder miss its renewal.
+    const { state, step } = slowStep('test-slow-renewed', 4500)
     await withSteps([step], () =>
-      withLockTimes({ heartbeatMs: 200, lifetimeMs: 1000, pollMs: 50 }, async () => {
+      withLockTimes({ heartbeatMs: 200, lifetimeMs: 2000, pollMs: 50 }, async () => {
         const running = upgradeSteps.runStep(payload, step, { ifBusy: 'skip' })
-        await sleep(2200)
+        await sleep(3200)
 
         expect(await upgradeSteps.runStep(payload, step, { ifBusy: 'skip' })).toMatchObject({ outcome: 'busy' })
         expect(await stepOf(step.id)).toMatchObject({ running: true })

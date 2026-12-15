@@ -195,6 +195,7 @@ export interface Payment {
    */
   returnToken?: string | null;
   invoice?: (number | null) | Invoice;
+  linkCounter?: number | null;
   /**
    * Additional metadata for the payment
    */
@@ -696,6 +697,7 @@ export interface PaymentsSelect<T extends boolean = true> {
   redirectUrl?: T;
   returnToken?: T;
   invoice?: T;
+  linkCounter?: T;
   metadata?: T;
   providerData?: T;
   refunds?: T;

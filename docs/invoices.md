@@ -410,10 +410,17 @@ same moment written with another time zone offset is the same `updatedAt`. A val
 later than the stored one (a date a client made up, the present time) is refused like an
 older one. An update that sends no `updatedAt` is not refused by this rule.
 
-The comparison does not depend on the servers' clocks. Every update leaves the invoice with a
-later `updatedAt` than it had, also when the server that makes it has a clock that is behind
-(the plugin then stores the previous value plus a millisecond), so a copy from before an
-update never matches the stored value again.
+The comparison does not depend on the servers' clocks, with one exception. Every update
+leaves the invoice with a later `updatedAt` than the one that update read, also when the
+server that makes it has a clock that is behind (the plugin then stores the value it read
+plus a millisecond), so a copy from before an update does not match the stored value again.
+
+The exception is two updates of one document that overlap, on servers whose clocks differ,
+or within one millisecond. The one that is written last was compared with what it read, not
+with what the other one stored in between, so it can store a time that is not later than the
+other one's. A copy from between the two could then match once more. This holds for
+payments as well. Which invoice a payment belongs to is not decided by `updatedAt`, see
+[One payment, one invoice](./payments.md#one-payment-one-invoice).
 
 **`paid` is left only on purpose.** An update that takes a `paid` invoice to another status, or
 empties `paidAt` or `payment`, has to show that it was decided on the invoice as it is now: it

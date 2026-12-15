@@ -396,16 +396,41 @@ What follows from it:
   transactions.
 - **Your own code that takes a payment over at the moment its invoice starts to record it**
   is decided by the database as well, although the payment's `invoice` does not change on
-  the invoice's side. Both requests write the payment itself: each gives it a later
-  `updatedAt`, and the takeover only moves the payment while the `updatedAt` it wrote is
-  still there. When the invoice was first, your code is refused with the 400 for a payment
-  that another invoice records. When your code was first, the invoice's update is answered
-  409, and the payment is taken off that invoice again, with a status the same update
-  changed set back. One of the two has the payment afterwards, never both.
-- **A payment's `updatedAt` moves when an invoice starts to record it**, also when the
-  payment already pointed at that invoice. A form that holds the payment from before then
-  holds an older copy, see
-  [A form saved after the provider's message](#a-form-saved-after-the-providers-message).
+  the invoice's side. Both requests write the payment itself: each adds one to a counter on
+  the payment, and the takeover only moves the payment while the counter still holds the
+  number it left there. One of the two has the payment afterwards, never both. An ordinary
+  save of the payment at the same moment (a note in the admin panel, the provider's report)
+  does not change who gets it, whatever the clock of the server that runs it says. The
+  request that does not get the payment is answered as follows.
+
+  | Who loses | When | Answer |
+  |---|---|---|
+  | Your code (the takeover) | The invoice recorded the payment before your code looked at it | 400, "This payment is the payment of another invoice" |
+  | Your code (the takeover) | The other request wrote the payment's link between your code's look and its write | 409, "Another request changed the link between this payment and its invoice at the same moment" |
+  | The invoice's update | Your code had moved the payment before the update looked at it | 400, "This payment belongs to another invoice" |
+  | The invoice's update | Your code moved the payment while the update was at work | 409. The payment is taken off the invoice again, and a status the same update changed is set back |
+  | Either | On MongoDB with a replica set and transactions, the database ended the request for the other one | 503, "try again". Nothing of the request is stored |
+
+  On MongoDB with a replica set and transactions, an ordinary save of the payment at that
+  same moment can end both requests with a 503, and can itself be ended, see
+  [Write conflicts on MongoDB](./configuration.md). Nothing of an ended request is stored, and
+  each of them can be sent again.
+
+- **The counter is the hidden field `linkCounter` of a payment.** It is not part of what a
+  payment says. The API and the admin panel do not show it, and a value for it in a document
+  that is created or saved is ignored, so sending a whole payment back does not change it.
+  Only the plugin's own statements add to it. Do not write it from your own code past
+  Payload's operations (`payload.db`, SQL).
+
+  One case writes past the plugin without your code doing so. If you turn on `versions` for
+  the payments collection (the plugin does not), restoring a version of a payment on an older
+  Payload (3.37.0 is one) writes the stored version straight to the database, without any
+  hook: the `invoice` and the counter of that version come back as they were. Payload 3.96.0
+  runs the hooks for a restore, and the counter stays. On an older Payload, do not restore
+  versions of payments that are linked to an invoice.
+- **A payment's `updatedAt` stays as it is when the invoice it points at starts to record
+  it.** Nothing of the payment changes for a reader then. It moves, and your hooks on
+  payments run, when the payment is pointed at another invoice than before.
 - **A new invoice whose payment cannot be linked is not stored.** That is the invoice that
   loses to another request, and also one whose payment could not be updated for another
   reason, such as a hook of yours on payments that throws. On a database without transactions

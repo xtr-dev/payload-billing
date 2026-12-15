@@ -41,6 +41,10 @@ const THROW_AFTER_STORE = 'host: refuse after the invoice is stored'
 const LOSE_PAYMENT_TO_RIVAL = 'host: give the payment to another invoice first'
 /** Value of the payment field `description` that makes the host refuse to point the payment at an invoice. */
 const REFUSE_INVOICE = 'host: this payment takes no invoice'
+/** Value of the payment field `description` that makes a hook of the host end the transaction after the payment is written. */
+const END_TRANSACTION_AFTER_PAYMENT = 'host: end the transaction after this payment is written'
+/** How long the host's slow hook holds an invoice between its validation and its write, in milliseconds. */
+const SLOW_HOOK_MS = 150
 
 const invoiceData = {
   billingAddress: { city: 'Example City', country: 'NL', line1: '1 Example Street', postalCode: '1234AB' },
@@ -71,6 +75,12 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
     let rest: Awaited<ReturnType<typeof restClient>>
     /** The invoice the host's hook gives the payment to, see LOSE_PAYMENT_TO_RIVAL. */
     let rival: number | string | undefined
+    /**
+     * Invoices whose updates a hook of the host holds for a while before they are written: an
+     * ordinary slow hook (a call to another service). It sits between the plugin's look at
+     * the payment and the plugin's write of it, which is where another request gets in.
+     */
+    const slow = new Set<string>()
 
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -130,7 +140,10 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
         ],
         beforeChange: [
           ...(collection.hooks?.beforeChange ?? []),
-          async ({ data, operation, req }) => {
+          async ({ data, operation, originalDoc, req }) => {
+            if (originalDoc && slow.has(String(originalDoc.id))) {
+              await wait(SLOW_HOOK_MS)
+            }
             if (operation === 'create' && data.notes === LOSE_PAYMENT_TO_RIVAL && rival !== undefined) {
               // Without the request: another request, committed before this one goes on.
               await req.payload.update({ id: rival, collection: 'invoices', data: { payment: data.payment } as never })
@@ -146,6 +159,17 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
       ...collection,
       hooks: {
         ...collection.hooks,
+        afterChange: [
+          ...(collection.hooks?.afterChange ?? []),
+          async ({ doc, operation, req }) => {
+            if (operation === 'update' && doc.description === END_TRANSACTION_AFTER_PAYMENT) {
+              // An id no invoice has: Payload ends the request's transaction for the failed read.
+              const missing = adapter === 'mongodb' ? 'aaaaaaaaaaaaaaaaaaaaaaaa' : 2_000_000_000
+              await req.payload.findByID({ id: missing, collection: 'invoices', req }).catch(() => undefined)
+            }
+            return doc
+          },
+        ],
         beforeChange: [
           ...(collection.hooks?.beforeChange ?? []),
           ({ data, originalDoc }) => {
@@ -314,6 +338,188 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
       for (const error of many.errors) {
         expect(error.message).toContain('gives this payment to more than one invoice')
       }
+    })
+
+    // The host's own code may take a payment over from an invoice it points at, as long as
+    // that invoice does not record it. Whether it records it is a question about the invoice,
+    // and the takeover is a write of the payment. Both requests have to meet on the payment
+    // itself, or one of them asks while the other has not stored its answer yet.
+    describe('the host takes a payment over from an invoice at the moment that invoice starts to record it', () => {
+      /** Rounds for the variants with the slow hook, which take its delay each. */
+      const SLOW_ROUNDS = Math.max(4, Math.ceil(ROUNDS / 4))
+
+      const takeover = async (
+        rounds: number,
+        setUp: () => Promise<{ from: Doc; payment: Doc }>,
+        record: (from: Doc, payment: Doc) => Promise<string>,
+        { paid, slowSide }: { paid: boolean; slowSide?: 'recording' | 'taking' },
+      ) => {
+        const outcomes: Record<string, number> = {}
+        for (let round = 0; round < rounds; round += 1) {
+          const { from, payment } = await setUp()
+          const to = await openInvoice()
+          if (slowSide) {
+            slow.add(String(slowSide === 'taking' ? to.id : from.id))
+          }
+          // The slow side starts first; the other request runs inside its delay.
+          const delay = slowSide ? 30 : round % 5
+          // A request that never answers is a finding of its own, and is named as one
+          // instead of running into the time limit of the whole test.
+          const answered = <T>(side: string, request: Promise<T>): Promise<T> =>
+            Promise.race([
+              request,
+              wait(20_000).then(() => {
+                throw new Error(`round ${round}: the request that is ${side} did not answer within 20 seconds`)
+              }),
+            ])
+          const [taken, recorded] = await Promise.all([
+            answered(
+              'taking over',
+              wait(slowSide === 'recording' ? delay : 0)
+                .then(() => payload.update({ id: to.id, collection: 'invoices', data: linkData(payment.id, paid) as never }))
+                .then(
+                  () => 'ok',
+                  (error: { status?: number }) => String(error.status ?? 'error'),
+                ),
+            ),
+            answered(
+              'recording',
+              wait(slowSide === 'recording' ? 0 : delay).then(() => record(from, payment)),
+            ),
+          ])
+          slow.clear()
+
+          const outcome = `round ${round}: recording ${recorded}, taking over ${taken}`
+          const recording = await expectRuleHolds(payment.id, outcome, [to.id])
+          // Whoever was told it has the payment is the one that has it.
+          if (taken === 'ok') {
+            expect(recording, outcome).toBe(to.id)
+          }
+          if (recorded === '200') {
+            expect(recording, outcome).toBe(from.id)
+          }
+          const key = `recording ${recorded}, taking over ${taken}`
+          outcomes[key] = (outcomes[key] ?? 0) + 1
+        }
+        return outcomes
+      }
+
+      /** An invoice a succeeded payment paid, with the payment taken off it again: the first step of moving the payment. */
+      const paidAndUnrecorded = async () => {
+        const from = await openInvoice()
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: 5000, currency: 'EUR', invoice: from.id, provider: 'test', status: 'succeeded' } as never,
+        })) as unknown as Doc
+        await payload.update({ id: from.id, collection: 'invoices', data: { payment: null } as never })
+        return { from, payment }
+      }
+
+      /** A pending payment that was started for an invoice which does not record it. */
+      const startedFor = async () => {
+        const from = await openInvoice()
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: 5000, currency: 'EUR', invoice: from.id, provider: 'test', status: 'pending' } as never,
+        })) as unknown as Doc
+        return { from, payment }
+      }
+
+      const relink =
+        (paid: boolean) =>
+        async (from: Doc, payment: Doc): Promise<string> =>
+          String((await rest('PATCH', `/invoices/${from.id}?depth=0`, linkData(payment.id, paid))).status)
+
+      /** The provider reports the payment as paid, which marks its invoice paid with it. */
+      const succeed = async (_from: Doc, payment: Doc): Promise<string> =>
+        // Not the bare status: a 200 here says the payment succeeded, for whichever invoice has it by then.
+        `payment ${(await rest('PATCH', `/payments/${payment.id}?depth=0`, { status: 'succeeded' })).status}`
+
+      test.each([
+        { name: 'no delay', rounds: ROUNDS, slowSide: undefined },
+        { name: 'a slow hook on the invoice that takes over', rounds: SLOW_ROUNDS, slowSide: 'taking' as const },
+        { name: 'a slow hook on the invoice that records', rounds: SLOW_ROUNDS, slowSide: 'recording' as const },
+      ])(
+        'moving a collected payment to another invoice while the first invoice records it again ($name)',
+        { timeout: 60_000 + ROUNDS * 3_000 },
+        async ({ rounds, slowSide }) => {
+          const outcomes = await takeover(rounds, paidAndUnrecorded, relink(false), { paid: true, slowSide })
+          console.info(`move against relink (${slowSide ?? 'no delay'}), ${rounds} rounds:`, JSON.stringify(outcomes))
+        },
+      )
+
+      test.each([
+        { name: 'no delay', paid: false, rounds: ROUNDS, slowSide: undefined },
+        { name: 'a slow hook on the invoice that takes over', paid: false, rounds: SLOW_ROUNDS, slowSide: 'taking' as const },
+        { name: 'a slow hook on the invoice that records', paid: false, rounds: SLOW_ROUNDS, slowSide: 'recording' as const },
+        { name: 'a slow hook on the invoice that takes over, both marked paid', paid: true, rounds: SLOW_ROUNDS, slowSide: 'taking' as const },
+      ])(
+        'taking a started payment over while its invoice records it ($name)',
+        { timeout: 60_000 + ROUNDS * 3_000 },
+        async ({ paid, rounds, slowSide }) => {
+          const outcomes = await takeover(rounds, startedFor, relink(paid), { paid, slowSide })
+          console.info(`takeover against record (${slowSide ?? 'no delay'}, ${paid ? 'paid' : 'pending'}), ${rounds} rounds:`, JSON.stringify(outcomes))
+        },
+      )
+
+      test.each([
+        { name: 'no delay', rounds: ROUNDS, slowSide: undefined },
+        { name: 'a slow hook on the invoice that takes over', rounds: SLOW_ROUNDS, slowSide: 'taking' as const },
+      ])(
+        'taking a started payment over while the provider reports it paid for its invoice ($name)',
+        { timeout: 60_000 + ROUNDS * 3_000 },
+        async ({ rounds, slowSide }) => {
+          const outcomes = await takeover(rounds, startedFor, succeed, { paid: false, slowSide })
+          console.info(`takeover against settlement (${slowSide ?? 'no delay'}), ${rounds} rounds:`, JSON.stringify(outcomes))
+        },
+      )
+    })
+
+    describe('a hook of the host on payments that ends the transaction while a new invoice is linked', () => {
+      test.each([{ status: 'open' }, { status: 'paid' }])('fails the new invoice, which is not stored ($status)', async ({ status }) => {
+        const payment = await newPayment(status === 'paid' ? 'succeeded' : 'pending', { description: END_TRANSACTION_AFTER_PAYMENT })
+        const before = await countInvoices()
+
+        const created = await payload
+          .create({ collection: 'invoices', data: { ...invoiceData, payment: payment.id, status } as never })
+          .then(
+            (doc) => ({ doc: doc as unknown as Doc, error: undefined }),
+            (error: { message: string; status?: number }) => ({ doc: undefined, error }),
+          )
+
+        const recording = await expectRuleHolds(payment.id, created.error?.message ?? 'answered with a document')
+        if (transactions) {
+          // The invoice went with the transaction, so the answer cannot be a document.
+          expect(created.doc).toBeUndefined()
+          expect(created.error?.status).toBe(503)
+          expect(await countInvoices()).toBe(before)
+          expect(recording).toBeUndefined()
+        } else {
+          // Nothing to end: the invoice and the link are both stored.
+          expect(created.doc).toBeDefined()
+          expect(recording).toBe(created.doc!.id)
+        }
+      })
+    })
+
+    describe('a hook of the host on payments that ends the transaction while an update links its invoice', () => {
+      test('fails the update with a 503, and the invoice does not record the payment', async () => {
+        const payment = await newPayment('pending', { description: END_TRANSACTION_AFTER_PAYMENT })
+        const invoice = await openInvoice()
+
+        const updated = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { payment: payment.id })
+
+        const recording = await expectRuleHolds(payment.id, `answered ${updated.status}`)
+        if (transactions) {
+          // The link went with the transaction, and the invoice was stored without it.
+          expect(updated.status).toBe(503)
+          expect(JSON.stringify(updated.body)).toContain('lost its database transaction')
+          expect(recording).toBeUndefined()
+        } else {
+          expect(updated.status).toBe(200)
+          expect(recording).toBe(invoice.id)
+        }
+      })
     })
 
     describe('a hook of the host on payments that refuses the invoice', () => {

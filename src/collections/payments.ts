@@ -657,7 +657,16 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
           // `open` on purpose, or a second invoice the payment was pointed at.
           const reportedAgain = operation === 'update' && isProviderStatusWrite(context)
 
-          if (paymentSucceeded && (operation === 'create' || statusChanged || reportedAgain)) {
+          // The update with which an invoice writes itself into this payment settles nothing.
+          // It changes where the payment points and not its status, but it can look like the
+          // update that made the payment succeed: when the provider's report is stored by
+          // another request between its read and its write, the document it reads back is
+          // `succeeded` and the one it read before is not. That other request settles the
+          // invoice. Settling here would update the invoice whose own operation is waiting for
+          // this update to return, which neither of the two would get out of.
+          const writesLink = operation === 'update' && links.linking(req, doc.id)
+
+          if (paymentSucceeded && !writesLink && (operation === 'create' || statusChanged || reportedAgain)) {
             // A payment that succeeds settles its linked invoice, provided it covers it.
             // `req` keeps the invoice update in this request's transaction, so the invoice
             // changes exactly when the payment's new status is committed.

@@ -57,10 +57,16 @@ What you have to do:
    Then create and run the second migration, which trims invoice numbers that 0.16.0 stored
    with white space around them, before the new version serves requests: see "Repairing both
    kinds at once" under [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema).
-   The same migration links payments to the invoice that records them, see
+   The same migration repairs invoice figures that 0.16.0 stored empty or unreadable, and
+   links payments to the invoice that records them, see
    [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice).
-   On MongoDB, run `trimInvoiceNumbers.run(payload)` and `linkRecordedPayments.run(payload)`
-   from a script at the same point.
+   On MongoDB, run the same three steps from a script (`pnpm payload run`) at the same point:
+   `repairUnreadableInvoiceFigures.run(payload)`, `trimInvoiceNumbers.run(payload)` and
+   `linkRecordedPayments.run(payload)`.
+
+   Of the three, only the trimmed numbers have to be in place before the new version serves
+   requests. The other two steps are part of the upgrade as well, but nothing depends on
+   when they run. They are in the same migration so that there is one thing to run.
 
    Without the migration the plugin's collections do not work on Postgres and SQLite. Creating
    an invoice fails with the database's error about the missing `billing_sequences` table, and
@@ -312,7 +318,9 @@ has the details. What you see of it:
   on the invoice first. That keeps the invoice's status: it stays `paid`, without a recorded
   payment, as an invoice marked paid by hand is.
 - **Two requests that link one payment at the same moment**: one succeeds, the other gets a
-  409 (or a 503 on a MongoDB replica set).
+  409 (or a 503 on a MongoDB replica set). That includes your own code taking a payment over
+  from an invoice at the moment that invoice starts to record it: your code is refused, or
+  the invoice's update is answered 409 and its payment is taken off it again.
 - **A new invoice whose payment cannot be linked is not stored**, whatever the reason: the
   payment went to another invoice at the same moment, or the payment's update failed (a hook
   of yours on payments that throws). 0.16.0 logged the failed update and stored the invoice.
@@ -320,6 +328,13 @@ has the details. What you see of it:
   it drew stays used.
 - **An update of many invoices with one `payment`** (the admin panel's "edit many", a `where`
   update) gives the payment to one of the invoices and answers the others with an error.
+- **An update that stored an invoice with a new payment can be undone and answered 503.**
+  That happens when the request lost its database transaction between the payment's write
+  and the invoice's: a hook of yours whose Local API call with `req` failed, or MongoDB
+  ending the transaction of an update of many invoices. The plugin takes the payment off the
+  invoice again, sets back a status the same update changed, and answers 503. 0.16.0 stored
+  the invoice. See "A request that stops halfway" under
+  [One payment, one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#one-payment-one-invoice).
 
 What to change:
 
@@ -331,6 +346,10 @@ What to change:
   invoice paid again** empties `payment` on the invoice first.
 - **Code that reads a payment after linking an invoice to it** finds a later `updatedAt` on
   the payment. A client that saves the payment afterwards sends the `updatedAt` it reads then.
+  The `updatedAt` also moves when the payment already pointed at the invoice, and when a
+  payment that succeeds marks its invoice paid. The answer of the payment's own save carries
+  the `updatedAt` that is stored in the end. The `doc` that an `afterChange` hook of yours on
+  payments gets can hold an earlier one; a hook that needs the stored value reads the payment.
 
 **Documents from before the upgrade.** An invoice that 0.16.0 marked paid by an update with
 a payment records a payment that does not point back at it, and two invoices may record the
@@ -360,10 +379,10 @@ runs it on Postgres and SQLite. On MongoDB, call `linkRecordedPayments.run(paylo
 script (`pnpm payload run`). The step may run while 0.16.0 instances are still up; run it
 again when they are gone.
 
-The step is not required before the new version serves requests. Until it has run, the
-payments it would link are kept with their invoice by the plugin's look at the invoices, which
-two requests at the very same moment can both pass; with the link written, the database
-decides between them.
+The step is part of the upgrade, but it does not have to run before the new version serves
+requests. Until it has run, the payments it would link are kept with their invoice by the
+plugin's look at the invoices, which two requests at the very same moment can both pass; with
+the link written, the database decides between them.
 
 ### Breaking: an API caller cannot mark a refund as paid out
 

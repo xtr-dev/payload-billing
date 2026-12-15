@@ -464,6 +464,24 @@ describe('linkRecordedPayments', () => {
       expect(reported).toContain(`Payment ${String(payment.id)}`)
       expect(reported).toContain(String(first.id))
       expect(reported).toContain(String(second.id))
+
+      // A start does not tell to run the step again for these: that changes nothing.
+      warn.mockClear()
+      await warnAboutPendingUpgradeSteps(payload)
+      const atStart = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('link-recorded-payments')).join('\n')
+      expect(atStart).toContain('running it again does not help')
+      expect(atStart).toContain('empty `payment` on the invoice it did not pay')
+      expect(atStart).not.toContain('linkRecordedPayments.run(payload)')
+
+      // With a payment the step can link next to them, the start names the step and the rest.
+      const linkable = await collectedPayment()
+      await recordedWithoutLinkBack(linkable.id)
+      warn.mockClear()
+      await warnAboutPendingUpgradeSteps(payload)
+      const mixed = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('link-recorded-payments')).join('\n')
+      expect(mixed).toContain('linkRecordedPayments.run(payload)')
+      expect(mixed).toContain('It cannot change 2 of them')
+      expect(await linkRecordedPayments.run(payload)).toBe(1)
     } finally {
       warn.mockRestore()
     }

@@ -1334,7 +1334,6 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
         // its own write, and is refused when the payment has gone to another invoice.
         // Once the invoice is stored, the payment is asked whether it still points at it: a
         // request that lost its transaction in between has stored the invoice without the link.
-        afterChange: [links.invoiceKeepsLinkedPayment],
         beforeChange: [leaveUnchangedOut(sameDocument), links.invoiceLinksPayment, writeWithPendingStatus('payment')],
         beforeValidate: [
           keepWhatThePaymentRecorded('payment', 'removing its payment'),
@@ -1395,6 +1394,12 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
 
           await keepUpdatedAtMoving(invoicesSlug)(args)
           await writePendingStatus(req, doc)
+          // Everything this update writes to the invoice is stored now, the payment it starts
+          // to record included, which on a database without transactions is written with the
+          // status by the statement above.
+          if (operation === 'update') {
+            await links.confirmLinkedPayment(req, doc, args.previousDoc)
+          }
 
           // An invoice that is not a draft should not keep a draft's placeholder. The plugin's
           // `beforeChange` hook numbers a draft when the update takes it out of `draft`, but

@@ -175,12 +175,15 @@ describe('an updatedAt the document does not have', () => {
     const { invoice, payment } = await openInvoiceWithPayment()
     await succeed(payment)
     const stored = (await readInvoice(invoice.id)).updatedAt as string
-    const oneMillisecondLater = new Date(Date.parse(stored) + 1).toISOString()
+    // Each document against its own `updatedAt`: the payment is written once more after its
+    // invoice is, so the two are not stored with the same one.
+    const storedPayment = (await payload.findByID({ id: payment.id, collection: 'payments', depth: 0 })).updatedAt
+    const oneMillisecondLater = (value: string) => new Date(Date.parse(value) + 1).toISOString()
 
-    for (const updatedAt of ['2099-01-01T00:00:00.000Z', oneMillisecondLater]) {
-      const note = await rest('PATCH', `/invoices/${invoice.id}`, { notes: 'a note', updatedAt })
-      const reopen = await rest('PATCH', `/invoices/${invoice.id}`, { status: 'open', updatedAt })
-      const back = await rest('PATCH', `/payments/${payment.id}`, { status: 'pending', updatedAt })
+    for (const later of [() => '2099-01-01T00:00:00.000Z', oneMillisecondLater]) {
+      const note = await rest('PATCH', `/invoices/${invoice.id}`, { notes: 'a note', updatedAt: later(stored) })
+      const reopen = await rest('PATCH', `/invoices/${invoice.id}`, { status: 'open', updatedAt: later(stored) })
+      const back = await rest('PATCH', `/payments/${payment.id}`, { status: 'pending', updatedAt: later(storedPayment) })
       expect([note.status, reopen.status, back.status]).toEqual([409, 409, 409])
     }
     await expectStillPaid(invoice, payment)

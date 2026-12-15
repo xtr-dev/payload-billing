@@ -72,12 +72,12 @@ DATABASE_ADAPTER=postgres DATABASE_URI=postgres://postgres:postgres@127.0.0.1:54
 DATABASE_ADAPTER=postgres DATABASE_URI=… pnpm test:oldest-payload dev/refunds.spec.ts
 ```
 
-CI runs it on Postgres only. About a quarter of the spec files are left out, because they need
-something an old Payload does not have; `scripts/test-oldest-payload.sh` lists them with the
-reason. The list was made for Postgres: on MongoDB with Payload 3.37.0 more tests fail than the
-ones left out (the refund sweeps among them), and nobody has looked into those yet. When you
-write to the database around Payload's operations (`payload.db.updateOne`, a statement of your
-own), run the tests that cover it with this command as well.
+CI runs it on Postgres and on MongoDB. About a quarter of the spec files are left out, because
+they need something an old Payload does not have, and two more on MongoDB;
+`scripts/test-oldest-payload.sh` lists them with the reason. CI does not run the old Payload on
+SQLite. When you write to the database around Payload's operations (`payload.db.updateOne`, a
+statement of your own), or add a `where` with an operator the plugin does not use yet, run the
+tests that cover it with this command as well.
 
 ## Pull requests and releases
 

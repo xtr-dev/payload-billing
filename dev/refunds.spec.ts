@@ -335,13 +335,18 @@ describe('manual refunds (records that are never sent)', () => {
       await db.execute({ drizzle: db.drizzle, raw: `UPDATE refunds SET manual = NULL WHERE id = ${Number(legacy.id)}` })
     }
     // Asked of the database, because a read fills a missing value in with the field's default
-    // on MongoDB
-    const withoutValue = await payload.find({
-      collection: 'refunds',
-      depth: 0,
-      where: { and: [{ id: { equals: legacy.id } }, { manual: { exists: false } }] },
-    })
-    expect(withoutValue.totalDocs).toBe(1)
+    // on MongoDB. There the question goes to the Mongoose model: `exists` on a checkbox is a
+    // query that the MongoDB adapter of the oldest supported Payload cannot run.
+    const withoutValue = usesMongoDB
+      ? await db.collections.refunds.countDocuments({ _id: legacy.id, manual: { $exists: false } })
+      : (
+          await payload.find({
+            collection: 'refunds',
+            depth: 0,
+            where: { and: [{ id: { equals: legacy.id } }, { manual: { exists: false } }] },
+          })
+        ).totalDocs
+    expect(withoutValue).toBe(1)
 
     const swept = await processPendingRefunds(payload)
     expect(swept.find((r) => r.id === legacy.id)?.status).toBe('succeeded')

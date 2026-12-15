@@ -99,8 +99,21 @@ commit_failure_not_reported="
   refund-isolation-serializable
 "
 
+# On MongoDB only. An old Payload's MongoDB adapter registers its Mongoose models globally, so
+# a second Payload instance in the process cannot be started at all (legacy-unreadable-figures
+# starts one the way `payload migrate` does). And it does not create the collection of a
+# collection's versions before the first write, which a write inside a transaction then has to
+# wait for and gives up on (remove-stored-payment-refunds turns versions on for payments).
+mongodb_only=""
+if [ "${DATABASE_ADAPTER:-sqlite}" = mongodb ]; then
+  mongodb_only="
+    legacy-unreadable-figures
+    remove-stored-payment-refunds
+  "
+fi
+
 excluded=""
-for name in $several_instances $own_single_field_writes $commit_failure_not_reported; do
+for name in $several_instances $own_single_field_writes $commit_failure_not_reported $mongodb_only; do
   excluded="$excluded --exclude dev/$name.spec.ts"
 done
 

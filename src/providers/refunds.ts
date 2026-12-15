@@ -26,10 +26,14 @@ const PROVIDER_OPEN_STATUSES: RefundStatus[] = ['processing']
 /**
  * Matches refunds that are not marked `manual`. Rows written before the field existed have
  * no value (NULL / missing), so those count as not manual too.
+ *
+ * `not_equals: true` covers all three on every adapter: MongoDB's `$ne` also matches a missing
+ * or null field, and the SQL adapters add `IS NULL` to the comparison. It is not written as
+ * `exists: false`: for that operator the MongoDB adapter of older Payload versions (3.37, the
+ * oldest supported one, among them) also compares the field with an empty string, which
+ * Mongoose refuses to cast to a boolean (`CastError`), so the whole query fails.
  */
-const NOT_MANUAL: Where = {
-  or: [{ manual: { equals: false } }, { manual: { exists: false } }],
-}
+const NOT_MANUAL: Where = { manual: { not_equals: true } }
 
 /**
  * Statuses that count against what can still be refunded. The tax split of a new refund counts

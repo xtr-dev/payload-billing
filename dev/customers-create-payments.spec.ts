@@ -20,16 +20,16 @@ type Doc = { id: number | string } & Record<string, any>
 type Caller = { id: number | string; token: string }
 
 // The functions below are the ones of the documentation, word for word.
-const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+const isStaff: Access = ({ req }) => req.user?.collection === 'users' && req.user.role === 'staff'
 
 const staffOrPendingOnly: Access = ({ req, data }) => {
-  if (!req.user) return false
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   return !data || data.status === undefined || data.status === 'pending'
 }
 
 const staffOrOwner = (customerPath: string): Access => ({ req }) => {
-  if (!req.user) return false
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   return { [customerPath]: { equals: req.user.id } }
 }
@@ -38,6 +38,7 @@ let payload: Payload
 let anna: Caller
 let ben: Caller
 let staff: Caller
+let member: Caller
 
 const caller = async (name: string, role: 'customer' | 'staff'): Promise<Caller> => {
   const email = `${name}-${process.pid}-${Date.now()}@example.com`
@@ -48,7 +49,9 @@ const caller = async (name: string, role: 'customer' | 'staff'): Promise<Caller>
 
 beforeAll(async () => {
   const config = buildConfig({
-    collections: [staffUsers],
+    // A second auth collection, as a host has for members, partners or API clients. Its users
+    // are no customers of the shop, and the access functions must not take them for one.
+    collections: [staffUsers, { slug: 'members', auth: true, fields: [] }],
     db: testDatabaseAdapter({ name: 'customers-create-payments' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
@@ -70,6 +73,11 @@ beforeAll(async () => {
   anna = await caller('anna', 'customer')
   ben = await caller('ben', 'customer')
   staff = await caller('staff', 'staff')
+  const email = `member-${process.pid}-${Date.now()}@example.com`
+  // `members` is a collection of this file's config, which the generated types do not list.
+  const members = 'members' as 'users'
+  const created = await payload.create({ collection: members, data: { email, password: 'test-password' } as never })
+  member = { id: created.id, token: String((await payload.login({ collection: members, data: { email, password: 'test-password' } })).token) }
 })
 
 afterAll(async () => {
@@ -187,6 +195,18 @@ describe('a customer who may create pending payments', () => {
       { interval: 100, timeout: 15_000 },
     )
     expect(await invoiceStatus(invoice.id)).toBe('open')
+  })
+
+  test('a user of another auth collection creates nothing, with or without an invoice, and reads nothing', async () => {
+    const invoice = await invoiceFor(anna)
+    const before = (await payload.count({ collection: 'payments' })).totalDocs
+
+    expect((await rest(member, 'POST', '/payments', { amount: 5000, currency: 'EUR', provider: 'test' })).status).toBe(403)
+    expect((await rest(member, 'POST', '/payments', { amount: 5000, currency: 'EUR', provider: 'test', status: 'pending' })).status).toBe(403)
+    expect((await rest(member, 'POST', '/payments', payment(invoice))).status).toBe(403)
+    expect((await rest(member, 'GET', '/payments')).status).toBe(403)
+    expect((await rest(member, 'GET', '/invoices')).status).toBe(403)
+    expect((await payload.count({ collection: 'payments' })).totalDocs).toBe(before)
   })
 
   test('somebody who is not signed in creates nothing', async () => {

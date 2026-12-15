@@ -1,11 +1,12 @@
-import type { Access, CollectionConfig } from 'payload'
+import type { Access, CollectionConfig, Where } from 'payload'
 import type { CollectionExtension } from '../plugin/config'
 
 /**
- * The four operations a consumer can override on a billing collection.
+ * The operations a consumer can override on a billing collection. `readVersions` only matters
+ * to a host that turns on versions for the collection.
  */
 export type BillingCollectionAccess = Partial<
-  Pick<NonNullable<CollectionConfig['access']>, 'create' | 'delete' | 'read' | 'update'>
+  Pick<NonNullable<CollectionConfig['access']>, 'create' | 'delete' | 'read' | 'readVersions' | 'update'>
 >
 
 /**
@@ -49,6 +50,42 @@ export const isAdminCollectionUser: Access = ({ req }) =>
 export const refuseApiWrites: Access = () => false
 
 /**
+ * A query on a document, rewritten as a query on its versions. Payload keeps a version as
+ * `{ parent: <document id>, version: { ...the document's fields } }`, and applies what
+ * `readVersions` returns to that shape: `{ customer: { equals: 7 } }` has to become
+ * `{ 'version.customer': { equals: 7 } }`, and a condition on `id` one on `parent`.
+ */
+const asVersionsQuery = (where: Where): Where =>
+  Object.fromEntries(
+    Object.entries(where).map(([key, value]) => {
+      if (key === 'and' || key === 'or') {
+        return [key, Array.isArray(value) ? value.map((part) => asVersionsQuery(part)) : value]
+      }
+      return [key === 'id' ? 'parent' : `version.${key}`, value]
+    }),
+  ) as Where
+
+/**
+ * The default for `readVersions`: whoever may read a document may read its versions, and
+ * nobody else.
+ *
+ * Payload has no default of its own that would do: a collection without `readVersions` lets
+ * every signed-in user read every version, users of other auth collections included, whatever
+ * `read` says. The billing collections have no versions unless the host turns them on, and a
+ * host that does expects the access it already set for the documents to cover their history.
+ *
+ * `read` is asked with the same arguments. An answer that is a query (staff read all, a
+ * customer their own) is rewritten for the versions, so the caller gets the versions of the
+ * documents that match it as they were when the version was stored.
+ */
+const readVersionsLikeRead =
+  (read: Access): Access =>
+  async (args) => {
+    const result = await read(args)
+    return typeof result === 'object' && result !== null ? asVersionsQuery(result) : result
+  }
+
+/**
  * Default access merged with the consumer's per-operation overrides (an override replaces only
  * the operation it names).
  */
@@ -62,7 +99,7 @@ export function resolveAccess(
     update: refuseApiWrites,
   }
   const overrides = typeof option === 'object' ? option.access : undefined
-  for (const operation of ['create', 'delete', 'read', 'update'] as const) {
+  for (const operation of ['create', 'delete', 'read', 'readVersions', 'update'] as const) {
     // An explicit undefined must keep the default: Payload treats a missing access function as
     // "any signed-in user", so spreading it over the default would silently reopen the operation.
     const override = overrides?.[operation]
@@ -70,5 +107,8 @@ export function resolveAccess(
       access[operation] = override
     }
   }
+  // After the overrides: it follows the host's `read` when the host set one, and is itself
+  // replaced by the host's `readVersions`.
+  access.readVersions ??= readVersionsLikeRead(access.read as Access)
   return access
 }

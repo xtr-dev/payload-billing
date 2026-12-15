@@ -106,9 +106,11 @@ with `overrideAccess: false`. The defaults on all three collections:
 | `create`, `update`, `delete` | Refused for everyone, with a 403 |
 
 So until you set `access`, the three collections are read-only in the admin panel: staff see the
-documents, without a **Create New** button and without **Save** or **Delete**. At start the plugin
-logs one `info` line that says so. The line stops once any write on any of the three has an
-`access` function.
+documents, without a **Create New** button and without **Save**, **Delete** or **Duplicate**. At
+start the plugin logs one `info` line that says so, and that says where `read` still has its
+default. The line stops once any write on any of the three has an `access` function. It also stops
+when another plugin wraps the access functions of these collections (`ecommerceBilling()` of
+`@xtr-dev/payload-ecommerce` does), whether or not the writes are still refused.
 
 The plugin's own work (webhooks, providers, `refundPayment`, the refund jobs, the upgrade steps)
 and your own code use the Local API, which overrides access by default. None of it needs `access`.
@@ -148,6 +150,28 @@ billingPlugin({
   access with `extend`, as in the example below.
 - An explicit `undefined` for an operation keeps the default. `extend` runs after `access` and can
   replace the whole `access` object of the collection.
+- A check on `role` alone trusts every auth collection that has such a field. If your project
+  has more than one auth collection, ask for the collection as well:
+  `req.user?.collection === 'users' && req.user.role === 'staff'`.
+
+### Versions
+
+The plugin does not turn on versions. If you do, through `extend`, Payload asks a function of its
+own before it shows them, `readVersions`, and without one it lets every signed-in user of every
+auth collection read every version. So the plugin sets a default for it on the three collections:
+versions are read by whoever may read the documents.
+
+| What you set | Who reads versions |
+|---|---|
+| Nothing | Users of the admin collection, as for `read` |
+| `read` | Whoever your `read` allows. When it returns a query, a caller gets the versions that match it: `{ customer: { equals: id } }` is applied to the versions as `{ 'version.customer': { equals: id } }`, and a condition on `id` as one on `parent` |
+| `readVersions` | Whoever that function allows. It replaces the default, and Payload applies a query it returns to the versions as it is, so write the paths with `version.` in front |
+
+A query is matched against the version as it was stored, not against the document as it is now:
+an invoice that moved to another customer leaves its older versions readable by the first one.
+Restoring a version writes the document, so it follows `update` access and is refused by default.
+Payload's other access functions do not apply to these collections: `unlock` and `admin` are for
+auth collections only.
 
 ### The check of 0.16.0
 
@@ -180,12 +204,13 @@ for customers, and for pending payments only:
 ```typescript
 import type { Access } from 'payload'
 
-const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+const isStaff: Access = ({ req }) => req.user?.collection === 'users' && req.user.role === 'staff'
 
 // A customer may create a payment that is still to be paid. Without the check on `status`, a
 // customer could send `status: 'succeeded'` and mark their own invoice paid.
 const staffOrPendingOnly: Access = ({ req, data }) => {
-  if (!req.user) return false
+  // Users of your `users` collection only: a user of another auth collection is no customer
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   // Payload also asks without data, to tell the admin panel what the user may do
   return !data || data.status === undefined || data.status === 'pending'
@@ -193,7 +218,7 @@ const staffOrPendingOnly: Access = ({ req, data }) => {
 
 // Staff read every document, a customer the documents whose `customerPath` is their own id
 const staffOrOwner = (customerPath: string): Access => ({ req }) => {
-  if (!req.user) return false
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   return { [customerPath]: { equals: req.user.id } }
 }
@@ -217,6 +242,7 @@ What a customer can and cannot do with this config:
 | Create a payment with `status: 'succeeded'`, or any status but `pending` | 403, from `staffOrPendingOnly` |
 | Create a payment for an invoice they cannot read, or one that does not exist | 400 at `invoice`, see [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice) |
 | Update or delete a payment, their own included | 403: `update` is for staff and `delete` keeps the default |
+| Any request of a user of another auth collection, or of nobody | 403: all three functions ask for the `users` collection |
 | Create, update or delete an invoice or a refund | 403 |
 
 Two things the plugin does not check for you:

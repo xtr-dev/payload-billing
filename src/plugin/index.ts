@@ -1,4 +1,4 @@
-import { refuseApiWrites } from '../collections/access'
+import { isAdminCollectionUser, refuseApiWrites } from '../collections/access'
 import { createInvoicesCollection, createPaymentsCollection, createRefundsCollection, createSequencesCollection } from '../collections/index'
 import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
@@ -45,14 +45,21 @@ const disableCollectionBehavior = (collection: CollectionConfig): CollectionConf
 
 /**
  * Says once at start that payments, invoices and refunds cannot be written through the API,
- * when that is so for every write on all three: the host set no `access` for any of them.
+ * when that is so for every write on all three: `create`, `update` and `delete` still have the
+ * plugin's default on each of them.
  *
  * Refusing those writes is the default and is not a fault, so this is an `info` line and not a
  * warning. It is there for the person who finds the three collections read-only in the admin
  * panel, or gets a 403 from REST, and looks in the log for the reason. A host that named who
  * may make even one of the nine writes has found the option, and gets no line.
  *
+ * The line also says where `read` still has its default, which lets every user of the admin
+ * collection read: a host that set `read` is not told that it set nothing.
+ *
  * The collections are read as Payload holds them, after `extend`, so access set there counts.
+ * A default is recognised by the function being the plugin's own. Another plugin that wraps
+ * the access functions of these collections therefore silences the line, also when its wrapper
+ * still refuses every write.
  */
 const sayThatApiWritesAreOff = (payload: Payload, pluginConfig: BillingPluginConfig): void => {
   const slugs = [
@@ -60,17 +67,31 @@ const sayThatApiWritesAreOff = (payload: Payload, pluginConfig: BillingPluginCon
     extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection),
     extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection),
   ]
+  const accessOf = (slug: string) => payload.collections?.[slug as keyof typeof payload.collections]?.config?.access
   const allOff = slugs.every((slug) => {
-    const access = payload.collections?.[slug as keyof typeof payload.collections]?.config?.access
+    const access = accessOf(slug)
     return !!access && access.create === refuseApiWrites && access.update === refuseApiWrites && access.delete === refuseApiWrites
   })
-  if (allOff) {
-    createContextLogger(payload, 'Init').info(
-      `The ${slugs.map((slug) => `"${slug}"`).join(', ')} collections refuse create, update and delete through REST, GraphQL ` +
-        'and the admin panel, because no `access` is set for them (collections.<name>.access of the plugin). ' +
-        "Provider webhooks, the plugin's own functions and your Local API code are not affected. See \"Set access\" in the README.",
-    )
+  if (!allOff) {
+    return
   }
+  const quoted = (names: string[]) => names.map((name) => `"${name}"`).join(', ')
+  const defaultRead = slugs.filter((slug) => accessOf(slug)?.read === isAdminCollectionUser)
+  const adminUsers = payload.config?.admin?.user
+  const whoReads = adminUsers ? `every user of the "${adminUsers}" collection` : 'every user of the admin collection'
+  const read =
+    defaultRead.length === slugs.length
+      ? `read has its default as well, which allows ${whoReads}.`
+      : defaultRead.length === 0
+        ? 'read is set by your config.'
+        : `read has its default on ${quoted(defaultRead)}, which allows ${whoReads}, and is set by your config on the rest.`
+  createContextLogger(payload, 'Init').info(
+    `The ${quoted(slugs)} collections refuse create, update and delete through REST, GraphQL and the admin panel: ` +
+      `these operations have the plugin's default, which allows nobody. ${read} ` +
+      'Say who may with collections.<name>.access of the plugin. ' +
+      "Provider webhooks, the plugin's own functions and your Local API code are not affected. " +
+      'See "Set `access`: who may read and write" in the README.',
+  )
 }
 
 export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config: Config): Config => {

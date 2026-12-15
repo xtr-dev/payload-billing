@@ -271,7 +271,8 @@ Next: [set `access`](#set-access-who-may-read-and-write) for your staff and cust
 > admin panel, and REST and GraphQL refuse every create, update and delete with a 403. Every user
 > who can sign in to the admin panel's user collection (normally `users`) can read all of them.
 
-The defaults, for a caller of the API (REST, GraphQL, the admin panel):
+The defaults, for a caller of the API (REST, GraphQL, the admin panel, and the Local API with
+`overrideAccess: false`):
 
 | Operation | Default |
 |---|---|
@@ -296,12 +297,12 @@ import type { Access } from 'payload'
 import { billingPlugin } from '@xtr-dev/payload-billing'
 
 // `role` is a field of your own users collection
-const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+const isStaff: Access = ({ req }) => req.user?.collection === 'users' && req.user.role === 'staff'
 
-// Staff read every document. Any other signed-in user reads the documents whose `customerPath`
+// Staff read every document. Any other user of the users collection reads the documents whose `customerPath`
 // field holds their own user id.
 const staffOrOwner = (customerPath: string): Access => ({ req }) => {
-  if (!req.user) return false
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   return { [customerPath]: { equals: req.user.id } }
 }
@@ -332,6 +333,11 @@ on refunds. Anonymous requests get a 403 on everything.
   only. [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#let-customers-create-payments)
   shows what to add before you let customers create payments over REST.
 - **Leave out what nobody needs.** If staff never delete payments, do not set `delete`.
+- **More than one auth collection?** Ask for the collection, as `isStaff` and `staffOrOwner` do
+  above. A check on `req.user` or on a role alone also passes users of the other collection.
+- **Versions follow `read`.** If you turn on versions for a billing collection, they are read by
+  whoever may read the documents, see
+  [Versions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#versions).
 
 If nobody but your staff can sign in to the admin collection, the plugin exports the check it
 uses for `read`, and you can allow the writes with it:

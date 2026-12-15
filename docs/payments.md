@@ -413,7 +413,7 @@ What follows from it:
 
   On MongoDB with a replica set and transactions, an ordinary save of the payment at that
   same moment can end both requests with a 503, and can itself be ended, see
-  [Write conflicts on MongoDB](./configuration.md). Nothing of an ended request is stored, and
+  [Write conflicts on MongoDB](./configuration.md#databases-and-transactions). Nothing of an ended request is stored, and
   each of them can be sent again.
 
 - **The counter is the hidden field `linkCounter` of a payment.** It is not part of what a
@@ -425,8 +425,10 @@ What follows from it:
   One case writes past the plugin without your code doing so. If you turn on `versions` for
   the payments collection (the plugin does not), restoring a version of a payment on an older
   Payload (3.37.0 is one) writes the stored version straight to the database, without any
-  hook: the `invoice` and the counter of that version come back as they were. Payload 3.96.0
-  runs the hooks for a restore, and the counter stays. On an older Payload, do not restore
+  hook: the `invoice` of that version comes back as it was, also when another invoice
+  records the payment by now, and the counter does not keep its value, because a version holds
+  no counter. Payload 3.96.0 runs the hooks for a restore: a restore that would break the rule
+  is refused with a 400, and the counter stays. On an older Payload, do not restore
   versions of payments that are linked to an invoice.
 - **A payment's `updatedAt` stays as it is when the invoice it points at starts to record
   it.** Nothing of the payment changes for a reader then. It moves, and your hooks on

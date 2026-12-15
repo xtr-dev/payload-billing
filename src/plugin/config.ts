@@ -58,6 +58,10 @@ export type CollectionExtension =
        *   There is no role check, so set `read` if customers sign up in that collection.
        * - `create`, `update`, `delete`: nobody. Until you pass a function for an operation, it is
        *   refused with a 403 and the collection is read-only in the admin panel.
+       * - `readVersions`, which only matters if you turn on versions for the collection: whoever
+       *   `read` allows, yours or the default. A query that `read` returns is applied to the
+       *   versions (`customer` becomes `version.customer`, `id` becomes `parent`). A function
+       *   you pass here replaces that, and its query is used as it is.
        *
        * A function replaces only the operation it names; the others keep their default. The
        * plugin's own writes (webhooks, providers, `refundPayment`, the jobs) and your Local API

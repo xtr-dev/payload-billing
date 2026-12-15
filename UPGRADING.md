@@ -98,11 +98,12 @@ open `create` on payments, for pending payments only:
 import type { Access } from 'payload'
 import { billingPlugin } from '@xtr-dev/payload-billing'
 
-const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+const isStaff: Access = ({ req }) => req.user?.collection === 'users' && req.user.role === 'staff'
 
 // A customer may create a payment that is still to be paid, and nothing else
 const staffOrPendingOnly: Access = ({ req, data }) => {
-  if (!req.user) return false
+  // Users of your `users` collection only: a user of another auth collection is no customer
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   // Payload also asks without data, to tell the admin panel what the user may do
   return !data || data.status === undefined || data.status === 'pending'
@@ -110,7 +111,7 @@ const staffOrPendingOnly: Access = ({ req, data }) => {
 
 // Staff read every document, a customer the documents whose `customerPath` is their own id
 const staffOrOwner = (customerPath: string): Access => ({ req }) => {
-  if (!req.user) return false
+  if (req.user?.collection !== 'users') return false
   if (req.user.role === 'staff') return true
   return { [customerPath]: { equals: req.user.id } }
 }
@@ -133,6 +134,9 @@ With this config the plugin and your access still refuse, for a customer:
 - every update and delete of a payment, the customer's own included (403);
 - every write to invoices and refunds (403).
 
+A user of another auth collection, if your project has one, is refused everything (403): the
+three functions ask for the `users` collection, not only for a signed-in user.
+
 They do not check the `amount` the customer sends: a payment for less than its invoice is
 collected and leaves the invoice unpaid. And without the check on `status` in `create`, a
 customer could create a payment as `succeeded` and so mark their own invoice paid; no rule of
@@ -152,6 +156,12 @@ Also check:
   what it returns is used as it is.
 - **Tests of your own** that write as an admin user with `overrideAccess: false` need the same
   `access`.
+- **If you turned on `versions` for a billing collection** (through `extend`): reading versions
+  now follows `read`. Up to 0.16.0 every signed-in user of every auth collection could read
+  every version, because the plugin set no `readVersions` and that is what Payload then does.
+  Now the versions are for whoever your `read` allows, or for users of the admin collection when
+  you set none. To decide it apart from `read`, set `collections.<name>.access.readVersions`,
+  see [Versions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#versions).
 - **With `@xtr-dev/payload-ecommerce` 0.11.0** and its `ecommerceBilling()`: the checkout, the
   order that follows its payment, and the refund button and endpoint keep working without
   `access`, because they write with the Local API. `ecommerceBilling()` only narrows the access the
@@ -193,8 +203,11 @@ number, see "Other things that changed with it" below.
 What you have to do:
 
 1. **On Postgres and SQLite, create and run a migration.** The plugin adds a collection for the
-   counters (`billing-sequences`, table `billing_sequences`) and a date field `issuedAt` on
-   invoices (column `issued_at`). Payload also adds a `billing_sequences_id` column to its
+   counters (`billing-sequences`, table `billing_sequences`), a date field `issuedAt` on
+   invoices (column `issued_at`) and a hidden field `linkCounter` on payments (column
+   `link_counter`, see
+   [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice)).
+   Payload also adds a `billing_sequences_id` column to its
    `payload_locked_documents_rels` table, as for every collection.
 
    ```bash
@@ -481,9 +494,9 @@ has the details. What you see of it:
 - **Payments have a new hidden field, `linkCounter`**, which is what the database decides
   those cases by. The plugin's own statements add to it; a value for it in a document that is
   created or saved is ignored. It is a new column on Postgres and SQLite (`link_counter` of
-  `payments`), which the migration of
-  [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema)
-  adds, and it shows in your generated types as `linkCounter?: number | null`. Payments from
+  `payments`). The first migration you create for this version adds it: `invoice_numbers` when
+  you follow the steps above, since `migrate:create` writes every pending change of the schema
+  into one migration. It shows in your generated types as `linkCounter?: number | null`. Payments from
   before the upgrade have no value there, which counts as 0; nothing has to be filled in.
 - **A new invoice whose payment cannot be linked is not stored**, whatever the reason: the
   payment went to another invoice at the same moment, or the payment's update failed (a hook

@@ -34,6 +34,7 @@ import {
 import { canPrint, defaultFontCoverage, fontCoverage, printableText } from './glyphs'
 import { resolveLabels } from './labels'
 import { RenderQueue } from './queue'
+import { registeredPdfMake } from './registry'
 import { defaultInvoicePdfTemplate, footerLines, MOST_FOOTER_LINES, separateRemarks } from './template'
 import { LONGEST_UNBROKEN_TIGHT } from './text'
 import { buildInvoiceView, createFormat, printableView, sellerView, text } from './view'
@@ -66,6 +67,22 @@ const isMissingPackage = (error: unknown): boolean => {
 }
 
 /**
+ * What the standalone server of Next.js (`.next/standalone/server.js`) sets in the environment
+ * before it starts. It is how the plugin knows that it runs from a build that holds only the
+ * packages Next.js traced. The variable is internal to Next.js: when a version no longer sets
+ * it, the hint below is left out and nothing else changes.
+ */
+const NEXT_STANDALONE_MARKER = '__NEXT_PRIVATE_STANDALONE_CONFIG'
+
+/**
+ * What an `import()` resolved to, without the wrapping that differs by who ran it. Node gives
+ * a CommonJS package such as pdfmake as `{ default: module.exports }`. A bundler that handles
+ * the import of an external package may give that same namespace, or `module.exports` itself.
+ */
+const moduleValue = <T>(imported: unknown): T =>
+  (typeof imported === 'object' && imported !== null && 'default' in imported ? (imported as { default: unknown }).default : imported) as T
+
+/**
  * Loads pdfmake and the Roboto font it ships, the first time a PDF is rendered.
  *
  * pdfmake is an optional peer dependency: a host that renders no PDFs installs nothing, and the
@@ -80,22 +97,31 @@ const isMissingPackage = (error: unknown): boolean => {
  * the build of a host that has not installed the package at all. Left alone, the import is
  * resolved by Node at run time from the host's node_modules.
  *
- * @internal Exported for dev/invoice-pdf.spec.ts and scripts/verify-packed-exports.sh; not part of the package's API.
+ * That needs the package to be in node_modules at run time. A build that ships only traced
+ * files (Next.js `output: 'standalone'`) does not see an import the bundler skipped, and with
+ * Turbopack leaves pdfmake out. A host with such a build imports
+ * `@xtr-dev/payload-billing/pdfmake`, which registers imports written without the comments;
+ * those are used first when they are there.
+ *
+ * @internal Exported for the spec files and scripts/verify-packed-exports.sh; not part of the package's API.
  */
 export const loadPdfMake = async (): Promise<{ pdfmake: { constructor: new () => PdfMake }; roboto: TFontDictionary }> => {
   try {
-    const pdfmake = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfmake')) as unknown as {
-      default: { constructor: new () => PdfMake }
-    }
-    const roboto = (await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfmake/fonts/Roboto.js')) as unknown as {
-      default: TFontDictionary
-    }
-    return { pdfmake: pdfmake.default, roboto: roboto.default }
+    const registered = registeredPdfMake()
+    const pdfmake = registered ? await registered.pdfmake() : await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfmake')
+    const roboto = registered ? await registered.roboto() : await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfmake/fonts/Roboto.js')
+    return { pdfmake: moduleValue(pdfmake), roboto: moduleValue(roboto) }
   } catch (error) {
     if (isMissingPackage(error)) {
       throw new APIError(
         `Invoice PDFs need the "${PDF_PACKAGE}" package, which is not installed. ` +
-          `Add it to your project's dependencies, for example with "pnpm add ${PDF_PACKAGE}".`,
+          `Add it to your project's dependencies, for example with "pnpm add ${PDF_PACKAGE}".` +
+          // A project that has the package and still gets here was built without it.
+          (process.env[NEXT_STANDALONE_MARKER] === undefined
+            ? ''
+            : ' This server runs from Next.js standalone output, which holds only the packages the build traced: ' +
+              `if ${PDF_PACKAGE} is in your dependencies, import "@xtr-dev/payload-billing/pdfmake" in your Payload config ` +
+              `and add ${PDF_PACKAGE} to serverExternalPackages, see "Deployment" in docs/invoice-pdf.md.`),
         NOT_IMPLEMENTED,
         null,
         true,
@@ -137,6 +163,33 @@ const instances = new Map<string, Renderer>()
 interface Renderer {
   coverage: Map<string, Promise<HasGlyph>>
   pdfmake: PdfMake
+  /** The files of the font that pdfmake ships, as the package named them. */
+  shippedFontFiles: ReadonlySet<string>
+}
+
+/**
+ * The error to throw in place of `error` when a render failed because a font file that pdfmake
+ * ships is not on the disk; `null` for every other failure.
+ *
+ * pdfmake reads a font when a document first uses it, so this shows at the first render and
+ * not when the package is loaded. It happens in a server that was built without the files: a
+ * bundler compiled pdfmake into the server bundle, where the package's own directory is no
+ * longer a real path, or a build that copies only traced files (Next.js `output: 'standalone'`)
+ * took the package's code and left its fonts. Node's error names a path and nothing else, so
+ * the cause and the setting that fixes it are said here.
+ *
+ * @internal Exported for dev/invoice-pdf-loader.spec.ts; not part of the package's API.
+ */
+export const shippedFontMissing = (error: unknown, shippedFontFiles: ReadonlySet<string>): Error | null => {
+  const { code, path } = (error ?? {}) as { code?: unknown; path?: unknown }
+  if (code !== 'ENOENT' || typeof path !== 'string' || !shippedFontFiles.has(path)) {
+    return null
+  }
+  return new Error(
+    `Invoice PDFs: a font file that ${PDF_PACKAGE} ships is not on the disk (${path}). ` +
+      `The build of this server left it out, or compiled ${PDF_PACKAGE} into the server bundle. ` +
+      `With Next.js, add ${PDF_PACKAGE} to serverExternalPackages and its fonts to outputFileTracingIncludes, see "Deployment" in docs/invoice-pdf.md.`,
+  )
 }
 
 const rendererFor = async (extraFonts: TFontDictionary | undefined): Promise<Renderer> => {
@@ -147,14 +200,14 @@ const rendererFor = async (extraFonts: TFontDictionary | undefined): Promise<Ren
   }
   const { pdfmake: shared, roboto } = await loadPdfMake()
   const fonts: TFontDictionary = { ...roboto, ...extraFonts }
-  const fontFiles = new Set(
-    Object.values(fonts).flatMap((family) => Object.values(family).filter((file): file is string => typeof file === 'string')),
-  )
+  const filesOf = (dictionary: TFontDictionary): Set<string> =>
+    new Set(Object.values(dictionary).flatMap((family) => Object.values(family).filter((file): file is string => typeof file === 'string')))
+  const fontFiles = filesOf(fonts)
   const pdfmake = new shared.constructor()
   pdfmake.setFonts(fonts)
   pdfmake.setUrlAccessPolicy(() => false)
   pdfmake.setLocalAccessPolicy((file) => fontFiles.has(file) || STANDARD_FONT.test(file))
-  const renderer: Renderer = { coverage: new Map(), pdfmake }
+  const renderer: Renderer = { coverage: new Map(), pdfmake, shippedFontFiles: filesOf(roboto) }
   instances.set(key, renderer)
   return renderer
 }
@@ -591,7 +644,12 @@ export async function renderInvoicePdfInLane(args: RenderInvoicePdfArgs, lane: R
   // pdfmake changes the definition it renders (strings become objects), so a definition is
   // rendered once and never kept. The render itself, the synchronous part, waits for its turn.
   const queue = renderQueueFor(pluginConfig)
-  const render = (definition: TDocumentDefinitions): Promise<Buffer> => queue.run(() => renderer.pdfmake.createPdf(definition).getBuffer(), lane)
+  const render = (definition: TDocumentDefinitions): Promise<Buffer> =>
+    queue
+      .run(() => renderer.pdfmake.createPdf(definition).getBuffer(), lane)
+      .catch((error: unknown) => {
+        throw shippedFontMissing(error, renderer.shippedFontFiles) ?? error
+      })
 
   const first = await build(false)
   const pdf = await render(first.definition)

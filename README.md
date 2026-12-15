@@ -700,6 +700,10 @@ billingPlugin({
   at most two places, and a full queue answers 503 with `Retry-After`.
 - The default font has Latin, Greek and Cyrillic letters. A character it lacks is printed as
   `�`; add a font of your own for other scripts.
+- A server built with Next.js `output: 'standalone'` (most Docker images) needs
+  `import '@xtr-dev/payload-billing/pdfmake'` in the Payload config and two settings in the
+  Next.js config, or it answers 501 with pdfmake installed. See
+  [Standalone output and Docker images](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#standalone-output-and-docker-images).
 
 [Invoice PDFs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md) has the
 options, the hook with examples, fonts for other scripts and what was not tested.

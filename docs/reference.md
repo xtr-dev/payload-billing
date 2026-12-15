@@ -178,6 +178,12 @@ It also exports the constant `DEFAULT_INVOICE_PDF_LABELS` and the types `Invoice
 `@types/pdfmake`. The main entry's types do not: there the option is `InvoicePdfOption`, any
 object.
 
+`@xtr-dev/payload-billing/pdfmake` exports nothing. It is imported for its effect, in a project
+that is built with Next.js `output: 'standalone'`: it gives the plugin imports of pdfmake that
+the build can trace, see
+[Standalone output and Docker images](./invoice-pdf.md#standalone-output-and-docker-images).
+Import it only in a project that has pdfmake installed.
+
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
 `CustomerInfoExtractor`, `BillingCollectionAccess`, `InvoiceNumberConfig`,

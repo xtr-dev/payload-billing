@@ -24,6 +24,11 @@
       "import": "./src/exports/pdf.ts",
       "types": "./src/exports/pdf.ts",
       "default": "./src/exports/pdf.ts"
+    },
+    "./pdfmake": {
+      "import": "./src/exports/pdfmake.ts",
+      "types": "./src/exports/pdfmake.ts",
+      "default": "./src/exports/pdfmake.ts"
     }
   },
   "main": "./src/index.ts",
@@ -159,6 +164,11 @@
         "import": "./dist/exports/pdf.js",
         "types": "./dist/exports/pdf.d.ts",
         "default": "./dist/exports/pdf.js"
+      },
+      "./pdfmake": {
+        "import": "./dist/exports/pdfmake.js",
+        "types": "./dist/exports/pdfmake.d.ts",
+        "default": "./dist/exports/pdfmake.js"
       }
     },
     "main": "./dist/index.js",

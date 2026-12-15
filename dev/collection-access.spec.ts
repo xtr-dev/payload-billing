@@ -174,6 +174,63 @@ describe('the access option', () => {
   })
 })
 
+describe('readVersions, for a host that turns on versions', () => {
+  const staff = { collection: 'users', id: 1 }
+  const customer = { collection: 'customers', id: 2 }
+
+  for (const [name, create] of Object.entries(FACTORIES)) {
+    test(`${name}: by default the versions are for whoever reads the documents by default`, async () => {
+      const access = create({}).access!
+      expect(access.readVersions).toBeTypeOf('function')
+      expect(await run(access.readVersions, staff)).toBe(true)
+      expect(await run(access.readVersions, customer)).toBe(false)
+      expect(await run(access.readVersions, null)).toBe(false)
+    })
+
+    test(`${name}: a read of the host's own decides the versions too`, async () => {
+      const access = create({ collections: { [name]: { access: { read: ({ req }: any) => req.user?.collection === 'customers' } } } }).access!
+      expect(await run(access.readVersions, customer)).toBe(true)
+      expect(await run(access.readVersions, staff)).toBe(false)
+    })
+  }
+
+  test('a query from read is rewritten for the shape of a version', async () => {
+    const read = ({ req }: any): any =>
+      req.user.id === 1
+        ? true
+        : { or: [{ customer: { equals: req.user.id } }, { and: [{ id: { in: [7, 8] } }, { 'invoice.customer': { equals: req.user.id } }] }] }
+    const access = createInvoicesCollection({ collections: { invoices: { access: { read } } } }).access!
+
+    expect(await run(access.readVersions, staff)).toBe(true)
+    expect(await run(access.readVersions, { collection: 'users', id: 5 })).toEqual({
+      or: [
+        { 'version.customer': { equals: 5 } },
+        { and: [{ parent: { in: [7, 8] } }, { 'version.invoice.customer': { equals: 5 } }] },
+      ],
+    })
+    // What read returned is not changed: Payload may use the same object for the documents.
+    expect(await run(access.read, { collection: 'users', id: 5 })).toHaveProperty('or.0.customer')
+  })
+
+  test('a read that answers with a promise is awaited', async () => {
+    const access = createPaymentsCollection({
+      collections: { payments: { access: { read: async ({ req }: any) => (req.user ? { 'invoice.customer': { equals: req.user.id } } : false) } } },
+    }).access!
+    expect(await run(access.readVersions, customer)).toEqual({ 'version.invoice.customer': { equals: 2 } })
+    expect(await run(access.readVersions, null)).toBe(false)
+  })
+
+  test("a readVersions of the host's own is used as it is, and an explicit undefined keeps the default", async () => {
+    const own = () => true
+    const refunds = createRefundsCollection({ collections: { refunds: { access: { read: () => false, readVersions: own } } } })
+    expect(refunds.access!.readVersions).toBe(own)
+
+    const kept = createRefundsCollection({ collections: { refunds: { access: { readVersions: undefined } } } }).access!
+    expect(await run(kept.readVersions, staff)).toBe(true)
+    expect(await run(kept.readVersions, customer)).toBe(false)
+  })
+})
+
 describe('the exploit from the issue, against a real Payload instance whose host lets staff write', () => {
   let payload: Payload
   const customer = { id: 99, collection: 'customers' } as any

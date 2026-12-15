@@ -240,6 +240,7 @@ describe('billingPlugin', () => {
       const fresh = await import('../src/plugin')
       const config = fresh.billingPlugin(options)(makeConfig())
       const payload = {
+        config: { admin: { user: 'users' } },
         collections: Object.fromEntries((config.collections ?? []).map((collection) => [collection.slug, { config: collection }])),
         db: { name: 'postgres', beginTransaction: async () => 'tx-1', rollbackTransaction: async () => undefined },
         logger: { ...logger, child: () => logger },
@@ -254,12 +255,25 @@ describe('billingPlugin', () => {
       expect(lines).toHaveLength(1)
       expect(lines[0]).toContain('"payments", "invoices", "refunds"')
       expect(lines[0]).toContain('collections.<name>.access')
+      expect(lines[0]).toContain("these operations have the plugin's default, which allows nobody")
+      expect(lines[0]).toContain('read has its default as well, which allows every user of the "users" collection.')
+      // The heading of the README section, as it is written there
+      expect(lines[0]).toContain('See "Set `access`: who may read and write" in the README.')
+      expect(lines[0]).not.toContain('no `access` is set')
     })
 
     test('names the collections by their configured slugs, and read access alone does not silence it', async () => {
       const lines = await init({ collections: { invoices: { access: { read: allow }, slug: 'bills' }, payments: 'transactions' } })
       expect(lines).toHaveLength(1)
       expect(lines[0]).toContain('"transactions", "bills", "refunds"')
+      expect(lines[0]).toContain('read has its default on "transactions", "refunds", which allows every user of the "users" collection, and is set by your config on the rest.')
+    })
+
+    test('says that read is set when the host set it on all three', async () => {
+      const read = { access: { read: allow } }
+      const lines = await init({ collections: { invoices: read, payments: read, refunds: read } })
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('which allows nobody. read is set by your config. Say who may')
     })
 
     test('says nothing once the host set access for a write, through `access` or through `extend`', async () => {

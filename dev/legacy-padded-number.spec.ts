@@ -176,6 +176,14 @@ describe('trimInvoiceNumbers', () => {
       expect(reported).toContain(`invoice ${String(holder.id)}`)
       // It keeps being counted until one of the two has another number.
       expect(await trimInvoiceNumbers.check(payload)).toBe(1)
+
+      // A start does not tell to run the step again for it: that changes nothing.
+      warn.mockClear()
+      await warnAboutPendingUpgradeSteps(payload)
+      const atStart = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('trim-invoice-numbers')).join('\n')
+      expect(atStart).toContain('running it again does not help')
+      expect(atStart).toContain('give one of the two another number')
+      expect(atStart).not.toContain('trimInvoiceNumbers.run(payload)')
     } finally {
       warn.mockRestore()
     }

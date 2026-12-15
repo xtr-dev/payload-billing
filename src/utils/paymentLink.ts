@@ -46,6 +46,24 @@ import { isRetryableTransactionError, LOST_TO_ANOTHER_REQUEST } from './transien
  * ({@link replaceRelationship}). Of two invoices that reach for one payment, one gets it and
  * the other is answered 409. That holds with and without transactions.
  *
+ * The host's takeover needs more than that, because the question it depends on (does the
+ * other invoice record the payment?) is answered by the invoices, while the payment is what
+ * gets written. An invoice the payment already points at can start to record it between the
+ * takeover's look at the invoices and its write, without `payment.invoice` changing at all.
+ * So both sides mark the payment itself, with a statement that gives it an `updatedAt` later
+ * than any it had, and each side orders its steps around its mark:
+ *
+ * - The takeover marks the payment first, asks the invoices after that, and moves the payment
+ *   with a statement that only applies while its mark is still the payment's `updatedAt`.
+ * - An invoice that starts to record a payment is stored first and marks the payment after
+ *   that, with a statement that only applies while the payment points at the invoice.
+ *
+ * A takeover that marked the payment after the invoice did finds the invoice recording it
+ * and is refused. One that marked it before finds its mark replaced when it comes to move
+ * the payment, or has moved the payment already, in which case the invoice's statement does
+ * not apply and the invoice gives the payment up again. Either way the database has applied
+ * the statements in one order, and one of the two requests has the payment.
+ *
  * The invoice and the payment are two documents, so the rule also depends on both writes
  * sharing one fate. A request can lose its database transaction halfway: MongoDB ends a
  * transaction that writes a document another transaction wrote, and Payload takes the
@@ -56,12 +74,14 @@ import { isRetryableTransactionError, LOST_TO_ANOTHER_REQUEST } from './transien
  *
  * - A payment that could not be read is never taken for a payment that does not exist. The
  *   invoice fails instead of being stored without its link.
- * - After an update has stored an invoice, the payment is asked once more whether it points
- *   at that invoice, as the request sees it then. When it does not, the link was undone or
- *   the invoice was stored outside the transaction that holds the link: the payment is taken
- *   off the invoice again and the update fails.
+ * - After an update has stored an invoice, the payment is marked once more, which only
+ *   applies while it points at that invoice, as the request sees it then. When it does not,
+ *   the link was undone, the invoice was stored outside the transaction that holds the link,
+ *   or the host's code took the payment over in between: the payment is taken off the
+ *   invoice again and the update fails.
  * - A new invoice whose link fails is not kept: it goes with the request's transaction, or is
- *   removed where there is none.
+ *   removed where there is none. That includes a link that was written in a transaction the
+ *   request lost before the invoice's create was done.
  *
  * Documents from before this rule can break it: an earlier version did not write an invoice
  * into the payment it was marked paid with on an update. The checks below therefore also ask
@@ -109,10 +129,11 @@ const NEW_INVOICE = 'new'
 const readingKey = (invoice: number | string, paymentId: number | string): string => `${String(invoice)}:${String(paymentId)}`
 
 /**
- * The same reading, handed to the payment's own update that writes the link: its hooks
- * compare it with the payment as that update reads it.
+ * The same reading, handed to the payment's own update that writes the link, with the
+ * `updatedAt` the invoice's operation gave the payment as its mark: the update's hooks write
+ * the link only while the payment still points there and still carries that mark.
  */
-const expectedPointingAt = new WeakMap<PayloadRequest, Map<string, { invoice: null | number | string }>>()
+const expectedPointingAt = new WeakMap<PayloadRequest, Map<string, { invoice: null | number | string; mark: string }>>()
 
 /** Per request and payment: the last invoice that is writing itself into the payment, see `linkInTurn`. */
 const linkTurns = new WeakMap<PayloadRequest, Map<string, Promise<void>>>()
@@ -125,8 +146,17 @@ const linkTurns = new WeakMap<PayloadRequest, Map<string, Promise<void>>>()
  */
 const givenInRequest = new WeakMap<PayloadRequest, Map<string, { invoice: number | string; stored: boolean }>>()
 
-/** Per request and invoice: the payment an update wrote the invoice into, until the invoice is stored. */
-const linkedByUpdate = new WeakMap<PayloadRequest, Map<string, number | string>>()
+/**
+ * Per request and invoice: the payment an update wrote the invoice into, and the transaction
+ * the request had at that moment, until the invoice is stored.
+ */
+const linkedByUpdate = new WeakMap<PayloadRequest, Map<string, { payment: number | string; transaction: number | string | undefined }>>()
+
+/** How often an invoice tries to mark its payment while other requests keep writing that payment, see `markRecorded`. */
+const MARK_ATTEMPTS = 5
+
+/** An `updatedAt` for a payment that is later than the one it was read with, and not earlier than now. */
+const laterThan = (read: number): string => new Date(Number.isNaN(read) ? Date.now() : Math.max(Date.now(), read + 1)).toISOString()
 
 /** Per request and payment: the transaction a new invoice was about to be stored in, see `linkNewInvoice`. */
 const createdIn = new WeakMap<PayloadRequest, Map<string, number | string | undefined>>()
@@ -140,13 +170,23 @@ const notes = <T>(map: WeakMap<PayloadRequest, Map<string, T>>, req: PayloadRequ
   return noted
 }
 
+/** The fields of a stored invoice that undoing a link reads. */
+interface StoredInvoice {
+  id: number | string
+  number?: unknown
+  paidAt?: unknown
+  payment?: unknown
+  status?: unknown
+}
+
 interface PaymentLinks {
   /**
-   * `afterChange` hook of `invoice.payment`: asks the payment an update wrote the invoice
-   * into whether it still points at the invoice, now that the invoice is stored. When it does
-   * not, the payment is taken off the invoice again and the update fails.
+   * For the `afterChange` hook of an updated invoice, once everything the update writes to
+   * the invoice is stored: marks the payment the update wrote the invoice into, which only
+   * works while that payment points at the invoice. When it does not, the payment is taken
+   * off the invoice again and the update fails.
    */
-  invoiceKeepsLinkedPayment: FieldHook
+  confirmLinkedPayment: (req: PayloadRequest, stored: StoredInvoice, previous: StoredInvoice | undefined) => Promise<void>
   /**
    * `beforeChange` hook of `invoice.payment`, after the hook that leaves an unchanged value
    * out: writes the invoice into the payment an update starts to record.
@@ -160,6 +200,12 @@ interface PaymentLinks {
    * kept: with a transaction it goes with the request, without one it is removed.
    */
   linkNewInvoice: (req: PayloadRequest, invoice: { id: number | string; payment?: unknown }) => Promise<void>
+  /**
+   * Whether the running update of this payment is the one an invoice's operation makes to
+   * write itself into the payment. That update changes where the payment points and nothing
+   * else, and the invoice's operation is still at work around it.
+   */
+  linking: (req: PayloadRequest, paymentId: number | string) => boolean
   /** `beforeValidate` hook of `payment.invoice`: a payment stays with the invoice that records it. */
   paymentKeepsRecordingInvoice: FieldHook
   /**
@@ -348,28 +394,42 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
       throw linkedAtTheSameMoment('payment')
     }
 
-    // Not with a new `updatedAt` for the payment this request is storing itself: nobody else
-    // has read what it stored, and the answer of its save must carry the stored `updatedAt`.
-    const storing = beingStored.get(req)?.has(String(paymentId)) === true
+    // The payment already points at this invoice and this request is storing the payment
+    // itself: nothing is to be moved, and the invoice marks the payment once it is stored
+    // (see `markRecorded`). The payment is only held here, without a new `updatedAt`.
+    const pointsHere = expected !== null && sameDocument(expected, invoiceId)
+    const storing = pointsHere && beingStored.get(req)?.has(String(paymentId)) === true
     const read = moment(payment.updatedAt)
+    // The mark: later than the `updatedAt` just read, and only written while the payment
+    // still has that one, so no two requests ever store the same mark.
+    const mark = laterThan(read)
     const held = await replaceRelationship(req, {
       id: paymentId,
       collection: paymentsSlug,
       expected,
       field: 'invoice',
-      ...(storing ? {} : { updatedAt: new Date(Number.isNaN(read) ? Date.now() : Math.max(Date.now(), read + 1)).toISOString() }),
+      ...(Number.isNaN(read) ? {} : { unchangedSince: new Date(read).toISOString() }),
+      ...(storing ? {} : { updatedAt: mark }),
       value: expected,
     })
     if (!held) {
       throw linkedAtTheSameMoment('payment')
     }
-    if (expected !== null && sameDocument(expected, invoiceId)) {
+    if (pointsHere) {
       notes(givenInRequest, req).set(String(paymentId), { invoice: invoiceId, stored: isNew })
       return
     }
+    // The payment is taken from another invoice, which only the host's code gets this far
+    // with. That invoice did not record the payment when this operation first looked. It is
+    // asked again now that the payment carries this request's mark: an invoice that started
+    // to record the payment before the mark is found here, and one that starts after it
+    // replaces the mark, which the move below then does not find.
+    if (expected !== null && (await recordedElsewhere(req, paymentId, invoiceId))) {
+      throw anotherInvoices()
+    }
 
     const expectations = notes(expectedPointingAt, req)
-    expectations.set(String(paymentId), { invoice: expected })
+    expectations.set(String(paymentId), { invoice: expected, mark })
     try {
       await req.payload.update({
         id: paymentId,
@@ -420,9 +480,52 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     await linkInTurn(req, paymentId, invoiceId, false)
     // Noted only when the payment was written: one that does not exist is left alone.
     if (sameDocument(givenInRequest.get(req)?.get(String(paymentId))?.invoice, invoiceId)) {
-      notes(linkedByUpdate, req).set(String(invoiceId), paymentId)
+      notes(linkedByUpdate, req).set(String(invoiceId), { payment: paymentId, transaction: await getTransactionID(req.payload, req) })
     }
     return undefined
+  }
+
+  /**
+   * Marks a payment as recorded by `invoiceId`, which is stored with the payment by now: one
+   * statement that gives the payment a later `updatedAt` and only applies while the payment
+   * points at the invoice. Tells whether it did.
+   *
+   * This is the invoice's half of what keeps the host's takeover of a payment apart from an
+   * invoice that starts to record it (see the top of this file). The statement runs with the
+   * request as it is now: inside the transaction that holds the link it finds the link, and
+   * after that transaction was taken off the request it finds what is stored without it,
+   * which is where the invoice's own write has gone as well.
+   *
+   * The statement also compares the `updatedAt` it read, so that the new one is later than
+   * the stored one whatever the clock says. Another request that wrote the payment in between
+   * (a takeover that marked it and was then refused, the provider's report) makes it miss,
+   * and it is tried again from a new read as long as the payment points at the invoice.
+   */
+  const markRecorded = async (req: PayloadRequest, paymentId: number | string, invoiceId: number | string): Promise<boolean> => {
+    for (let attempt = 0; attempt < MARK_ATTEMPTS; attempt += 1) {
+      const payment = await readPayment(req, paymentId)
+      if (!payment || !sameDocument(idOf(payment.invoice), invoiceId)) {
+        return false
+      }
+      const read = moment(payment.updatedAt)
+      const marked = await replaceRelationship(req, {
+        id: paymentId,
+        collection: paymentsSlug,
+        expected: invoiceId,
+        field: 'invoice',
+        ...(Number.isNaN(read) ? {} : { unchangedSince: new Date(read).toISOString() }),
+        updatedAt: laterThan(read),
+        value: invoiceId,
+      })
+      if (marked) {
+        const given = givenInRequest.get(req)?.get(String(paymentId))
+        if (given && sameDocument(given.invoice, invoiceId)) {
+          given.stored = true
+        }
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -436,10 +539,10 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
   const takeBack = async (
     req: PayloadRequest,
     paymentId: number | string,
-    stored: Record<string, unknown>,
-    previous: Record<string, unknown> | undefined,
+    stored: StoredInvoice,
+    previous: StoredInvoice | undefined,
   ): Promise<void> => {
-    const invoiceId = stored.id as number | string
+    const invoiceId = stored.id
     const before = idOf(previous?.payment)
     if (!(await replaceRelationship(req, { id: invoiceId, collection: invoicesSlug, expected: paymentId, field: 'payment', value: before }))) {
       return
@@ -465,39 +568,42 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     })
   }
 
-  const invoiceKeepsLinkedPayment: FieldHook = async ({ operation, originalDoc, previousDoc, req }) => {
-    const stored = originalDoc as Record<string, unknown> | undefined
-    const invoiceId = idOf(stored?.id)
-    const paymentId = invoiceId === null ? undefined : linkedByUpdate.get(req)?.get(String(invoiceId))
-    if (operation !== 'update' || !stored || invoiceId === null || paymentId === undefined) {
-      return undefined
+  const confirmLinkedPayment: PaymentLinks['confirmLinkedPayment'] = async (req, stored, previous) => {
+    const invoiceId = idOf(stored.id)
+    const linked = invoiceId === null ? undefined : linkedByUpdate.get(req)?.get(String(invoiceId))
+    if (invoiceId === null || linked === undefined) {
+      return
     }
     linkedByUpdate.get(req)?.delete(String(invoiceId))
-    // A statement and not a read, with the request as it is now: inside the transaction that
-    // holds the link it finds the link, and after that transaction was taken off the request
-    // it finds what is stored without it. The invoice's own write has just gone the same way.
-    const pointsHere = await replaceRelationship(req, { id: paymentId, collection: paymentsSlug, expected: invoiceId, field: 'invoice', value: invoiceId })
-    const given = givenInRequest.get(req)?.get(String(paymentId))
-    if (pointsHere) {
-      if (given && sameDocument(given.invoice, invoiceId)) {
-        given.stored = true
-      }
-      return undefined
+    const paymentId = linked.payment
+    if (await markRecorded(req, paymentId, invoiceId)) {
+      return
     }
+    const given = givenInRequest.get(req)?.get(String(paymentId))
     if (given && sameDocument(given.invoice, invoiceId)) {
       givenInRequest.get(req)?.delete(String(paymentId))
     }
     try {
-      await takeBack(req, paymentId, stored, previousDoc as Record<string, unknown> | undefined)
+      await takeBack(req, paymentId, stored, previous)
     } catch (error) {
       createContextLogger(req.payload, 'Invoices Collection').error(
         `Invoice ${String(invoiceId)} may record payment ${String(paymentId)}, which does not point at it, and the payment could not be taken off it: ` +
           (error instanceof Error ? error.message : String(error)),
       )
     }
-    throw refusal(
-      'This request lost its database transaction while the invoice was saved, and the payment was not written with it. The invoice does not record the payment. Try again.',
-      { path: 'payment', status: 503 },
+    // The link was undone with the transaction it was written in, or the invoice was stored
+    // outside that transaction.
+    if (linked.transaction !== undefined && (await getTransactionID(req.payload, req)) !== linked.transaction) {
+      throw refusal(
+        'This request lost its database transaction while the invoice was saved, and the payment was not written with it. The invoice does not record the payment. Try again.',
+        { path: 'payment', status: 503 },
+      )
+    }
+    // Another request moved the payment while this invoice was being stored.
+    throw linkRefusal(
+      'Another request took this payment for another invoice at the same moment. The invoice does not record the payment. Read both again before you try again.',
+      'payment',
+      409,
     )
   }
 
@@ -544,6 +650,17 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
         throw lostToAnotherRequest()
       }
       await linkInTurn(req, paymentId, invoice.id, true)
+      // A hook that ran with the payment's update can have ended the request's transaction,
+      // and the invoice with it. The answer must not be an invoice that is not stored.
+      if (hadTransaction !== undefined && (await getTransactionID(req.payload, req)) !== hadTransaction) {
+        throw lostToAnotherRequest()
+      }
+      // The invoice is stored with the payment, so the payment is marked as for an update.
+      // A payment that does not exist was not linked and is not marked.
+      if (sameDocument(givenInRequest.get(req)?.get(String(paymentId))?.invoice, invoice.id) && !(await markRecorded(req, paymentId, invoice.id))) {
+        givenInRequest.get(req)?.delete(String(paymentId))
+        throw linkedAtTheSameMoment('payment')
+      }
     } catch (error) {
       // Asked now and not before the link: Payload takes the transaction off the request when
       // an operation in it fails. With a transaction the invoice goes with the request.
@@ -596,7 +713,9 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     if (expectation && !sameDocument(expectation.invoice, pointsAt)) {
       throw linkedAtTheSameMoment('payment')
     }
-    const unchangedSince = moment(stored.updatedAt)
+    // An invoice's operation moves the payment only while the payment carries the mark that
+    // operation gave it. Any other change compares the `updatedAt` this update read.
+    const unchangedSince = expectation ? moment(expectation.mark) : moment(stored.updatedAt)
     const moved = await replaceRelationship(req, {
       id: paymentId,
       collection: paymentsSlug,
@@ -628,5 +747,7 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     }
   }
 
-  return { invoiceKeepsLinkedPayment, invoiceLinksPayment, invoiceMayRecordPayment, linkNewInvoice, paymentKeepsRecordingInvoice, paymentPointsElsewhere, whileStoring }
+  const linking: PaymentLinks['linking'] = (req, paymentId) => expectedPointingAt.get(req)?.has(String(paymentId)) === true
+
+  return { confirmLinkedPayment, linking, invoiceLinksPayment, invoiceMayRecordPayment, linkNewInvoice, paymentKeepsRecordingInvoice, paymentPointsElsewhere, whileStoring }
 }

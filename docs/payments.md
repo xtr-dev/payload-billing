@@ -394,6 +394,18 @@ What follows from it:
   database: one of them links the payment, the other is answered 409 (on MongoDB with a
   replica set it can be a 503, "try again"). This holds on every database, with and without
   transactions.
+- **Your own code that takes a payment over at the moment its invoice starts to record it**
+  is decided by the database as well, although the payment's `invoice` does not change on
+  the invoice's side. Both requests write the payment itself: each gives it a later
+  `updatedAt`, and the takeover only moves the payment while the `updatedAt` it wrote is
+  still there. When the invoice was first, your code is refused with the 400 for a payment
+  that another invoice records. When your code was first, the invoice's update is answered
+  409, and the payment is taken off that invoice again, with a status the same update
+  changed set back. One of the two has the payment afterwards, never both.
+- **A payment's `updatedAt` moves when an invoice starts to record it**, also when the
+  payment already pointed at that invoice. A form that holds the payment from before then
+  holds an older copy, see
+  [A form saved after the provider's message](#a-form-saved-after-the-providers-message).
 - **A new invoice whose payment cannot be linked is not stored.** That is the invoice that
   loses to another request, and also one whose payment could not be updated for another
   reason, such as a hook of yours on payments that throws. On a database without transactions
@@ -404,11 +416,11 @@ What follows from it:
   are answered with an error that says the request gave the payment to more than one
   invoice.
 - **A request that stops halfway** does not leave an invoice with a payment that does not
-  point at it. After an update has stored an invoice with a new payment, the plugin asks the
-  payment once more whether it points at the invoice. When the request lost its database
-  transaction in between (MongoDB ended it for another request, or an operation of a hook
-  failed with the request), the payment is taken off the invoice again, a status the same
-  update changed is set back, and the update is answered 503. This matters most in an update
+  point at it. After an update has stored an invoice with a new payment, the plugin writes
+  the payment once more, which only works while the payment points at the invoice. When the
+  request lost its database transaction in between (MongoDB ended it for another request, or
+  an operation of a hook failed with the request), the payment is taken off the invoice
+  again, a status the same update changed is set back, and the update is answered 503. This matters most in an update
   of many invoices, which goes on after one of its invoices failed.
 - **Several payments can point at one invoice.** That is a second attempt to pay it, see
   [Two payments for one invoice](#two-payments-for-one-invoice). The invoice records one of

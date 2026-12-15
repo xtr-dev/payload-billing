@@ -451,11 +451,62 @@ export const linkRecordedPayments: UpgradeStep = {
   sinceVersion: '0.17.0',
 }
 
-/** The upgrade steps a start checks, with the call the warning tells the host to make. */
-const UPGRADE_STEPS: { call: string; step: UpgradeStep }[] = [
+/**
+ * How many of the invoices `trimInvoiceNumbers` counts it cannot change: a number of white
+ * space only, and a number that another invoice has in its trimmed form.
+ */
+const numbersToRename = async (payload: Payload): Promise<number> => {
+  const { model, sql } = invoiceStore(payload)
+  let count = 0
+  for (const { number } of await paddedInvoiceNumbers(payload, collectionSlugByRole(payload, 'invoices'))) {
+    const trimmed = withoutPadding(number)
+    if (trimmed === '') {
+      count += 1
+    } else if (model) {
+      count += (await model.collection.find({ number: trimmed }, { projection: { _id: 1 } }).toArray()).length > 0 ? 1 : 0
+    } else if (sql) {
+      const taken = await sql.db.execute({
+        drizzle: sql.db.drizzle,
+        raw: `SELECT "id" FROM ${sql.table} WHERE "number" = ${sqlLiteral(payload, trimmed)}`,
+      })
+      count += (taken.rows?.length ?? 0) > 0 ? 1 : 0
+    }
+  }
+  return count
+}
+
+/**
+ * How many of the invoices `linkRecordedPayments` counts it cannot change: the ones whose
+ * payment two invoices record, or whose payment points at another invoice.
+ */
+const recordingsToDecide = async (payload: Payload): Promise<number> => {
+  const recordings = await unlinkedRecordings(payload)
+  const perPayment = new Map<string, number>()
+  for (const { payment } of recordings) {
+    perPayment.set(String(payment), (perPayment.get(String(payment)) ?? 0) + 1)
+  }
+  return recordings.filter(({ payment, pointsAt }) => pointsAt !== null || (perPayment.get(String(payment)) ?? 0) > 1).length
+}
+
+/**
+ * The upgrade steps a start checks, with the call the warning tells the host to make. A step
+ * that leaves some documents for a person to settle also says how many of the documents it
+ * counts are of that kind (`leftToDecide`) and what to do about them (`decide`).
+ */
+const UPGRADE_STEPS: { call: string; decide?: string; leftToDecide?: (payload: Payload) => Promise<number>; step: UpgradeStep }[] = [
   { call: 'repairUnreadableInvoiceFigures.run(payload)', step: repairUnreadableInvoiceFigures },
-  { call: 'trimInvoiceNumbers.run(payload)', step: trimInvoiceNumbers },
-  { call: 'linkRecordedPayments.run(payload)', step: linkRecordedPayments },
+  {
+    call: 'trimInvoiceNumbers.run(payload)',
+    decide: 'Without the white space around it, the number of such an invoice is the number of another invoice (or nothing is left of it): give one of the two another number',
+    leftToDecide: numbersToRename,
+    step: trimInvoiceNumbers,
+  },
+  {
+    call: 'linkRecordedPayments.run(payload)',
+    decide: 'Such a payment is recorded by two invoices, or points at another invoice than the one that records it: empty `payment` on the invoice it did not pay',
+    leftToDecide: recordingsToDecide,
+    step: linkRecordedPayments,
+  },
 ]
 
 /**
@@ -463,16 +514,34 @@ const UPGRADE_STEPS: { call: string; step: UpgradeStep }[] = [
  * Called when Payload starts. It changes nothing. A check that fails (the tables of a new
  * version do not exist before the migration has run) is not a reason to keep the application
  * from starting, and says nothing about whether the step is needed, so it is skipped.
+ *
+ * The warning tells to run the step only while running it would change something. Documents
+ * that the step leaves for a person to settle keep its `check` above 0 after it has run; for
+ * those the warning says what to do instead, because running the step again does not help.
  */
 export async function warnAboutPendingUpgradeSteps(payload: Payload): Promise<void> {
   const logger = createContextLogger(payload, 'Upgrade')
-  for (const { call, step } of UPGRADE_STEPS) {
+  for (const { call, decide, leftToDecide, step } of UPGRADE_STEPS) {
     try {
       const pending = await step.check(payload)
-      if (pending > 0) {
+      if (pending <= 0) {
+        continue
+      }
+      const undecided = leftToDecide && decide ? Math.min(pending, await leftToDecide(payload)) : 0
+      if (undecided === 0) {
         logger.warn(
           `Upgrade step "${step.id}" (since ${step.sinceVersion}) is pending for ${pending} document(s). ` +
             `Run ${call} from @xtr-dev/payload-billing once; see UPGRADING.md.`,
+        )
+      } else if (undecided < pending) {
+        logger.warn(
+          `Upgrade step "${step.id}" (since ${step.sinceVersion}) is pending for ${pending} document(s). ` +
+            `Run ${call} from @xtr-dev/payload-billing once. It cannot change ${undecided} of them. ${decide}; see UPGRADING.md.`,
+        )
+      } else {
+        logger.warn(
+          `Upgrade step "${step.id}" (since ${step.sinceVersion}) still counts ${pending} document(s) that it cannot change, ` +
+            `so running it again does not help. ${decide}; see UPGRADING.md.`,
         )
       }
     } catch (error) {

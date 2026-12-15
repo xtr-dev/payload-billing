@@ -54,6 +54,16 @@ instead. The URL must then name the replica set (`?replicaSet=rs0`), and the run
 A test that cannot apply to one of the databases is skipped there, with a comment in the spec file
 saying why. The database setup of the tests comes from `@xtr-dev/payload-tx/testing`.
 
+The races between requests in `dev/payment-link-race.spec.ts` and
+`dev/payment-link-race-other-mode.spec.ts` run 12 rounds each. A race is lost by chance: the fault
+these tests were written for showed in about 1 of 20 rounds on a MongoDB replica set and in none
+on the other databases. When you change `src/utils/paymentLink.ts`, run them with more rounds on
+every database:
+
+```bash
+PAYMENT_LINK_RACE_ROUNDS=300 pnpm test:mongo dev/payment-link-race.spec.ts dev/payment-link-race-other-mode.spec.ts
+```
+
 ## Tests on the oldest supported Payload
 
 The tests above run on the Payload of the lockfile (3.96). The package accepts every Payload

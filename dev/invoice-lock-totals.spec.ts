@@ -14,6 +14,7 @@ import type { BillingPluginConfig } from '../src/plugin/config'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { errorPaths, restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Rest = Awaited<ReturnType<typeof restClient>>
@@ -31,10 +32,10 @@ const configWith = (
   invoiceNumbers?: BillingPluginConfig['invoiceNumbers'],
 ) =>
   buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: database }),
     email: testEmailAdapter,
-    plugins: [billingPlugin({ invoiceNumbers, invoices: { lockTotals }, providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ collections: withStaffWrites(), invoiceNumbers, invoices: { lockTotals }, providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })
@@ -84,7 +85,7 @@ describe("lockTotals: 'issued'", () => {
     instances.push(payload)
     rest = await restClient(payload)
     const email = `graphql-${process.pid}-${Date.now()}@example.com`
-    await payload.create({ collection: 'users', data: { email, password: 'test-password' } as never })
+    await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as never })
     const { token } = await payload.login({ collection: 'users', data: { email, password: 'test-password' } })
     graphql = async (query) => {
       const response = await GRAPHQL_POST(config)(
@@ -368,7 +369,7 @@ describe("lockTotals: 'paid'", () => {
     instances.push(payload)
     const user = await payload.create({
       collection: 'users',
-      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password' } as never,
+      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password', role: 'staff' } as never,
     })
     // With these options a Local API call is checked like a REST request of that user.
     asUser = { overrideAccess: false, user: { ...user, collection: 'users' } as never }
@@ -400,7 +401,7 @@ describe('the lockTotals option', () => {
     instances.push(payload)
     const user = await payload.create({
       collection: 'users',
-      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password' } as never,
+      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password', role: 'staff' } as never,
     })
     const asUser = { overrideAccess: false as const, user: { ...user, collection: 'users' } as never }
     const draft = (await payload.create({ collection: 'invoices', data: { ...invoiceData, status: 'draft' } as never })) as unknown as Doc
@@ -420,7 +421,7 @@ describe('the lockTotals option', () => {
     const issued = (await off.create({ collection: 'invoices', data: { ...invoiceData, status: 'paid' } as never })) as unknown as Doc
     const user = await off.create({
       collection: 'users',
-      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password' } as never,
+      data: { email: `admin-${process.pid}-${Date.now()}@example.com`, password: 'test-password', role: 'staff' } as never,
     })
     const changed = (await off.update({
       id: issued.id,

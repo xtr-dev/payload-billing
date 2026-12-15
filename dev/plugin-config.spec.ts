@@ -229,6 +229,52 @@ describe('billingPlugin', () => {
     })
   })
 
+  describe('startup line about writes through the API', () => {
+    // Enough of a Payload instance for the line: the collections as the plugin registered
+    // them, on a database with transactions so that no other start-up message is logged.
+    // The plugin keeps its logger for the life of the module, so each start gets a fresh copy
+    // of the plugin: otherwise the line would go to the logger of an earlier test.
+    const init = async (options: Parameters<typeof billingPlugin>[0]) => {
+      const logger = { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() }
+      vi.resetModules()
+      const fresh = await import('../src/plugin')
+      const config = fresh.billingPlugin(options)(makeConfig())
+      const payload = {
+        collections: Object.fromEntries((config.collections ?? []).map((collection) => [collection.slug, { config: collection }])),
+        db: { name: 'postgres', beginTransaction: async () => 'tx-1', rollbackTransaction: async () => undefined },
+        logger: { ...logger, child: () => logger },
+      } as unknown as Payload
+      await config.onInit!(payload)
+      return logger.info.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('refuse create, update and delete'))
+    }
+    const allow = () => true
+
+    test('says once, at info level, that the three collections are read-only when no access is set', async () => {
+      const lines = await init({})
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('"payments", "invoices", "refunds"')
+      expect(lines[0]).toContain('collections.<name>.access')
+    })
+
+    test('names the collections by their configured slugs, and read access alone does not silence it', async () => {
+      const lines = await init({ collections: { invoices: { access: { read: allow }, slug: 'bills' }, payments: 'transactions' } })
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('"transactions", "bills", "refunds"')
+    })
+
+    test('says nothing once the host set access for a write, through `access` or through `extend`', async () => {
+      expect(await init({ collections: { refunds: { access: { delete: allow } } } })).toHaveLength(0)
+      expect(
+        await init({ collections: { payments: { extend: (collection) => ({ ...collection, access: { ...collection.access, create: allow } }) } } }),
+      ).toHaveLength(0)
+    })
+
+    test('says nothing when the plugin is disabled', async () => {
+      const config = billingPlugin({ disabled: true })(makeConfig())
+      expect(config.onInit).toBeUndefined()
+    })
+  })
+
   test('calls onConfig in registration order after collections are assembled, skipping providers without it', () => {
     const onConfigOrder: string[] = []
     const slugsAtCall: Record<string, unknown[] | undefined> = {}

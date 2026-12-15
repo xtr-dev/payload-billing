@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Rest = Awaited<ReturnType<typeof restClient>>
@@ -54,13 +55,13 @@ const withHostHook = (slug: 'invoices' | 'payments') => ({
 
 beforeAll(async () => {
   const config = buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'stale-save-host-hook' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
-        collections: { invoices: withHostHook('invoices'), payments: withHostHook('payments') },
+        collections: withStaffWrites({ invoices: withHostHook('invoices'), payments: withHostHook('payments') }),
         providers: [testProvider({ enabled: true })],
       }),
     ],

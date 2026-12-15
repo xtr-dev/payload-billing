@@ -1,7 +1,12 @@
-// Default access of the billing collections: admin-collection users only, with a first-class
-// per-collection `access` option. The first block drives the access functions directly; the second
-// runs the issue's exploit (a customer PATCHing their own payment to `succeeded`) against a real
+// Default access of the billing collections and the per-collection `access` option. Read is for
+// users of the admin collection; create, update and delete are for nobody until the host passes
+// an access function for the operation. The first blocks drive the access functions directly;
+// the last runs an exploit (a customer PATCHing their own payment to `succeeded`) against a real
 // Payload instance with overrideAccess: false, which is how REST and the admin panel call it.
+// That instance is the demo app, a host that lets its staff write.
+//
+// dev/api-writes-default.spec.ts proves the default through REST, GraphQL and the Local API on a
+// host that sets no access, and dev/api-writes-one-override.spec.ts does so for single overrides.
 import type { Payload } from 'payload'
 
 import { rm } from 'fs/promises'
@@ -13,9 +18,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { createInvoicesCollection } from '../src/collections/invoices'
 import { createPaymentsCollection } from '../src/collections/payments'
 import { createRefundsCollection } from '../src/collections/refunds'
-import { isAdminCollectionUser } from '../src/collections/access'
+import { isAdminCollectionUser } from '../src/index'
 
 const OPERATIONS = ['create', 'read', 'update', 'delete'] as const
+const WRITES = ['create', 'update', 'delete'] as const
 const FACTORIES = {
   invoices: createInvoicesCollection,
   payments: createPaymentsCollection,
@@ -33,8 +39,16 @@ describe('default access', () => {
     describe(name, () => {
       const access = create({}).access!
 
-      test.each(OPERATIONS)('%s: a user of the admin collection is allowed', (op) => {
-        expect(run(access[op], { collection: 'users', id: 1 })).toBe(true)
+      test('read: a user of the admin collection is allowed', () => {
+        expect(run(access.read, { collection: 'users', id: 1 })).toBe(true)
+      })
+
+      test.each(WRITES)('%s: a user of the admin collection is refused', (op) => {
+        expect(run(access[op], { collection: 'users', id: 1 })).toBe(false)
+      })
+
+      test.each(WRITES)('%s: a user of the admin collection with a role is refused too, the plugin reads no role', (op) => {
+        expect(run(access[op], { collection: 'users', id: 1, role: 'admin', roles: ['admin'] })).toBe(false)
       })
 
       test.each(OPERATIONS)('%s: a customer from another auth collection is denied', (op) => {
@@ -48,7 +62,7 @@ describe('default access', () => {
     })
   }
 
-  test('follows the collection configured as admin.user', () => {
+  test('read follows the collection configured as admin.user', () => {
     expect(run(isAdminCollectionUser, { collection: 'staff' }, 'staff')).toBe(true)
     expect(run(isAdminCollectionUser, { collection: 'users' }, 'staff')).toBe(false)
   })
@@ -70,17 +84,49 @@ describe('the access option', () => {
       collections: { payments: { access: { read: ({ req }: any) => !!req.user } } },
     })
     const access = payments.access!
-    // read now allows any signed-in user, everything else is still admin-only
+    // read now allows any signed-in user, the writes are still for nobody
     expect(run(access.read, customer)).toBe(true)
-    expect(run(access.create, customer)).toBe(false)
-    expect(run(access.update, customer)).toBe(false)
-    expect(run(access.delete, customer)).toBe(false)
-    expect(run(access.update, staff)).toBe(true)
+    for (const op of WRITES) {
+      expect(run(access[op], customer)).toBe(false)
+      expect(run(access[op], staff)).toBe(false)
+    }
+  })
+
+  for (const name of Object.keys(FACTORIES) as (keyof typeof FACTORIES)[]) {
+    test.each(WRITES)(`${name}: an override of %s opens that operation and neither of the other two`, (opened) => {
+      const access = FACTORIES[name]({ collections: { [name]: { access: { [opened]: isAdminCollectionUser } } } }).access!
+      for (const op of WRITES) {
+        expect(run(access[op], staff)).toBe(op === opened)
+        expect(run(access[op], customer)).toBe(false)
+      }
+      expect(run(access.read, staff)).toBe(true)
+    })
+
+    test(`${name}: an override on another collection opens nothing here`, () => {
+      const other = name === 'payments' ? 'invoices' : 'payments'
+      const writes = { create: isAdminCollectionUser, delete: isAdminCollectionUser, update: isAdminCollectionUser }
+      const access = FACTORIES[name]({ collections: { [other]: { access: writes } } }).access!
+      for (const op of WRITES) {
+        expect(run(access[op], staff)).toBe(false)
+      }
+    })
+  }
+
+  test('isAdminCollectionUser on all three writes is the default of 0.16.0', () => {
+    const writes = { create: isAdminCollectionUser, delete: isAdminCollectionUser, update: isAdminCollectionUser }
+    for (const [name, create] of Object.entries(FACTORIES)) {
+      const access = create({ collections: { [name]: { access: writes } } }).access!
+      for (const op of OPERATIONS) {
+        expect(run(access[op], staff)).toBe(true)
+        expect(run(access[op], customer)).toBe(false)
+        expect(run(access[op], null)).toBe(false)
+      }
+    }
   })
 
   test('an explicit undefined override keeps the default instead of reopening the operation', () => {
     // Payload treats a missing access function as "any signed-in user", so letting undefined
-    // overwrite the default (for example from `read: cond ? isStaff : undefined`) would reopen it
+    // overwrite the default (for example from `update: cond ? isStaff : undefined`) would open it
     const payments = createPaymentsCollection({
       collections: { payments: { access: { read: undefined, update: undefined } } },
     })
@@ -88,14 +134,15 @@ describe('the access option', () => {
     expect(payments.access!.update).toBeTypeOf('function')
     expect(run(payments.access!.read, customer)).toBe(false)
     expect(run(payments.access!.update, customer)).toBe(false)
+    expect(run(payments.access!.update, staff)).toBe(false)
     expect(run(payments.access!.read, staff)).toBe(true)
   })
 
   test('can deny an operation for everyone', () => {
     const refunds = createRefundsCollection({
-      collections: { refunds: { access: { delete: () => false } } },
+      collections: { refunds: { access: { read: () => false } } },
     })
-    expect(run(refunds.access!.delete, staff)).toBe(false)
+    expect(run(refunds.access!.read, staff)).toBe(false)
   })
 
   test('combines with a renamed slug', () => {
@@ -122,13 +169,17 @@ describe('the access option', () => {
     const payments = createPaymentsCollection({ collections: { payments: 'transactions' } })
     expect(payments.slug).toBe('transactions')
     expect(run(payments.access!.update, customer)).toBe(false)
+    expect(run(payments.access!.update, staff)).toBe(false)
+    expect(run(payments.access!.read, staff)).toBe(true)
   })
 })
 
-describe('the exploit from the issue, against a real Payload instance', () => {
+describe('the exploit from the issue, against a real Payload instance whose host lets staff write', () => {
   let payload: Payload
   const customer = { id: 99, collection: 'customers' } as any
-  const staff = { id: 1, collection: 'users' } as any
+  const staff = { id: 1, collection: 'users', role: 'staff' } as any
+  // Signed up in the admin collection, where the host of this instance tells people apart by role
+  const registered = { id: 98, collection: 'users', role: 'customer' } as any
 
   beforeAll(async () => {
     payload = await getPayload({ config })
@@ -181,7 +232,23 @@ describe('the exploit from the issue, against a real Payload instance', () => {
     )
   })
 
-  test('staff in the admin users collection still can', async () => {
+  test('a customer who signed up in the admin collection cannot write either, and reads by the default', async () => {
+    const payment = await makePayment()
+    const denied = (p: Promise<unknown>) => expect(p).rejects.toThrow(/not allowed/i)
+    await denied(
+      payload.update({ collection: 'payments', data: { status: 'succeeded' } as any, id: payment.id, overrideAccess: false, user: registered }),
+    )
+    await denied(
+      payload.create({ collection: 'payments', data: { amount: 1000, currency: 'EUR', provider: 'test' } as any, overrideAccess: false, user: registered }),
+    )
+    await denied(payload.delete({ collection: 'payments', id: payment.id, overrideAccess: false, user: registered }))
+    expect(((await payload.findByID({ collection: 'payments', id: payment.id })) as any).status).toBe('pending')
+    // The demo sets no `read`, so the default applies: every user of the admin collection reads.
+    const found = await payload.find({ collection: 'payments', overrideAccess: false, user: registered })
+    expect(found.totalDocs).toBeGreaterThan(0)
+  })
+
+  test('staff, whom the host allows, still can', async () => {
     const payment = await makePayment()
     const found = await payload.find({ collection: 'payments', overrideAccess: false, user: staff })
     expect(found.totalDocs).toBeGreaterThan(0)

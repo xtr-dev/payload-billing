@@ -475,8 +475,8 @@ payment that points at another invoice. It does not lift the rule of
 
 A payment carries no customer of its own. Whether a payment that has no invoice yet belongs
 to the caller is therefore decided by your `read` access on payments alone: with the default
-access every user of the admin collection can read, and so link, every payment (see
-[access control](./configuration.md#collection-slugs-and-extensions)).
+`read` access every user of the admin collection can read every payment, and so link it once
+you let that user write (see [access control](./configuration.md#access-control)).
 
 ## Two payments for one invoice
 

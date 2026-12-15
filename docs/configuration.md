@@ -71,7 +71,8 @@ billingPlugin({ customerRelationSlug: 'customers', customerInfoExtractor })
 - An invoice for a guest leaves `customer` empty and passes a name and an email in `customerInfo`.
   The extractor is not called. An invoice with neither is refused.
 - The customer fields are read-only in the admin panel with this option, so guest invoices are
-  created through the Local API or REST.
+  created through the Local API, or through REST by a user with `create`
+  [access](#access-control).
 
 ## Collection slugs and extensions
 
@@ -96,14 +97,24 @@ the plugin's behaviour.
 
 ## Access control
 
-The default for `read`, `create`, `update` and `delete` on all three collections: the request's
-user signed in through the collection Payload uses for the admin panel (`admin.user`, normally
-`users`). There is no role check. Anonymous requests and users of other auth collections are
-denied. API-key users of the admin collection count as its users. This covers REST, GraphQL and
-the admin panel. The plugin's own work (webhooks, providers, `refundPayment`, the refund jobs) uses
-the Local API without a user and is not affected.
+Access control is asked for a caller of the API: REST, GraphQL, the admin panel, and the Local API
+with `overrideAccess: false`. The defaults on all three collections:
 
-`access` replaces the operations it names. The others keep the default:
+| Operation | Default |
+|---|---|
+| `read` | The request's user signed in through the collection Payload uses for the admin panel (`admin.user`, normally `users`). There is no role check. Anonymous requests and users of other auth collections are denied. API-key users of the admin collection count as its users |
+| `create`, `update`, `delete` | Refused for everyone, with a 403 |
+
+So until you set `access`, the three collections are read-only in the admin panel: staff see the
+documents, without a **Create New** button and without **Save** or **Delete**. At start the plugin
+logs one `info` line that says so. The line stops once any write on any of the three has an
+`access` function.
+
+The plugin's own work (webhooks, providers, `refundPayment`, the refund jobs, the upgrade steps)
+and your own code use the Local API, which overrides access by default. None of it needs `access`.
+
+`access` takes one function per operation and replaces the operations it names. The others keep
+their default:
 
 ```typescript
 import type { Access } from 'payload'
@@ -113,17 +124,18 @@ const isStaff: Access = ({ req }) => req.user?.role === 'staff'
 
 billingPlugin({
   collections: {
-    payments: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
+    // No `delete` on payments and refunds: it keeps the default and stays refused
+    payments: { access: { read: isStaff, create: isStaff, update: isStaff } },
     invoices: { access: { read: isStaff, create: isStaff, update: isStaff, delete: isStaff } },
-    refunds: { access: { read: isStaff, create: isStaff, update: isStaff, delete: () => false } },
+    refunds: { access: { read: isStaff, create: isStaff, update: isStaff } },
   },
 })
 ```
 
-- If customers sign up in the admin collection itself, the default lets each of them read and
-  write every billing document. The README has a config for that case, in which staff manage
+- Set `read` if customers sign up in the admin collection itself. The default lets each of them
+  read every billing document. The README has a config for that case, in which staff manage
   billing and a customer reads their own invoices and payments:
-  [Set `access` before customers can sign in](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in).
+  [Set `access`: who may read and write](https://github.com/xtr-dev/payload-billing#set-access-who-may-read-and-write).
 - `status` is an ordinary writable field on payments and invoices. Whoever may create or update
   payments can store `succeeded`, and access control is the only guard. On refunds an API
   caller cannot store `succeeded`, see [Refunds](./refunds.md#refund-from-the-admin-panel-or-rest).
@@ -131,9 +143,89 @@ billingPlugin({
   and a payment: an API caller can only link documents they can read, see
   [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice).
 - Creating a refund reserves a payout, and with [refund jobs](./refunds.md#refund-jobs) sends it,
-  so keep `refunds.create` to the people who may pay money back.
+  so give `refunds.create` to the people who may pay money back and to nobody else.
 - Access functions decide per document. To hide single fields, such as `providerData`, add field
   access with `extend`, as in the example below.
+- An explicit `undefined` for an operation keeps the default. `extend` runs after `access` and can
+  replace the whole `access` object of the collection.
+
+### The check of 0.16.0
+
+Up to 0.16.0 the default for the writes was the same check as for `read`: every user of the admin
+collection. The plugin exports it as `isAdminCollectionUser`:
+
+```typescript
+import { billingPlugin, isAdminCollectionUser } from '@xtr-dev/payload-billing'
+
+const writes = { create: isAdminCollectionUser, update: isAdminCollectionUser, delete: isAdminCollectionUser }
+
+billingPlugin({
+  collections: { payments: { access: writes }, invoices: { access: writes }, refunds: { access: writes } },
+})
+```
+
+Use it only when nobody but your staff can sign in to the admin collection. It cannot tell a
+customer who registered there from staff, and such a customer could then mark a payment as
+succeeded or create a refund. With customers in that collection, use a role check as above.
+
+### Let customers create payments
+
+The safest way to let a customer pay is a route of your own that creates the payment with the
+Local API, as in the README's quick start. Your server then decides the amount and the invoice, and
+no `access` is needed.
+
+If the browser has to create the payment itself, over REST or GraphQL, open `create` on payments
+for customers, and for pending payments only:
+
+```typescript
+import type { Access } from 'payload'
+
+const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+
+// A customer may create a payment that is still to be paid. Without the check on `status`, a
+// customer could send `status: 'succeeded'` and mark their own invoice paid.
+const staffOrPendingOnly: Access = ({ req, data }) => {
+  if (!req.user) return false
+  if (req.user.role === 'staff') return true
+  // Payload also asks without data, to tell the admin panel what the user may do
+  return !data || data.status === undefined || data.status === 'pending'
+}
+
+// Staff read every document, a customer the documents whose `customerPath` is their own id
+const staffOrOwner = (customerPath: string): Access => ({ req }) => {
+  if (!req.user) return false
+  if (req.user.role === 'staff') return true
+  return { [customerPath]: { equals: req.user.id } }
+}
+
+billingPlugin({
+  providers: [/* ... */],
+  customerRelationSlug: 'users',
+  collections: {
+    invoices: { access: { read: staffOrOwner('customer'), create: isStaff, update: isStaff } },
+    payments: { access: { read: staffOrOwner('invoice.customer'), create: staffOrPendingOnly, update: isStaff } },
+    refunds: { access: { read: isStaff, create: isStaff, update: isStaff } },
+  },
+})
+```
+
+What a customer can and cannot do with this config:
+
+| Request of a customer | Answer |
+|---|---|
+| Create a pending payment for an invoice of their own | 201, with the `checkoutUrl` |
+| Create a payment with `status: 'succeeded'`, or any status but `pending` | 403, from `staffOrPendingOnly` |
+| Create a payment for an invoice they cannot read, or one that does not exist | 400 at `invoice`, see [Who may link a payment and an invoice](./payments.md#who-may-link-a-payment-and-an-invoice) |
+| Update or delete a payment, their own included | 403: `update` is for staff and `delete` keeps the default |
+| Create, update or delete an invoice or a refund | 403 |
+
+Two things the plugin does not check for you:
+
+- **The amount.** The customer sends it. A payment for less than its invoice is collected like any
+  other and does not mark the invoice paid. Compare `payment.amount` with `invoice.amount` in your
+  own hook if a short payment must be refused.
+- **A payment without an invoice.** With this `read` access a customer cannot read such a payment
+  back, so send the invoice with the payment, or decide `read` in another way.
 
 ### Let customers read their own payments
 
@@ -176,10 +268,11 @@ billingPlugin({
 ```
 
 A customer then gets only their own payments, without `providerData` and `returnToken`, and cannot
-filter by those fields. `create`, `update` and `delete` keep the default, so customers cannot
-write. A customer can still read the other fields, `metadata` and `checkoutUrl` included. Add
-`metadata` to the list if you keep internal notes there. The Local API skips access control, so the
-return route from the README's quick start keeps working.
+filter by those fields. `create`, `update` and `delete` keep the default, so nobody can write
+through the API: add them for your staff as shown above. A customer can still read the other
+fields, `metadata` and `checkoutUrl` included. Add `metadata` to the list if you keep internal
+notes there. The Local API skips access control, so the return route from the README's quick start
+keeps working.
 
 ## Environment variables
 

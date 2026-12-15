@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -22,11 +23,11 @@ let rest: Awaited<ReturnType<typeof restClient>>
 
 beforeAll(async () => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'refund-caller-status' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ collections: withStaffWrites(), providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })

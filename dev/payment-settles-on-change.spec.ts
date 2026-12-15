@@ -19,6 +19,7 @@ import { testProvider } from '../src/providers/test'
 import { applyPaymentStatus, updateInvoiceOnPaymentSuccess } from '../src/providers/utils'
 import type { BillingPluginConfig } from '../src/plugin/config'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Doc = { id: number | string } & Record<string, any>
@@ -26,11 +27,11 @@ type Doc = { id: number | string } & Record<string, any>
 let payload: Payload
 let rest: Awaited<ReturnType<typeof restClient>>
 
-const pluginConfig: BillingPluginConfig = { providers: [testProvider({ enabled: true })] }
+const pluginConfig: BillingPluginConfig = { collections: withStaffWrites(), providers: [testProvider({ enabled: true })] }
 
 beforeAll(async () => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'payment-settles-on-change' }),
     email: testEmailAdapter,
     graphQL: { disable: true },

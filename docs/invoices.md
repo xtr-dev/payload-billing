@@ -505,15 +505,16 @@ project:
 2. **Assign numbers on finalizing** (`assign: 'finalize'`) if you delete drafts. It also makes a
    failure after the draw rare on the databases that do not give numbers back: by the time a
    draft is finalized its fields have been stored and checked once, and little is left to fail.
-3. **Do not delete issued invoices.** Set them to `void`. The default access lets every admin
-   user delete invoices. To allow that for drafts only:
+3. **Do not delete issued invoices.** Set them to `void`. By default nobody can delete an
+   invoice through the API. If your staff need to delete, allow it for drafts only:
 
    ```typescript
    collections: {
      invoices: {
        access: {
+         // `role` is a field of your own users collection
          delete: ({ req }) =>
-           req.user?.collection === 'users' ? { status: { equals: 'draft' } } : false,
+           req.user?.role === 'staff' ? { status: { equals: 'draft' } } : false,
        },
      },
    }

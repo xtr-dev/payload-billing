@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { errorPaths, restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 let payload: Payload
@@ -23,12 +24,13 @@ let rest: Awaited<ReturnType<typeof restClient>>
 
 beforeAll(async () => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'money-validation' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
+        collections: withStaffWrites(),
         providers: [testProvider({ enabled: true })],
         tax: { categories: { high: { label: 'VAT 21%', rate: 21 } } },
       }),

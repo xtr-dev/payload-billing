@@ -6,6 +6,7 @@ import sharp from 'sharp'
 import { fileURLToPath } from 'url'
 
 import { databaseAdapter } from './helpers/databaseAdapter'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 import { seed } from './seed'
 import { defineInvoicePdf } from '../src/exports/pdf'
@@ -41,6 +42,10 @@ const buildConfigWithSQLite = () => {
       },
     },
     collections: [
+      // Users with a `role`. The plugin lets nobody create, update or delete billing documents
+      // through the API until the host says who may; here that is the role `staff`, which the
+      // seeded demo user has.
+      staffUsers,
       {
         slug: 'posts',
         fields: [],
@@ -85,7 +90,9 @@ const buildConfigWithSQLite = () => {
             customUiRoute: '/test-payment',
           })
         ],
-        collections: {
+        // Staff may create, update and delete payments, invoices and refunds in the admin panel
+        // and over REST and GraphQL. Without `access` the three collections are read-only there.
+        collections: withStaffWrites({
           payments: 'payments',
           invoices: {
             slug: 'invoices',
@@ -139,7 +146,7 @@ const buildConfigWithSQLite = () => {
             }),
           },
           refunds: 'refunds',
-        },
+        }),
         // Note: No customerRelationSlug or customerInfoExtractor configured
         // This allows the demo to work without a customer collection
         // Invoices will use the direct customerInfo and billingAddress fields

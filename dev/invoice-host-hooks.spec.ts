@@ -18,6 +18,7 @@ import type { BillingPluginConfig } from '../src/plugin/config'
 
 import { billingPlugin } from '../src/plugin'
 import { invoiceNumberSteps } from '../src/utils/invoiceNumber'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 const instances: Payload[] = []
@@ -32,13 +33,13 @@ const start = async (
   extend: (collection: CollectionConfig) => CollectionConfig,
 ): Promise<Payload> => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     // Instances of this file stay open until it ends; closing idle Postgres connections after
     // a second keeps the file within the server's connection limit.
     db: testDatabaseAdapter({ name: database, postgres: { pool: { idleTimeoutMillis: 1000 } } }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ collections: { invoices: { extend } }, invoiceNumbers })],
+    plugins: [billingPlugin({ collections: withStaffWrites({ invoices: { extend } }), invoiceNumbers })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })
@@ -60,7 +61,7 @@ type AsUser = { overrideAccess: false; user: never }
 const adminUser = async (payload: Payload): Promise<AsUser> => {
   const user = await payload.create({
     collection: 'users',
-    data: { email: `admin-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`, password: 'test-password' },
+    data: { email: `admin-${Date.now()}-${Math.round(Math.random() * 1e6)}@example.com`, password: 'test-password', role: 'staff' },
   })
   return { overrideAccess: false, user: { ...user, collection: 'users' } as never }
 }

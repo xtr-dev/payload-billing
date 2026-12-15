@@ -93,6 +93,11 @@ export default buildConfig({
   graphQL: { disable: true },
   plugins: [
     billingPlugin({
+      // The host lets its users update invoices through the API, which this build refuses
+      // until the host says so and the previous version allowed by default. The steps below
+      // save invoices as a signed-in user. Written as a function of its own, because the
+      // previous version, which loads this file too, does not export `isAdminCollectionUser`.
+      collections: { invoices: { access: { update: ({ req }) => req.user?.collection === 'users' } } },
       ...(process.env.LOCK_TOTALS ? { invoices: { lockTotals: process.env.LOCK_TOTALS } } : {}),
       providers: [testProvider({ allowInProduction: true, enabled: true })],
     }),

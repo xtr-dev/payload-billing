@@ -16,7 +16,15 @@ export const seed = async (payload: Payload) => {
   if (!totalDocs) {
     await payload.create({
       collection: 'users',
-      data: devUser,
+      data: { ...devUser, role: 'staff' },
+    })
+  } else {
+    // A demo database from before the users collection had a role: the demo user has none
+    // there, and could read the billing collections in the admin panel but not change them.
+    await payload.update({
+      collection: 'users',
+      data: { role: 'staff' },
+      where: { and: [{ email: { equals: devUser.email } }, { role: { not_equals: 'staff' } }] },
     })
   }
 

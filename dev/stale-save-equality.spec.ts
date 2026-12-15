@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 type Rest = Awaited<ReturnType<typeof restClient>>
@@ -24,11 +25,11 @@ let rest: Rest
 
 beforeAll(async () => {
   const config = buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'stale-save-equality' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ collections: withStaffWrites(), providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })

@@ -9,18 +9,44 @@ export type BillingCollectionAccess = Partial<
 >
 
 /**
- * Default for every operation: only users who signed in through the collection Payload uses for
- * its admin panel (`admin.user`, normally `users`). A customer in a separate auth collection is
- * denied. A site where customers sign up in that same collection must pass its own `access`:
- * the plugin cannot tell staff from customers there.
+ * Allows a request whose user signed in through the collection Payload uses for its admin
+ * panel (`admin.user`, normally `users`). Anonymous requests and users of other auth
+ * collections are denied. There is no role check: every user of that collection passes.
  *
- * This only governs REST, GraphQL and the admin panel. The plugin's own Local API calls
- * (webhooks, providers, refundPayment, the sweeps) never pass a user, so they bypass access.
+ * It is the default for `read` on payments, invoices and refunds, and until 0.16.0 it was the
+ * default for `create`, `update` and `delete` as well. Pass it as `access` to get that back:
  *
- * @internal Exported for dev/collection-access.spec.ts; not part of the package's API.
+ * ```ts
+ * const writes = { create: isAdminCollectionUser, update: isAdminCollectionUser, delete: isAdminCollectionUser }
+ * billingPlugin({
+ *   collections: { payments: { access: writes }, invoices: { access: writes }, refunds: { access: writes } },
+ * })
+ * ```
+ *
+ * Only do that when nobody but your staff can sign in to the admin collection. Where customers
+ * register in it, this function cannot tell them from staff, and each of them could mark a
+ * payment as succeeded or create a refund. Use a check on a role of your own there.
  */
 export const isAdminCollectionUser: Access = ({ req }) =>
   !!req.user && req.user.collection === req.payload.config.admin.user
+
+/**
+ * The default for `create`, `update` and `delete`: nobody, through access control.
+ *
+ * A billing document records money. A payment that an API caller can set to `succeeded` marks
+ * its invoice paid, and a refund that a caller can create pays money out. The plugin cannot
+ * know who a host's staff are (on many sites customers sign up in the admin collection), so it
+ * allows no write until the host names who may make one.
+ *
+ * Access control is only asked for a caller of the API: REST, GraphQL, the admin panel and the
+ * Local API with `overrideAccess: false`. The plugin's own writes (webhooks, providers,
+ * `refundPayment`, the sweeps and jobs) and the host's Local API calls override access and are
+ * not affected.
+ *
+ * One function for all three operations and collections, so that the start-up message can tell
+ * by identity whether a collection still has the default. Not exported from the package.
+ */
+export const refuseApiWrites: Access = () => false
 
 /**
  * Default access merged with the consumer's per-operation overrides (an override replaces only
@@ -30,10 +56,10 @@ export function resolveAccess(
   option: CollectionExtension | undefined,
 ): NonNullable<CollectionConfig['access']> {
   const access: NonNullable<CollectionConfig['access']> = {
-    create: isAdminCollectionUser,
-    delete: isAdminCollectionUser,
+    create: refuseApiWrites,
+    delete: refuseApiWrites,
     read: isAdminCollectionUser,
-    update: isAdminCollectionUser,
+    update: refuseApiWrites,
   }
   const overrides = typeof option === 'object' ? option.access : undefined
   for (const operation of ['create', 'delete', 'read', 'update'] as const) {

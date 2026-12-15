@@ -49,9 +49,30 @@ export type CollectionExtension =
       /** Defaults to the collection's default slug. */
       slug?: string
       /**
-       * Per-operation access for REST, GraphQL and the admin panel. Defaults to admin-collection
-       * users only (`req.user.collection === payload.config.admin.user`); an override replaces just
-       * the operation it names. Set this if customers sign up in your admin users collection.
+       * Who may do what through the API: REST, GraphQL, the admin panel and the Local API with
+       * `overrideAccess: false`. One function per operation, as in a Payload collection.
+       *
+       * The defaults:
+       *
+       * - `read`: users of the admin collection (`req.user.collection === payload.config.admin.user`).
+       *   There is no role check, so set `read` if customers sign up in that collection.
+       * - `create`, `update`, `delete`: nobody. Until you pass a function for an operation, it is
+       *   refused with a 403 and the collection is read-only in the admin panel.
+       *
+       * A function replaces only the operation it names; the others keep their default. The
+       * plugin's own writes (webhooks, providers, `refundPayment`, the jobs) and your Local API
+       * calls override access and work without any of this.
+       *
+       * @example
+       * // `role` is a field of your own users collection
+       * const isStaff: Access = ({ req }) => req.user?.role === 'staff'
+       * billingPlugin({
+       *   collections: {
+       *     payments: { access: { create: isStaff, update: isStaff } },
+       *     invoices: { access: { create: isStaff, update: isStaff, delete: isStaff } },
+       *     refunds: { access: { create: isStaff, update: isStaff } },
+       *   },
+       * })
        */
       access?: BillingCollectionAccess
       extend?: (config: CollectionConfig) => CollectionConfig

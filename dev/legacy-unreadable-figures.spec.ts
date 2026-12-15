@@ -18,6 +18,7 @@ import { testProvider } from '../src/providers/test'
 import { warnAboutPendingUpgradeSteps } from '../src/upgrade'
 import { usesMongoDB } from './helpers/databaseAdapter'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 let config: SanitizedConfig
@@ -26,11 +27,11 @@ let rest: Awaited<ReturnType<typeof restClient>>
 
 beforeAll(async () => {
   config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'legacy-unreadable-figures' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
-    plugins: [billingPlugin({ providers: [testProvider({ enabled: true })] })],
+    plugins: [billingPlugin({ collections: withStaffWrites(), providers: [testProvider({ enabled: true })] })],
     secret: 'test-secret_key',
     typescript: { autoGenerate: false },
   })

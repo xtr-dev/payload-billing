@@ -23,6 +23,7 @@ import { refundPayment } from '../../src/index'
 import { billingPlugin } from '../../src/plugin'
 import { testProvider } from '../../src/providers/test'
 import { usesPostgres } from './databaseAdapter'
+import { staffUsers, withStaffWrites } from './staffAccess'
 import { testEmailAdapter } from './testEmailAdapter'
 
 /** How long the test's hooks hold a refund back before its transaction can commit, in milliseconds. */
@@ -58,13 +59,13 @@ export const describeRefundsAtIsolationLevel = (isolationLevel: 'repeatable read
       const name = `refund-isolation-${isolationLevel.replace(' ', '-')}`
       const config = await buildConfig({
         admin: { user: 'users' },
-        collections: [{ slug: 'users', auth: true, fields: [] }],
+        collections: [staffUsers],
         db: testDatabaseAdapter({ name, postgres: { transactionOptions: { isolationLevel } } }),
         email: testEmailAdapter,
         graphQL: { disable: true },
         plugins: [
           billingPlugin({
-            collections: {
+            collections: withStaffWrites({
               refunds: {
                 extend: (collection) => ({
                   ...collection,
@@ -87,7 +88,7 @@ export const describeRefundsAtIsolationLevel = (isolationLevel: 'repeatable read
                   },
                 }),
               },
-            },
+            }),
             providers: [provider],
           }),
         ],
@@ -96,7 +97,7 @@ export const describeRefundsAtIsolationLevel = (isolationLevel: 'repeatable read
       })
       payload = await getPayload({ config, key: name })
       const email = `staff-${process.pid}-${Date.now()}@example.com`
-      await payload.create({ collection: 'users', data: { email, password: 'test-password' } as never })
+      await payload.create({ collection: 'users', data: { email, password: 'test-password', role: 'staff' } as never })
       token = (await payload.login({ collection: 'users', data: { email, password: 'test-password' } })).token as string
     })
 

@@ -18,6 +18,7 @@ import { refundPayment } from '../src/index'
 import { billingPlugin } from '../src/plugin'
 import { testProvider } from '../src/providers/test'
 import { restClient } from './helpers/restClient'
+import { staffUsers, withStaffWrites } from './helpers/staffAccess'
 import { testEmailAdapter } from './helpers/testEmailAdapter'
 
 let payload: Payload
@@ -28,13 +29,13 @@ const HOLD_MS = 150
 
 beforeAll(async () => {
   const config = await buildConfig({
-    collections: [],
+    collections: [staffUsers],
     db: testDatabaseAdapter({ name: 'refund-concurrent-split' }),
     email: testEmailAdapter,
     graphQL: { disable: true },
     plugins: [
       billingPlugin({
-        collections: {
+        collections: withStaffWrites({
           refunds: {
             extend: (collection) => ({
               ...collection,
@@ -52,7 +53,7 @@ beforeAll(async () => {
               },
             }),
           },
-        },
+        }),
         providers: [testProvider({ defaultDelay: 0, enabled: true })],
       }),
     ],

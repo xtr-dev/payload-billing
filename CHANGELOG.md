@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.17.1](https://github.com/xtr-dev/payload-billing/compare/v0.17.0...v0.17.1) - 2026-12-15
+
+### Features
+- add the /pdfmake entry so Next.js standalone builds ship pdfmake ([#221](https://github.com/xtr-dev/payload-billing/issues/221)) ([4676ea5](https://github.com/xtr-dev/payload-billing/commit/4676ea52223f25dc48d96d15cd3098f1e974eeeb))
+
 ## [0.17.0](https://github.com/xtr-dev/payload-billing/compare/v0.16.0...v0.17.0) - 2026-12-15
 
 ### Breaking

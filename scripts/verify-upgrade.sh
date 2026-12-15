@@ -280,6 +280,19 @@ if (process.argv[2] === 'seed') {
   const oldRefund = (await payload.find({ collection: 'refunds', where: { providerId: { equals: 're_old_1' } } })).docs[0]
   assert.equal(oldRefund.amount, 1000)
   assert.equal(oldRefund.taxAmount ?? null, null)
+
+  // A payment from before the upgrade has no link counter: the column the migration added is
+  // empty for it. The plugin reads that as 0. Its invoice takes the payment off and records
+  // it again, which the plugin's statements decide by that counter and add to.
+  const old = await payload.findByID({ id: payment.id, collection: 'payments', depth: 0, showHiddenFields: true })
+  assert.equal(old.linkCounter ?? null, null, 'a payment of the previous version has a link counter')
+  assert.equal(old.invoice, invoices[2].id)
+  await payload.update({ id: invoices[2].id, collection: 'invoices', data: { payment: null } })
+  await payload.update({ id: invoices[2].id, collection: 'invoices', data: { payment: payment.id } })
+  const relinked = await payload.findByID({ id: payment.id, collection: 'payments', depth: 0, showHiddenFields: true })
+  assert.ok(relinked.linkCounter >= 1, 'linking a payment of the previous version did not count')
+  assert.equal(relinked.invoice, invoices[2].id)
+  assert.equal((await payload.findByID({ id: invoices[2].id, collection: 'invoices', depth: 0 })).payment, payment.id)
   console.log(`Verified ${invoices.length} existing invoices, ${numbers.length + 1} new ones and a refund with ${process.env.PLUGIN}`)
 } else {
   // An issued invoice with an empty or unreadable figure, with the lock on: the empty figure

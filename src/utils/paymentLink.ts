@@ -5,7 +5,7 @@ import { getTransactionID } from '@xtr-dev/payload-tx'
 import { sameDocument } from './leaveUnchangedOut'
 import { createContextLogger } from './logger'
 import { refusal } from './refusal'
-import { replaceRelationship, replaceTextWithMore } from './sequence'
+import { replaceCountedRelationship, replaceRelationship, replaceTextWithMore } from './sequence'
 import { hostDecides, refuseWhenStale } from './staleSave'
 import { isRetryableTransactionError, LOST_TO_ANOTHER_REQUEST } from './transientError'
 
@@ -42,27 +42,38 @@ import { isRetryableTransactionError, LOST_TO_ANOTHER_REQUEST } from './transien
  *
  * Two requests at the same moment are told apart by the database, not by what each of them
  * read: every change of `payment.invoice` is one statement that only applies while the payment
- * still points where the request found it and has not been written since
- * ({@link replaceRelationship}). Of two invoices that reach for one payment, one gets it and
- * the other is answered 409. That holds with and without transactions.
+ * still points where the request found it ({@link replaceCountedRelationship}). Of two
+ * invoices that reach for one payment, one gets it and the other is answered 409. That holds
+ * with and without transactions.
  *
  * The host's takeover needs more than that, because the question it depends on (does the
  * other invoice record the payment?) is answered by the invoices, while the payment is what
  * gets written. An invoice the payment already points at can start to record it between the
  * takeover's look at the invoices and its write, without `payment.invoice` changing at all.
- * So both sides mark the payment itself, with a statement that gives it an `updatedAt` later
- * than any it had, and each side orders its steps around its mark:
+ * So both sides mark the payment itself, and each side orders its steps around its mark.
  *
- * - The takeover marks the payment first, asks the invoices after that, and moves the payment
- *   with a statement that only applies while its mark is still the payment's `updatedAt`.
+ * The mark is the payment's `linkCounter` ({@link LINK_COUNTER}): a number that the
+ * statements of this file add one to, inside the database, and that nothing else writes. It
+ * is not the payment's `updatedAt`, which every ordinary save of the payment sets to the
+ * clock of the server that runs it: a save from a server whose clock is behind, or within the
+ * same millisecond, can store a time a second time, and a mark that can come back is no mark.
+ * The counter cannot come back. The statements only ever add to it, and the field's own hook
+ * takes it out of every document that is saved, so a save of the whole document (the admin
+ * panel's form, a restored version, the host's code sending back what it read) leaves the
+ * stored number alone.
+ *
+ * - The takeover marks the payment first (the statement returns the number it stored), asks
+ *   the invoices after that, and moves the payment with a statement that only applies while
+ *   the counter still is that number.
  * - An invoice that starts to record a payment is stored first and marks the payment after
  *   that, with a statement that only applies while the payment points at the invoice.
  *
  * A takeover that marked the payment after the invoice did finds the invoice recording it
- * and is refused. One that marked it before finds its mark replaced when it comes to move
- * the payment, or has moved the payment already, in which case the invoice's statement does
- * not apply and the invoice gives the payment up again. Either way the database has applied
- * the statements in one order, and one of the two requests has the payment.
+ * and is refused. One that marked it before finds another number when it comes to move the
+ * payment, or has moved the payment already, in which case the invoice's statement does not
+ * apply and the invoice gives the payment up again. Either way the database has applied the
+ * statements in one order, and one of the two requests has the payment. Nothing an ordinary
+ * save of the payment does changes that order or either outcome.
  *
  * The invoice and the payment are two documents, so the rule also depends on both writes
  * sharing one fate. A request can lose its database transaction halfway: MongoDB ends a
@@ -130,10 +141,10 @@ const readingKey = (invoice: number | string, paymentId: number | string): strin
 
 /**
  * The same reading, handed to the payment's own update that writes the link, with the
- * `updatedAt` the invoice's operation gave the payment as its mark: the update's hooks write
- * the link only while the payment still points there and still carries that mark.
+ * number the invoice's operation left in the payment's counter as its mark: the update's hooks
+ * write the link only while the payment still points there and still carries that mark.
  */
-const expectedPointingAt = new WeakMap<PayloadRequest, Map<string, { invoice: null | number | string; mark: string }>>()
+const expectedPointingAt = new WeakMap<PayloadRequest, Map<string, { invoice: null | number | string; mark: number }>>()
 
 /** Per request and payment: the last invoice that is writing itself into the payment, see `linkInTurn`. */
 const linkTurns = new WeakMap<PayloadRequest, Map<string, Promise<void>>>()
@@ -152,17 +163,27 @@ const givenInRequest = new WeakMap<PayloadRequest, Map<string, { invoice: number
  */
 const linkedByUpdate = new WeakMap<PayloadRequest, Map<string, { payment: number | string; transaction: number | string | undefined }>>()
 
-/** How often an invoice tries to mark its payment while other requests keep writing that payment, see `markRecorded`. */
-const MARK_ATTEMPTS = 5
+/**
+ * Name of the hidden number field on payments that counts the statements of this file that
+ * wrote the payment's link. A payment from before the field exists has no value there, which
+ * counts as 0.
+ */
+export const LINK_COUNTER = 'linkCounter'
 
-/** An `updatedAt` for a payment that is later than the one it was read with, and not earlier than now. */
-const laterThan = (read: number): string => new Date(Number.isNaN(read) ? Date.now() : Math.max(Date.now(), read + 1)).toISOString()
+/**
+ * `beforeChange` hook of the payment field {@link LINK_COUNTER}: takes the field out of every
+ * document that is created or saved, so that Payload's own write never stores it. Payload
+ * writes every field of a document on an update, the ones the caller did not send with the
+ * values it read. For this field that would put back the number of a moment ago, over what a
+ * statement of another request stored in between.
+ */
+export const keepLinkCounterOutOfDocuments: FieldHook = ({ siblingData }) => {
+  delete (siblingData as Record<string, unknown>)[LINK_COUNTER]
+  return undefined
+}
 
 /** Per request and payment: the transaction a new invoice was about to be stored in, see `linkNewInvoice`. */
 const createdIn = new WeakMap<PayloadRequest, Map<string, number | string | undefined>>()
-
-/** The payments a request is storing right now, see {@link PaymentLinks.whileStoring}. */
-const beingStored = new WeakMap<PayloadRequest, Set<string>>()
 
 const notes = <T>(map: WeakMap<PayloadRequest, Map<string, T>>, req: PayloadRequest): Map<string, T> => {
   const noted = map.get(req) ?? new Map<string, T>()
@@ -213,13 +234,6 @@ interface PaymentLinks {
    * out: makes a change of the field the one conditional statement described above.
    */
   paymentPointsElsewhere: FieldHook
-  /**
-   * Runs `work` for a payment this request has just stored. An invoice that is settled inside
-   * it finds the payment pointing at it already, and does not write the payment a second time:
-   * the answer of the payment's own save would otherwise carry an `updatedAt` that is no
-   * longer the stored one.
-   */
-  whileStoring: <T>(req: PayloadRequest, paymentId: number | string, work: () => Promise<T>) => Promise<T>
 }
 
 /** The hooks that keep a payment with one invoice, for the two collections of a plugin instance. */
@@ -394,25 +408,18 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
       throw linkedAtTheSameMoment('payment')
     }
 
-    // The payment already points at this invoice and this request is storing the payment
-    // itself: nothing is to be moved, and the invoice marks the payment once it is stored
-    // (see `markRecorded`). The payment is only held here, without a new `updatedAt`.
     const pointsHere = expected !== null && sameDocument(expected, invoiceId)
-    const storing = pointsHere && beingStored.get(req)?.has(String(paymentId)) === true
-    const read = moment(payment.updatedAt)
-    // The mark: later than the `updatedAt` just read, and only written while the payment
-    // still has that one, so no two requests ever store the same mark.
-    const mark = laterThan(read)
-    const held = await replaceRelationship(req, {
+    // The mark: the number this statement leaves in the payment's counter. With a
+    // transaction the payment is this request's from here on as well.
+    const mark = await replaceCountedRelationship(req, {
       id: paymentId,
       collection: paymentsSlug,
+      counter: LINK_COUNTER,
       expected,
       field: 'invoice',
-      ...(Number.isNaN(read) ? {} : { unchangedSince: new Date(read).toISOString() }),
-      ...(storing ? {} : { updatedAt: mark }),
       value: expected,
     })
-    if (!held) {
+    if (mark === null) {
       throw linkedAtTheSameMoment('payment')
     }
     if (pointsHere) {
@@ -423,7 +430,7 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     // with. That invoice did not record the payment when this operation first looked. It is
     // asked again now that the payment carries this request's mark: an invoice that started
     // to record the payment before the mark is found here, and one that starts after it
-    // replaces the mark, which the move below then does not find.
+    // adds to the counter, which the move below then finds changed.
     if (expected !== null && (await recordedElsewhere(req, paymentId, invoiceId))) {
       throw anotherInvoices()
     }
@@ -489,45 +496,32 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
 
   /**
    * Marks a payment as recorded by `invoiceId`, which is stored with the payment by now: one
-   * statement that gives the payment a later `updatedAt` and only applies while the payment
-   * points at the invoice. Tells whether it did.
+   * statement that adds to the payment's counter and only applies while the payment points at
+   * the invoice. Tells whether it did.
    *
    * This is the invoice's half of what keeps the host's takeover of a payment apart from an
    * invoice that starts to record it (see the top of this file). The statement runs with the
    * request as it is now: inside the transaction that holds the link it finds the link, and
    * after that transaction was taken off the request it finds what is stored without it,
    * which is where the invoice's own write has gone as well.
-   *
-   * The statement also compares the `updatedAt` it read, so that the new one is later than
-   * the stored one whatever the clock says. Another request that wrote the payment in between
-   * (a takeover that marked it and was then refused, the provider's report) makes it miss,
-   * and it is tried again from a new read as long as the payment points at the invoice.
    */
   const markRecorded = async (req: PayloadRequest, paymentId: number | string, invoiceId: number | string): Promise<boolean> => {
-    for (let attempt = 0; attempt < MARK_ATTEMPTS; attempt += 1) {
-      const payment = await readPayment(req, paymentId)
-      if (!payment || !sameDocument(idOf(payment.invoice), invoiceId)) {
-        return false
-      }
-      const read = moment(payment.updatedAt)
-      const marked = await replaceRelationship(req, {
-        id: paymentId,
-        collection: paymentsSlug,
-        expected: invoiceId,
-        field: 'invoice',
-        ...(Number.isNaN(read) ? {} : { unchangedSince: new Date(read).toISOString() }),
-        updatedAt: laterThan(read),
-        value: invoiceId,
-      })
-      if (marked) {
-        const given = givenInRequest.get(req)?.get(String(paymentId))
-        if (given && sameDocument(given.invoice, invoiceId)) {
-          given.stored = true
-        }
-        return true
-      }
+    const mark = await replaceCountedRelationship(req, {
+      id: paymentId,
+      collection: paymentsSlug,
+      counter: LINK_COUNTER,
+      expected: invoiceId,
+      field: 'invoice',
+      value: invoiceId,
+    })
+    if (mark === null) {
+      return false
     }
-    return false
+    const given = givenInRequest.get(req)?.get(String(paymentId))
+    if (given && sameDocument(given.invoice, invoiceId)) {
+      given.stored = true
+    }
+    return true
   }
 
   /**
@@ -715,41 +709,33 @@ export const paymentLinks = ({ invoicesSlug, paymentsSlug }: { invoicesSlug: str
     if (expectation && !sameDocument(expectation.invoice, pointsAt)) {
       throw linkedAtTheSameMoment('payment')
     }
-    // An invoice's operation moves the payment only while the payment carries the mark that
-    // operation gave it. Any other change compares the `updatedAt` this update read.
-    const unchangedSince = expectation ? moment(expectation.mark) : moment(stored.updatedAt)
-    const moved = await replaceRelationship(req, {
-      id: paymentId,
-      collection: paymentsSlug,
-      expected: pointsAt,
-      field: 'invoice',
-      // A payment without a readable `updatedAt` (a MongoDB document whose field was removed
-      // by hand) is compared by where it points only.
-      ...(Number.isNaN(unchangedSince) ? {} : { unchangedSince: new Date(unchangedSince).toISOString() }),
-      value: idOf(sent),
-    })
+    // An invoice's operation moves the payment only while the counter still is the number
+    // that operation left there. Any other change of the field applies while the counter and
+    // the `updatedAt` are the ones this update read: an invoice that started to record the
+    // payment since has added to the counter, and a save of the payment since has moved
+    // its `updatedAt`.
+    const readCounter = Number(stored[LINK_COUNTER] ?? 0)
+    const unchangedSince = moment(stored.updatedAt)
+    const moved =
+      (await replaceCountedRelationship(req, {
+        id: paymentId,
+        collection: paymentsSlug,
+        counter: LINK_COUNTER,
+        counterIs: expectation ? expectation.mark : Number.isFinite(readCounter) ? readCounter : 0,
+        expected: pointsAt,
+        field: 'invoice',
+        // A payment without a readable `updatedAt` (a MongoDB document whose field was
+        // removed by hand) is compared by where it points and by its counter only.
+        ...(expectation || Number.isNaN(unchangedSince) ? {} : { unchangedSince: new Date(unchangedSince).toISOString() }),
+        value: idOf(sent),
+      })) !== null
     if (!moved) {
       throw linkedAtTheSameMoment(expectation ? 'payment' : 'invoice')
     }
     return undefined
   }
 
-  const whileStoring: PaymentLinks['whileStoring'] = async (req, paymentId, work) => {
-    const storing = beingStored.get(req) ?? new Set<string>()
-    beingStored.set(req, storing)
-    const key = String(paymentId)
-    const nested = storing.has(key)
-    storing.add(key)
-    try {
-      return await work()
-    } finally {
-      if (!nested) {
-        storing.delete(key)
-      }
-    }
-  }
-
   const linking: PaymentLinks['linking'] = (req, paymentId) => expectedPointingAt.get(req)?.has(String(paymentId)) === true
 
-  return { confirmLinkedPayment, linking, invoiceLinksPayment, invoiceMayRecordPayment, linkNewInvoice, paymentKeepsRecordingInvoice, paymentPointsElsewhere, whileStoring }
+  return { confirmLinkedPayment, linking, invoiceLinksPayment, invoiceMayRecordPayment, linkNewInvoice, paymentKeepsRecordingInvoice, paymentPointsElsewhere }
 }

@@ -71,9 +71,9 @@ What you have to do:
    Without the migration the plugin's collections do not work on Postgres and SQLite. Creating
    an invoice fails with the database's error about the missing `billing_sequences` table, and
    every read of invoices fails on the missing columns, the list in the admin panel included.
-   Reads of payments fail as well when they include the linked invoice (the default depth
-   does), and reads of refunds fail on the missing `refunds_tax_breakdown` table of the tax
-   migration below.
+   Reads of payments fail as well, on the missing `link_counter` column of the same
+   migration, and reads of refunds fail on the missing `refunds_tax_breakdown` table of the
+   tax migration below.
 
    On SQLite in development, the second start after the upgrade can fail once with
    `index payload_locked_documents_rels_order_idx already exists`. Payload 3.96.0 does this on
@@ -307,7 +307,9 @@ has the details. What you see of it:
 
 - **Giving an invoice a `payment` writes the invoice into that payment**, on an update as
   well as on a create, through the payment's own update (your hooks on payments run, and its
-  `updatedAt` moves). A payment that another invoice records is refused with a 400.
+  `updatedAt` moves). A payment that already points at the invoice is not updated: no hook
+  runs and its `updatedAt` stays. A payment that another invoice records is refused with a
+  400.
 - **For a caller of the API, a payment that points at another invoice** is refused as
   `invoice.payment` also when that invoice does not record it: empty `invoice` on the payment
   first. Your own code, and a call with `context: { billingAllowStatusBack: true }`, takes
@@ -319,8 +321,18 @@ has the details. What you see of it:
   payment, as an invoice marked paid by hand is.
 - **Two requests that link one payment at the same moment**: one succeeds, the other gets a
   409 (or a 503 on a MongoDB replica set). That includes your own code taking a payment over
-  from an invoice at the moment that invoice starts to record it: your code is refused, or
-  the invoice's update is answered 409 and its payment is taken off it again.
+  from an invoice at the moment that invoice starts to record it: your code is refused (400
+  or 409), or the invoice's update is refused (400, or 409 with its payment taken off it
+  again). The table under
+  [One payment, one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#one-payment-one-invoice)
+  lists which answer belongs to which case.
+- **Payments have a new hidden field, `linkCounter`**, which is what the database decides
+  those cases by. The plugin's own statements add to it; a value for it in a document that is
+  created or saved is ignored. It is a new column on Postgres and SQLite (`link_counter` of
+  `payments`), which the migration of
+  [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema)
+  adds, and it shows in your generated types as `linkCounter?: number | null`. Payments from
+  before the upgrade have no value there, which counts as 0; nothing has to be filled in.
 - **A new invoice whose payment cannot be linked is not stored**, whatever the reason: the
   payment went to another invoice at the same moment, or the payment's update failed (a hook
   of yours on payments that throws). 0.16.0 logged the failed update and stored the invoice.
@@ -345,11 +357,8 @@ What to change:
 - **Code that empties `payment.invoice` to stop a provider's report from marking a reopened
   invoice paid again** empties `payment` on the invoice first.
 - **Code that reads a payment after linking an invoice to it** finds a later `updatedAt` on
-  the payment. A client that saves the payment afterwards sends the `updatedAt` it reads then.
-  The `updatedAt` also moves when the payment already pointed at the invoice, and when a
-  payment that succeeds marks its invoice paid. The answer of the payment's own save carries
-  the `updatedAt` that is stored in the end. The `doc` that an `afterChange` hook of yours on
-  payments gets can hold an earlier one; a hook that needs the stored value reads the payment.
+  the payment when the link pointed the payment at another invoice than before. A client
+  that saves the payment afterwards sends the `updatedAt` it reads then.
 
 **Documents from before the upgrade.** An invoice that 0.16.0 marked paid by an update with
 a payment records a payment that does not point back at it, and two invoices may record the
@@ -440,10 +449,12 @@ What you have to do:
    | `invoices` | columns `prices_include_tax`, `tax_overridden`, `customer_notes` |
    | `invoices_tax_breakdown` | new table, the rows of `taxBreakdown` |
    | `refunds` | column `tax_amount` |
+   | `payments` | column `link_counter`, see [a payment is the payment of one invoice](#breaking-a-payment-is-the-payment-of-one-invoice) |
    | `refunds_tax_breakdown` | new table |
 
    No existing column changes: the migration only adds tables and columns, and `tax_amount` of
-   `invoices` keeps its default of 0. On MongoDB there is nothing to run.
+   `invoices` keeps its default of 0. The new `link_counter` of `payments` is empty for the
+   payments that exist, which the plugin reads as 0. On MongoDB there is nothing to run.
 
    These steps, together with the ones for the invoice numbers above, were run on a database
    that 0.16.0 had created and filled: SQLite and Postgres with `payload migrate:create` and

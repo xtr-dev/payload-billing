@@ -244,3 +244,11 @@ up to ten times within about three seconds, also when it collides with a save of
 after that the webhook is answered with an error and the provider delivers the event again.
 Your own `payload.update` of a payment or refund is not retried: repeat the request. Over REST
 such a request on a payment is answered with a 503 that says so.
+
+Through the Local API the error depends on which write lost. A write of the plugin's own (the
+link between a payment and its invoice) fails with a 503. A save that Payload itself writes,
+such as your `payload.update` of a payment's `description` while another request links that
+payment, fails with MongoDB's own error: it has no `status`, its message starts with "Write
+conflict", and `error.hasErrorLabel('TransientTransactionError')` is true. The plugin cannot
+replace that error, because it is thrown by Payload's write after the plugin's hooks have run.
+Nothing of the request is stored in either case.

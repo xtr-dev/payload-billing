@@ -947,6 +947,107 @@ export async function replaceRelationship(
   return (result?.rows?.length ?? 0) === 1
 }
 
+interface ReplaceCountedRelationshipArgs {
+  /** Slug of the collection that holds the document. */
+  collection: string
+  /** Name of a top-level number field that this function adds one to with every write. */
+  counter: string
+  /** The number the counter must still hold for the write to happen. Left out, it is not compared. */
+  counterIs?: number
+  /** The id the relationship must still hold for the write to happen, `null` for an empty one. */
+  expected: null | number | string
+  /** Name of a top-level relationship field that points into one collection. */
+  field: string
+  /** The document's id, in the type the collection uses. */
+  id: number | string
+  /** The `updatedAt` the document must still have for the write to happen (ISO text). Left out, it is not compared. */
+  unchangedSince?: string
+  /** The id to store, `null` to empty the relationship. */
+  value: null | number | string
+}
+
+/**
+ * {@link replaceRelationship} for a relationship that is guarded by a counter: one statement
+ * that stores the relationship and adds one to the counter, and only applies while the
+ * relationship still holds `expected` (and, when asked, while the counter still holds
+ * `counterIs`). Returns the number the counter holds after the write, or `null` when the
+ * statement did not apply. `updatedAt` is not written.
+ *
+ * The addition happens inside the database (`counter = counter + 1`), not from a value the
+ * caller read, so every statement that applies leaves a number that the document never held
+ * before, whatever else is written to the document in the meantime and whatever the clock
+ * of the server says. A caller that keeps the number it got back can later ask for a write
+ * that only applies while nobody has gone through this function for the same document since.
+ *
+ * A document from before the counter existed has no value there (`NULL` in SQL, no field on
+ * MongoDB). That counts as 0, for the comparison and for the addition.
+ *
+ * On MongoDB the statement always writes, also when the relationship keeps its value, so
+ * inside a transaction it ends any other transaction that writes the document.
+ */
+export async function replaceCountedRelationship(
+  req: PayloadRequest,
+  { id, collection, counter, counterIs, expected, field, unchangedSince, value }: ReplaceCountedRelationshipArgs,
+): Promise<null | number> {
+  const { payload } = req
+  const session = await getTransactionSession<{ db?: unknown }>(payload, req)
+  if (isMongo(payload)) {
+    const model = internals(payload).collections?.[collection] as
+      | { findOneAndUpdate?: (filter: unknown, update: unknown, options: unknown) => Promise<null | Record<string, unknown>> }
+      | undefined
+    if (typeof model?.findOneAndUpdate !== 'function') {
+      throw new Error(`Cannot write "${field}" of collection "${collection}": its Mongoose model was not found`)
+    }
+    try {
+      // Mongoose turns the ids and the dates into the types the collection stores them in. A
+      // filter on `null` also matches a document that does not have the field at all, and
+      // `$inc` starts from 0 for a document without the counter.
+      const stored = await model.findOneAndUpdate(
+        {
+          _id: id,
+          [field]: expected,
+          ...(counterIs === undefined ? {} : { [counter]: counterIs === 0 ? { $in: [0, null] } : counterIs }),
+          ...(unchangedSince === undefined ? {} : { updatedAt: new Date(unchangedSince) }),
+        },
+        { $inc: { [counter]: 1 }, $set: { [field]: value } },
+        { lean: true, new: true, projection: { [counter]: 1 }, ...(session ? { session } : {}), timestamps: false },
+      )
+      return stored ? Number(stored[counter]) : null
+    } catch (error) {
+      if (isMongoRetryable(error)) {
+        throw Object.assign(refusal('Another request changed this document at the same moment. Try again.', { status: 503 }), {
+          [LOST_TO_ANOTHER_REQUEST]: true,
+        })
+      }
+      throw error
+    }
+  }
+  const column = `${toSnakeCase(field)}_id`
+  const counterColumn = toSnakeCase(counter)
+  const table = resolveSqlTable(payload, toSnakeCase(collection), ['id', column, counterColumn, 'updated_at'])
+  const db = internals(payload)
+  if (!table || typeof db.execute !== 'function') {
+    throw new Error(`Cannot write "${field}" of collection "${collection}": its table was not found on this database adapter`)
+  }
+  const conditions = [
+    `"id" = ${sqlIdLiteral(payload, id)}`,
+    expected === null ? `"${column}" IS NULL` : `"${column}" = ${sqlIdLiteral(payload, expected)}`,
+    ...(counterIs === undefined ? [] : [`COALESCE("${counterColumn}", 0) = ${String(Math.trunc(counterIs))}`]),
+    ...(unchangedSince === undefined ? [] : [`"updated_at" = ${sqlLiteral(payload, new Date(unchangedSince))}`]),
+  ]
+  const result = await withLockWaitLimit(payload, session, 'this document', () =>
+    db.execute!({
+      db: session,
+      drizzle: db.drizzle,
+      raw:
+        `UPDATE ${table} SET "${column}" = ${value === null ? 'NULL' : sqlIdLiteral(payload, value)}, ` +
+        `"${counterColumn}" = COALESCE("${counterColumn}", 0) + 1 WHERE ${conditions.join(' AND ')} RETURNING "${counterColumn}" AS "counter"`,
+    }),
+  )
+  const row = result?.rows?.[0] as { counter?: unknown } | undefined
+  return row ? Number(row.counter) : null
+}
+
 interface WriteDocumentFieldsArgs {
   /** Slug of the collection that holds the document. */
   collection: string

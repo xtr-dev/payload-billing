@@ -26,6 +26,7 @@ units for currencies without decimals such as JPY.
 | `providerData` | The provider's last response, with the payment's return token replaced by the text `{returnToken}` wherever the response repeats it. For Stripe it is the PaymentIntent without its `client_secret`, and with only the `type` of its `next_action`. Read-only in the admin panel |
 | `refunds` | The payment's refunds, read from the refunds collection. See [Read a payment's refunds](./payments.md#read-a-payments-refunds) |
 | `version` | A counter the plugin raises on every update and uses to detect two provider updates arriving at once. Not related to Payload's document versions. Leave it out of your own updates |
+| `linkCounter` | Hidden. A counter the plugin's own statements raise when they write the link between the payment and its invoice, see [One payment, one invoice](./payments.md#one-payment-one-invoice). Not shown by the API or the admin panel, and a value sent for it is ignored |
 
 ### Invoices
 

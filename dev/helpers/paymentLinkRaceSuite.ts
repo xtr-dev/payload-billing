@@ -16,7 +16,7 @@ import type { CollectionConfig, Payload } from 'payload'
 
 import { testAdapterName, testDatabaseAdapter } from '@xtr-dev/payload-tx/testing'
 import { buildConfig, getPayload } from 'payload'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import type { RestResponse } from './restClient'
 
@@ -43,6 +43,8 @@ const LOSE_PAYMENT_TO_RIVAL = 'host: give the payment to another invoice first'
 const REFUSE_INVOICE = 'host: this payment takes no invoice'
 /** Value of the payment field `description` that makes a hook of the host end the transaction after the payment is written. */
 const END_TRANSACTION_AFTER_PAYMENT = 'host: end the transaction after this payment is written'
+/** Value of the payment field `description` of an ordinary save of a payment: a note, nothing about its invoice. */
+const ORDINARY_SAVE = 'host: an ordinary save of this payment'
 /** How long the host's slow hook holds an invoice between its validation and its write, in milliseconds. */
 const SLOW_HOOK_MS = 150
 
@@ -154,12 +156,51 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
       },
     })
 
-    /** A hook of the host on payments that throws when such a payment is pointed at an invoice. */
+    /**
+     * A place where a hook of the host holds an update of a payment until the test lets it
+     * go on, which puts the requests of a test in an order that otherwise takes luck.
+     */
+    type Gate = { arrived: Promise<void>; open: () => void }
+    const gates = new Map<string, { arrive: () => void; opened: Promise<void> }>()
+    const gate = (key: string): Gate => {
+      let arrive = () => {}
+      let open = () => {}
+      const arrived = new Promise<void>((resolve) => {
+        arrive = resolve
+      })
+      const opened = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      gates.set(key, { arrive, opened })
+      return { arrived, open }
+    }
+    const passGate = async (key: string): Promise<void> => {
+      const held = gates.get(key)
+      if (held) {
+        gates.delete(key)
+        held.arrive()
+        await held.opened
+      }
+    }
+    /** Payments whose update a hook of the host holds for a moment when it changes the invoice: a call to another system. */
+    const slowMoves = new Set<string>()
+
+    /**
+     * Hooks of the host on payments: one that throws when such a payment is pointed at an
+     * invoice, one that ends the transaction, and the gates above. The gates stand before the
+     * plugin's own hooks, as the hooks of a host do that are added in front.
+     */
     const hostPaymentHooks = (collection: CollectionConfig): CollectionConfig => ({
       ...collection,
       hooks: {
         ...collection.hooks,
         afterChange: [
+          async ({ doc, operation }) => {
+            if (operation === 'update' && doc.description === ORDINARY_SAVE) {
+              await passGate(`stored:${String(doc.id)}`)
+            }
+            return doc
+          },
           ...(collection.hooks?.afterChange ?? []),
           async ({ doc, operation, req }) => {
             if (operation === 'update' && doc.description === END_TRANSACTION_AFTER_PAYMENT) {
@@ -172,12 +213,29 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
         ],
         beforeChange: [
           ...(collection.hooks?.beforeChange ?? []),
-          ({ data, originalDoc }) => {
+          async ({ data, originalDoc }) => {
             if (originalDoc?.description === REFUSE_INVOICE && data.invoice) {
               throw new Error('The host refuses this payment an invoice')
             }
+            if (originalDoc && slowMoves.has(String(originalDoc.id)) && data.invoice !== undefined && String(data.invoice) !== String(originalDoc.invoice)) {
+              await wait(25)
+            }
             return data
           },
+        ],
+        beforeValidate: [
+          async ({ data, operation, originalDoc }) => {
+            if (operation === 'update' && originalDoc && data) {
+              if (data.description === ORDINARY_SAVE) {
+                await passGate(`read:${String(originalDoc.id)}`)
+              }
+              if (data.invoice !== undefined && data.invoice !== null) {
+                await passGate(`move:${String(originalDoc.id)}:${String(data.invoice)}`)
+              }
+            }
+            return data
+          },
+          ...(collection.hooks?.beforeValidate ?? []),
         ],
       },
     })
@@ -473,6 +531,207 @@ export const describePaymentLinkRaces = (mode: 'other' | 'usual') => {
           console.info(`takeover against settlement (${slowSide ?? 'no delay'}), ${rounds} rounds:`, JSON.stringify(outcomes))
         },
       )
+    })
+
+    // What decides between a takeover and the invoice that starts to record the payment must
+    // be something that only those two write. An ordinary save of the payment (a note from
+    // the admin panel, the provider's report, the host's code) writes the whole document with
+    // the time of the server that runs it, at any moment, and must not be able to put back
+    // what the takeover is waiting to find.
+    describe('an ordinary save of the payment while the host takes it over and its invoice records it', () => {
+      const outcome = async (request: Promise<unknown>): Promise<string> =>
+        request.then(
+          () => 'ok',
+          (error: { status?: number }) => String(error.status ?? 'error'),
+        )
+
+      const within = <T>(what: string, request: Promise<T>): Promise<T> =>
+        Promise.race([
+          request,
+          wait(20_000).then(() => {
+            throw new Error(`${what} did not happen within 20 seconds`)
+          }),
+        ])
+
+      const started = async () => {
+        const from = await openInvoice()
+        const to = await openInvoice()
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: 5000, currency: 'EUR', invoice: from.id, provider: 'test', status: 'pending' } as never,
+        })) as unknown as Doc
+        return { from, payment, to }
+      }
+
+      const ordinarySave = (payment: Doc) =>
+        outcome(payload.update({ id: payment.id, collection: 'payments', data: { description: ORDINARY_SAVE } as never }))
+
+      // The two tests below hold the takeover inside its move of the payment. With a
+      // transaction the payment is locked for the other requests by then, and they wait for
+      // the takeover instead of getting in between; the race after them covers those modes.
+      test.skipIf(transactions)('from a server whose clock is behind does not let both have the payment', async () => {
+        const { from, payment, to } = await started()
+
+        // The save has read the payment, before anything else happens to it.
+        const read = gate(`read:${String(payment.id)}`)
+        const saved = ordinarySave(payment)
+        await within('the read of the ordinary save', read.arrived)
+
+        // The takeover has marked the payment, has asked the invoices, and is about to move it.
+        const move = gate(`move:${String(payment.id)}:${String(to.id)}`)
+        const taken = outcome(payload.update({ id: to.id, collection: 'invoices', data: { payment: payment.id } as never }))
+        await within('the move of the takeover', move.arrived)
+        const whenMarked = (await readPayment(payment.id)).updatedAt as string
+
+        const recorded = await rest('PATCH', `/invoices/${from.id}?depth=0`, { payment: payment.id })
+
+        // The save is stored by a server whose clock shows the moment the takeover marked the payment.
+        vi.useFakeTimers({ now: new Date(whenMarked), toFake: ['Date'] })
+        try {
+          read.open()
+          await within('the ordinary save', saved)
+        } finally {
+          vi.useRealTimers()
+        }
+        move.open()
+        const takeover = await within('the takeover', taken)
+
+        const recording = await expectRuleHolds(payment.id, `recording ${recorded.status}, taking over ${takeover}`, [to.id])
+        expect(recorded.status).toBe(200)
+        expect(takeover).not.toBe('ok')
+        expect(recording).toBe(from.id)
+      })
+
+      test.skipIf(transactions)('in the same millisecond, held by a hook of the host after it is stored, does not let both have the payment', async () => {
+        const { from, payment, to } = await started()
+
+        // A clock that does not move on: every write of the test falls in one millisecond.
+        vi.useFakeTimers({ now: Date.now() + 2_000, toFake: ['Date'] })
+        let takeover: string
+        let recorded: RestResponse
+        try {
+          const move = gate(`move:${String(payment.id)}:${String(to.id)}`)
+          const taken = outcome(payload.update({ id: to.id, collection: 'invoices', data: { payment: payment.id } as never }))
+          await within('the move of the takeover', move.arrived)
+
+          recorded = await rest('PATCH', `/invoices/${from.id}?depth=0`, { payment: payment.id })
+
+          // The save is in the database, and a hook of the host that runs before the
+          // plugin's own holds it there.
+          const stored = gate(`stored:${String(payment.id)}`)
+          const saved = ordinarySave(payment)
+          await within('the write of the ordinary save', stored.arrived)
+
+          move.open()
+          takeover = await within('the takeover', taken)
+          stored.open()
+          await within('the ordinary save', saved)
+        } finally {
+          vi.useRealTimers()
+        }
+
+        const recording = await expectRuleHolds(payment.id, `recording ${recorded.status}, taking over ${takeover}`, [to.id])
+        expect(recorded.status).toBe(200)
+        expect(takeover).not.toBe('ok')
+        expect(recording).toBe(from.id)
+      })
+
+      test(`at the same moment on a clock that stands still, ${ROUNDS} rounds`, { timeout: 60_000 + ROUNDS * 3_000 }, async () => {
+        const outcomes: Record<string, number> = {}
+        for (let round = 0; round < ROUNDS; round += 1) {
+          const { from, payment, to } = await started()
+          slowMoves.add(String(payment.id))
+          vi.useFakeTimers({ now: Date.now() + 2_000, toFake: ['Date'] })
+          let answers: [string, string, string]
+          try {
+            answers = await within(
+              `round ${round}`,
+              Promise.all([
+                outcome(payload.update({ id: to.id, collection: 'invoices', data: { payment: payment.id } as never })),
+                wait(round % 3).then(async () => String((await rest('PATCH', `/invoices/${from.id}?depth=0`, { payment: payment.id })).status)),
+                wait(round % 5).then(() => ordinarySave(payment)),
+              ]),
+            )
+          } finally {
+            vi.useRealTimers()
+            slowMoves.clear()
+          }
+          const [takeover, recorded] = answers
+          const key = `recording ${recorded}, taking over ${takeover}`
+          const recording = await expectRuleHolds(payment.id, `round ${round}: ${key}`, [to.id])
+          if (takeover === 'ok') {
+            expect(recording, key).toBe(to.id)
+          }
+          if (recorded === '200') {
+            expect(recording, key).toBe(from.id)
+          }
+          outcomes[key] = (outcomes[key] ?? 0) + 1
+        }
+        console.info(`ordinary save against takeover and record, ${ROUNDS} rounds:`, JSON.stringify(outcomes))
+      })
+    })
+
+    // The counter that decides between a takeover and a recording invoice is only worth
+    // something while nothing but the plugin's own statements can write it.
+    describe('the counter of a payment\'s link', () => {
+      const counterOf = async (id: number | string): Promise<number> =>
+        Number(((await payload.findByID({ id, collection: 'payments', depth: 0, showHiddenFields: true })) as unknown as Doc).linkCounter ?? 0)
+
+      test('is not stored from a new payment, and is not shown by the API', async () => {
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: 5000, currency: 'EUR', linkCounter: 99, provider: 'test', status: 'pending' } as never,
+        })) as unknown as Doc
+        expect(await counterOf(payment.id)).toBe(0)
+
+        const posted = await rest('POST', '/payments?depth=0', { amount: 5000, currency: 'EUR', linkCounter: 99, provider: 'test', status: 'pending' })
+        expect(posted.status).toBe(201)
+        expect(posted.body.doc).not.toHaveProperty('linkCounter')
+        expect(await counterOf(posted.body.doc!.id as number | string)).toBe(0)
+      })
+
+      test('goes up with every link the plugin writes, and a save of the whole document as it was read before does not put it back', async () => {
+        const invoice = await openInvoice()
+        const payment = await newPayment()
+        const before = (await payload.findByID({ id: payment.id, collection: 'payments', depth: 0, showHiddenFields: true })) as unknown as Doc
+
+        await payload.update({ id: invoice.id, collection: 'invoices', data: { payment: payment.id } as never })
+        const linked = await counterOf(payment.id)
+        expect(linked).toBeGreaterThan(0)
+
+        // Every field as read before the link, the counter of then included, from the host's
+        // code, over REST, and with a number of the caller's own.
+        const { id: _id, createdAt: _createdAt, invoice: _invoice, updatedAt: _updatedAt, ...old } = before
+        await payload.update({ id: payment.id, collection: 'payments', data: { ...old, linkCounter: 0 } as never })
+        expect(await counterOf(payment.id)).toBe(linked)
+        const patched = await rest('PATCH', `/payments/${payment.id}?depth=0`, { description: 'a note', linkCounter: 0 })
+        expect(patched.status).toBe(200)
+        expect(await counterOf(payment.id)).toBe(linked)
+        await payload.update({ id: payment.id, collection: 'payments', data: { linkCounter: linked + 50 } as never })
+        expect(await counterOf(payment.id)).toBe(linked)
+
+        // The link is as it was, and the payment can still be taken off and given again.
+        expect(await expectRuleHolds(payment.id, 'after the saves')).toBe(invoice.id)
+        await payload.update({ id: invoice.id, collection: 'invoices', data: { payment: null } as never })
+        await payload.update({ id: invoice.id, collection: 'invoices', data: { payment: payment.id } as never })
+        expect(await counterOf(payment.id)).toBeGreaterThan(linked)
+      })
+
+      test('leaves the `updatedAt` of a payment alone when its invoice starts to record it', async () => {
+        const invoice = await openInvoice()
+        const payment = (await payload.create({
+          collection: 'payments',
+          data: { amount: 5000, currency: 'EUR', invoice: invoice.id, provider: 'test', status: 'pending' } as never,
+        })) as unknown as Doc
+
+        const recorded = await rest('PATCH', `/invoices/${invoice.id}?depth=0`, { payment: payment.id })
+        expect(recorded.status).toBe(200)
+        expect((await readPayment(payment.id)).updatedAt).toBe(payment.updatedAt)
+
+        // A form that was opened before still saves.
+        const saved = await rest('PATCH', `/payments/${payment.id}?depth=0`, { description: 'a note', updatedAt: payment.updatedAt })
+        expect(saved.status).toBe(200)
+      })
     })
 
     describe('a hook of the host on payments that ends the transaction while a new invoice is linked', () => {

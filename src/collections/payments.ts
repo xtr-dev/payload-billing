@@ -36,7 +36,7 @@ import { fillReturnToken, generateReturnToken } from '../utils/returnToken'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { leaveUnchangedOut, sameDocument, sameJson } from '../utils/leaveUnchangedOut'
 import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
-import { paymentLinks } from '../utils/paymentLink'
+import { keepLinkCounterOutOfDocuments, LINK_COUNTER, paymentLinks } from '../utils/paymentLink'
 import { claimByUniqueText } from '../utils/sequence'
 import { writeConflictAnswer } from '../utils/transientError'
 
@@ -463,6 +463,25 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       relationTo: invoicesSlug,
     },
     {
+      // Counts the plugin's own writes of the link between this payment and its invoice (see
+      // `paymentLinks`). Not part of what a payment says: it is hidden from the API and the
+      // admin panel, and no document that is created or saved ever stores it. Only the
+      // statements that link a payment add to it, inside the database. A payment from
+      // before the field existed has no value, which counts as 0.
+      name: LINK_COUNTER,
+      type: 'number',
+      admin: {
+        disableBulkEdit: true,
+        disableListColumn: true,
+        disableListFilter: true,
+        hidden: true,
+      },
+      hidden: true,
+      hooks: {
+        beforeChange: [keepLinkCounterOutOfDocuments],
+      },
+    },
+    {
       name: 'metadata',
       type: 'json',
       admin: {
@@ -672,9 +691,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
             // changes exactly when the payment's new status is committed.
             if (doc.invoice) {
               const invoiceId = typeof doc.invoice === 'object' ? doc.invoice.id : doc.invoice
-              // The invoice finds this payment pointing at it and stored by this request, and
-              // records it without writing the payment again (see `whileStoring`).
-              await links.whileStoring(req, doc.id, () => runHookSideEffect(req, async () => {
+              await runHookSideEffect(req, async () => {
                 // The payment is paid whether or not its invoice still exists: a deleted invoice
                 // leaves nothing to mark, and must not make the status update fail.
                 // Another request can change the invoice's status at this moment (a form that
@@ -732,7 +749,7 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
                 logger.error(
                   `Failed to update invoice status: ${error}. Payment ${doc.id} is stored as succeeded; its invoice ${invoiceId} ` +
                     'is settled when the provider reports the payment again (a redelivered webhook, syncPaymentFromProvider)',
-                )))
+                ))
             }
           }
         },

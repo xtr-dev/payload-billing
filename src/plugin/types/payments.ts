@@ -40,6 +40,11 @@ export interface Payment {
   returnToken?: string | null;
   invoice?: (Id | null) | Invoice;
   /**
+   * Internal to the plugin: counts its own writes of the link between the payment and its
+   * invoice. Hidden from the API, and never stored from a document that is created or saved.
+   */
+  linkCounter?: number | null;
+  /**
    * Additional metadata for the payment
    */
   metadata?:

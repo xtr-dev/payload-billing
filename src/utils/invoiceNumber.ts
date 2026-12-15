@@ -5,6 +5,7 @@ import type { Invoice } from '../plugin/types/index'
 
 import { getTransactionID } from '@xtr-dev/payload-tx'
 
+import { paddedNumbersInUse, withoutPadding } from './paddedNumbers'
 import { refusal } from './refusal'
 import { nextSequenceValue, raiseSequenceValue, runAfterRollback } from './sequence'
 
@@ -67,12 +68,22 @@ export const generateInvoiceNumber = (): string => {
  *
  * Invoices in the trash count (a host can turn on Payload's `trash` for the collection): they
  * keep their number, and the unique index on `number` covers them like any other invoice.
+ *
+ * A number that an invoice from 0.16.0 or before holds with white space around it counts as
+ * well (`"INV-2026-0007 "` for `INV-2026-0007`): the two print the same. `exceptId` names an
+ * invoice whose own padded number is not held against it, for an update that stores that
+ * invoice's number trimmed.
  */
 export const isInvoiceNumberTaken = async (
   req: PayloadRequest,
   invoicesSlug: string,
   number: string,
+  exceptId?: number | string,
 ): Promise<boolean> => {
+  const padded = (await paddedNumbersInUse(req.payload, invoicesSlug, { req })).get(withoutPadding(number))
+  if (padded?.some((id) => exceptId === undefined || id !== String(exceptId))) {
+    return true
+  }
   const { docs } = await req.payload.find({
     collection: invoicesSlug as never,
     depth: 0,
@@ -264,7 +275,8 @@ interface DrawInvoiceNumberArgs {
  * A number that a stored invoice already has is stepped over: the counter moves on and the next
  * one is tried. That is how an invoice created with an explicit number in the series' own
  * format stays out of the counter's way. The steps are stored with the invoice, so the next
- * create starts after them.
+ * create starts after them. Numbers are compared without white space around them, so a number
+ * that 0.16.0 stored as `"INV-2026-0007 "` is stepped over like `INV-2026-0007`.
  *
  * After {@link INVOICE_NUMBER_SKIP_LIMIT} steps or more the request is refused with a 409. Its
  * transaction is rolled back, and the counter with it (also the counter's creation, when this
@@ -333,8 +345,9 @@ export async function drawInvoiceNumber(
       where: { number: { in: ahead } },
     })
     const stored = new Set((docs as { number?: unknown }[]).map((doc) => doc.number))
+    const padded = await paddedNumbersInUse(payload, invoicesSlug, { req })
     let run = 0
-    while (run < ahead.length && stored.has(ahead[run])) {
+    while (run < ahead.length && (stored.has(ahead[run]) || padded.has(withoutPadding(ahead[run])))) {
       run += 1
     }
     inUse.push(number, ...ahead.slice(0, run))
@@ -353,16 +366,24 @@ export async function drawInvoiceNumber(
    */
   const keepSteps = async () => {
     try {
-      // Counted in parts: a database limits how many values one statement can carry.
+      // Looked up in parts: a database limits how many values one statement can carry. A
+      // number counts when an invoice holds it as it is or with white space around it.
+      const padded = await paddedNumbersInUse(payload, invoicesSlug, { fresh: true })
       let stored = 0
       for (let from = 0; from < inUse.length; from += SKIP_LOOKAHEAD_MAX) {
-        const { totalDocs } = await payload.count({
+        const part = inUse.slice(from, from + SKIP_LOOKAHEAD_MAX)
+        const { docs } = await payload.find({
           collection: invoicesSlug as never,
+          depth: 0,
+          limit: part.length,
           overrideAccess: true,
+          pagination: false,
+          select: { number: true } as never,
           trash: true,
-          where: { number: { in: inUse.slice(from, from + SKIP_LOOKAHEAD_MAX) } },
+          where: { number: { in: part } },
         })
-        stored += totalDocs
+        const exact = new Set((docs as { number?: unknown }[]).map((doc) => doc.number))
+        stored += part.filter((number) => exact.has(number) || padded.has(withoutPadding(number))).length
       }
       if (stored === inUse.length) {
         await raiseSequenceValue(payload, { collection: sequencesSlug, key, value: lastSequence })

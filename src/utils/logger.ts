@@ -3,21 +3,23 @@ import type { Payload } from 'payload'
 let pluginLogger: any = null
 
 /**
- * Get or create the plugin logger instance
- * Uses PAYLOAD_BILLING_LOG_LEVEL environment variable to configure log level
- * Defaults to 'info' if not set
+ * Get or create the plugin logger instance: a child of Payload's logger.
+ *
+ * Its level is the one of Payload's logger (the `logger` option of the Payload config), so a host that set its logging to `warn`
+ * gets no `info` lines from the plugin either. `PAYLOAD_BILLING_LOG_LEVEL` overrides that for
+ * the plugin's lines alone, in both directions: `debug` to see more of the plugin than of the
+ * rest, `error` to see less.
  */
 export function getPluginLogger(payload: Payload) {
   if (!pluginLogger && payload.logger) {
-    const logLevel = process.env.PAYLOAD_BILLING_LOG_LEVEL || 'info'
+    const override = process.env.PAYLOAD_BILLING_LOG_LEVEL
 
-    pluginLogger = payload.logger.child(
-      { plugin: '@xtr-dev/payload-billing' },
-      { level: logLevel }
-    )
+    // Without a level of its own a child logs at its parent's level.
+    pluginLogger = override
+      ? payload.logger.child({ plugin: '@xtr-dev/payload-billing' }, { level: override })
+      : payload.logger.child({ plugin: '@xtr-dev/payload-billing' })
 
-    // Log the configured log level on first initialization
-    pluginLogger.info(`Logger initialized with level: ${logLevel}`)
+    pluginLogger.info(`Logger initialized with level: ${String(pluginLogger.level)}`)
   }
 
   // Fallback to console if logger not available (shouldn't happen in normal operation)

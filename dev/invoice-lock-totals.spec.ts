@@ -353,7 +353,6 @@ describe("lockTotals: 'issued'", () => {
       currency: 'EUR',
       payment: payment.id,
       providerId: `re_lock_${payment.id}`,
-      status: 'succeeded',
     })
     expect(refund.status).toBe(201)
     expect(figures(await stored(issued.id)).amount).toBe(amount)

@@ -103,8 +103,8 @@ export default buildConfig({
 })
 CONFIG
 
-# Creates, copies and drops this run's Postgres databases. SQLite needs none of it: a database
-# is a file there.
+# Creates and drops this run's Postgres databases. SQLite needs none of it: a database is a
+# file there.
 cat > databases.mjs <<'DATABASES'
 import { sql } from '@payloadcms/db-postgres'
 import { drizzle } from '@payloadcms/db-postgres/drizzle/node-postgres'
@@ -114,8 +114,6 @@ const database = (name) => `"${process.env.DATABASE_PREFIX}_${name}"`
 const server = drizzle({ connection: process.env.DATABASE_URI })
 if (action === 'create') {
   await server.execute(sql.raw(`CREATE DATABASE ${database(names[0])}`))
-} else if (action === 'copy') {
-  await server.execute(sql.raw(`CREATE DATABASE ${database(names[1])} TEMPLATE ${database(names[0])}`))
 } else {
   for (const name of names) {
     await server.execute(sql.raw(`DROP DATABASE IF EXISTS ${database(name)} WITH (FORCE)`))
@@ -154,9 +152,14 @@ const figures = ({ amount, discountAmount, number, status, subtotal, taxAmount }
 })
 const allInvoices = async () => (await payload.find({ collection: 'invoices', limit: 100, sort: 'createdAt' })).docs
 // The invoices `seed` stores after the first six, by what the previous version left in them.
-const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, paddedNumber: 10, taxUnreadable: 8 }
+const LEGACY = { discountUnreadable: 9, emptyTaxA: 6, emptyTaxB: 7, paddedNumber: 10, paddedSeriesNumber: 11, taxUnreadable: 8 }
 // A number with a space behind it, outside of the series: the previous version stored it as sent.
 const PADDED_NUMBER = 'LEGACY-7 '
+// The same in the format of the new series: the counter has to step over it although the
+// database holds it as another value than the number the series would hand out.
+const PADDED_SERIES_NUMBER = 'INV-2026-0004 '
+// What `seed` stored, per database: the generated numbers differ between two seeded databases.
+const SEEDED_FILE = `seeded-${process.env.DATABASE_NAME}.json`
 
 /**
  * An update as a caller of the API makes it: a signed-in user, with access control. The
@@ -198,19 +201,21 @@ if (process.argv[2] === 'seed') {
   await payload.create({ collection: 'invoices', data: { ...base, items, status: 'open', taxAmount: Number.NaN } })
   await payload.create({ collection: 'invoices', data: { ...base, discountAmount: Number.NaN, items, status: 'open', taxAmount: 100 } })
   await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_NUMBER } })
+  await payload.create({ collection: 'invoices', data: { ...base, items, number: PADDED_SERIES_NUMBER } })
   await payload.create({ collection: 'users', data: { email: 'staff@example.com', password: 'upgrade-check-password' } })
   const seeded = (await allInvoices()).map(figures)
-  assert.equal(seeded.length, 11)
+  assert.equal(seeded.length, 12)
   assert.equal(seeded[LEGACY.paddedNumber].number, PADDED_NUMBER, 'the previous version did not store the number with its space')
+  assert.equal(seeded[LEGACY.paddedSeriesNumber].number, PADDED_SERIES_NUMBER, 'the previous version did not store the series number with its space')
   assert.deepEqual(
     [LEGACY.emptyTaxA, LEGACY.emptyTaxB, LEGACY.taxUnreadable, LEGACY.discountUnreadable].map((index) => [seeded[index].taxAmount, seeded[index].discountAmount]),
     [[null, 0], [null, null], ['NaN', 0], [100, 'NaN']],
     'the previous version did not store the empty and unreadable figures this check is about',
   )
-  await writeFile('seeded.json', JSON.stringify(seeded))
+  await writeFile(SEEDED_FILE, JSON.stringify(seeded))
   console.log(`Seeded ${seeded.length} invoices, a payment and a refund with ${process.env.PLUGIN}`)
 } else if (process.argv[2] === 'verify') {
-  const seeded = JSON.parse(await readFile('seeded.json', 'utf8'))
+  const seeded = JSON.parse(await readFile(SEEDED_FILE, 'utf8'))
   const invoices = await allInvoices()
   assert.deepEqual(invoices.map(figures), seeded, 'the stored figures of the existing invoices changed')
   for (const invoice of invoices) {
@@ -226,13 +231,15 @@ if (process.argv[2] === 'seed') {
   const saved = await payload.update({ id: invoices[1].id, collection: 'invoices', data: { notes: 'saved after the upgrade' } })
   assert.deepEqual(figures(saved), seeded[1])
 
-  // New invoices draw from the series and step over the two numbers that were there.
+  // New invoices draw from the series and step over the three numbers that were there, the
+  // one stored with a space behind it included. This runs before the repair migration has
+  // trimmed that number, and on the development copy, where it never runs.
   const year = new Date().getFullYear()
   const numbers = []
   for (let count = 0; count < 3; count += 1) {
     numbers.push((await payload.create({ collection: 'invoices', data: { ...base, items } })).number)
   }
-  const expected = year === 2026 ? ['INV-2026-0002', 'INV-2026-0004', 'INV-2026-0005'] : [1, 2, 3].map((n) => `INV-${year}-000${n}`)
+  const expected = year === 2026 ? ['INV-2026-0002', 'INV-2026-0005', 'INV-2026-0006'] : [1, 2, 3].map((n) => `INV-${year}-000${n}`)
   assert.deepEqual(numbers, expected)
 
   // The new columns take values: a line with a rate gets its tax and a breakdown row.
@@ -264,7 +271,7 @@ if (process.argv[2] === 'seed') {
   // through, before the repair step has run as well as after it. A real change is refused.
   assert.equal(process.env.LOCK_TOTALS, 'issued')
   const { repairUnreadableInvoiceFigures, trimInvoiceNumbers } = await import(path.resolve(process.env.PLUGIN, 'dist/index.js'))
-  const seeded = JSON.parse(await readFile('seeded.json', 'utf8'))
+  const seeded = JSON.parse(await readFile(SEEDED_FILE, 'utf8'))
   const invoices = await allInvoices()
   const markPaid = async (index) => {
     const { id } = invoices[index]
@@ -294,7 +301,7 @@ if (process.argv[2] === 'seed') {
     assert.equal(await repairUnreadableInvoiceFigures.check(payload), 3)
     // The invoice whose number has a space behind it can be saved by a user as it is, and
     // keeps that number until the trimming step has run.
-    assert.equal(await trimInvoiceNumbers.check(payload), 1)
+    assert.equal(await trimInvoiceNumbers.check(payload), 2)
     const noted = await asUser(invoices[LEGACY.paddedNumber].id, { notes: 'Saved with its old number' })
     assert.deepEqual([noted.notes, noted.number], ['Saved with its old number', PADDED_NUMBER])
   } else {
@@ -310,6 +317,9 @@ if (process.argv[2] === 'seed') {
     await markPaid(LEGACY.taxUnreadable)
     assert.equal(await trimInvoiceNumbers.check(payload), 0, 'the repair migration left a number with white space behind')
     assert.equal(invoices[LEGACY.paddedNumber].number, PADDED_NUMBER.trim())
+    assert.equal(invoices[LEGACY.paddedSeriesNumber].number, PADDED_SERIES_NUMBER.trim())
+    const numbers = (await payload.find({ collection: 'invoices', limit: 100 })).docs.map((invoice) => invoice.number)
+    assert.equal(new Set(numbers).size, numbers.length, 'two invoices share a number after the repair migration')
     assert.equal(invoices[LEGACY.paddedNumber].notes, 'Saved with its old number')
   }
   console.log(`Saved issued invoices of the previous version with lockTotals on (${process.argv[2]})`)
@@ -334,11 +344,21 @@ fi
 payload_cli migrate:create initial
 payload_cli migrate
 NODE_ENV=production node steps.mjs seed
-# A copy from before the upgrade, for the development mode check at the end.
+# A second database from before the upgrade, for the development mode check at the end. On
+# SQLite it is a copy of the file. On Postgres it is made and seeded the same way again and
+# not copied with `CREATE DATABASE ... TEMPLATE`: that statement fails while anything else is
+# connected to the source database, which an extension's background worker always is (the
+# TimescaleDB image, for one).
 if [ "$database_adapter" = postgres ]; then
-  node databases.mjs copy upgrade development
+  node databases.mjs create development
+  (
+    export DATABASE_NAME=development
+    payload_cli migrate
+    NODE_ENV=production node steps.mjs seed
+  )
 else
   cp upgrade.db development.db
+  cp seeded-upgrade.json seeded-development.json
 fi
 
 echo "== this build: the documented steps (payload migrate:create, payload migrate)"
@@ -411,10 +431,10 @@ if ! printf '%s\n' "$repair_output" | grep -q "Repaired 3 invoice(s)"; then
   echo "The repair migration did not report the three invoices it had to repair" >&2
   exit 1
 fi
-# The one invoice whose number the previous version stored with a space behind it.
-if ! printf '%s\n' "$repair_output" | grep -q "Trimmed the number of 1 invoice(s)"; then
+# The two invoices whose number the previous version stored with a space behind it.
+if ! printf '%s\n' "$repair_output" | grep -q "Trimmed the number of 2 invoice(s)"; then
   printf '%s\n' "$repair_output" >&2
-  echo "The repair migration did not report the one invoice number it had to trim" >&2
+  echo "The repair migration did not report the two invoice numbers it had to trim" >&2
   exit 1
 fi
 

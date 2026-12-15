@@ -129,6 +129,17 @@ async function sumRefunds(
 }
 
 /**
+ * What the refunds of a payment that went through add up to, in cents. Pass `req` from inside
+ * a hook, to read in that request's transaction.
+ */
+export const sumSucceededRefunds = (
+  payload: Payload,
+  pluginConfig: BillingPluginConfig,
+  id: Payment['id'],
+  req?: RequestOption,
+): Promise<number> => sumRefunds(payload, pluginConfig, id, ['succeeded'], undefined, req)
+
+/**
  * Early rejection when the refund cannot be issued: payment not refundable, a provider that
  * cannot issue refunds, wrong currency, or more than what is left after the refunds already
  * pending, processing or succeeded.

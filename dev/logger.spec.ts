@@ -70,8 +70,30 @@ describe('getPluginLogger / createContextLogger log level', () => {
 
     createContextLogger(payload, 'Payment Update').debug('Transactions not supported')
 
-    expect(childSpy).toHaveBeenCalledWith(PLUGIN_BINDINGS, { level: 'info' })
+    expect(childSpy).toHaveBeenCalledWith(PLUGIN_BINDINGS)
     expect(lines.some((line) => line.msg === '[Payment Update] Transactions not supported')).toBe(false)
+  })
+
+  it("follows the host's level when PAYLOAD_BILLING_LOG_LEVEL is unset: a host at warn gets no info lines, and still gets warnings", async () => {
+    delete process.env[LOG_LEVEL_ENV]
+    const { lines, payload } = hostPayload('warn')
+    const { createContextLogger } = await import('../src/utils/logger')
+
+    const logger = createContextLogger(payload, 'Upgrade')
+    logger.info('Payment 1 succeeded, invoice 1 marked as paid')
+    logger.warn('Upgrade step is pending')
+
+    expect(lines.map((line) => line.msg)).toEqual(['[Upgrade] Upgrade step is pending'])
+  })
+
+  it('PAYLOAD_BILLING_LOG_LEVEL wins over the host level, also to log more than the host does', async () => {
+    process.env[LOG_LEVEL_ENV] = 'info'
+    const { lines, payload } = hostPayload('error')
+    const { createContextLogger } = await import('../src/utils/logger')
+
+    createContextLogger(payload, 'Invoices Collection').info('Invoice created')
+
+    expect(lines.some((line) => line.msg === '[Invoices Collection] Invoice created')).toBe(true)
   })
 
   it('silences info lines when PAYLOAD_BILLING_LOG_LEVEL=error', async () => {

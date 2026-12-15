@@ -42,6 +42,7 @@ import {
 import { getTransactionID } from '@xtr-dev/payload-tx'
 import { STALE_INVOICE_STATUS } from '../utils/invoiceSettlement'
 import { leaveUnchangedOut, sameDocument, sameMoment } from '../utils/leaveUnchangedOut'
+import { refuseLinkCallerMayNotMake } from '../utils/linkAccess'
 import { LOST_TO_ANOTHER_REQUEST, wait, writeConflictAnswer } from '../utils/transientError'
 import { changedLockedField, isLockedStatus, resolveLockTotals } from '../utils/lockTotals'
 import { calculateInvoiceTotals, hasTaxInfo, MAX_AMOUNT } from '../utils/tax'
@@ -52,7 +53,7 @@ import { resolveLineTax, taxBreakdownField, validateTaxCategories } from './taxF
 import { createContextLogger } from '../utils/logger'
 import { APIError } from 'payload'
 import { refusal } from '../utils/refusal'
-import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, settlementKept } from '../utils/staleSave'
+import { answerWithStoredDocument, keepUpdatedAtMoving, mayUndoSettlement, noteSentUpdatedAt, refuseStaleSave, refuseWhenStale, settlementKept } from '../utils/staleSave'
 import { findSideEffectTarget, runHookSideEffect } from '../utils/sideEffect'
 import { isValidCurrencyCode } from '../providers/currency'
 import type { Invoice } from '../plugin/types/index'
@@ -91,8 +92,9 @@ const keepWhatThePaymentRecorded =
     if (operation !== 'update' || (value !== null && value !== '') || stored === null || stored === undefined) {
       return undefined
     }
+    refuseWhenStale('invoice', args)
     if (!mayUndoSettlement(args)) {
-      throw settlementKept('invoice', String(originalDoc?.status), change)
+      throw settlementKept('invoice', String(originalDoc?.status), change, args)
     }
     return undefined
   }
@@ -758,6 +760,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               // For the lock on an issued invoice's figures, see `API_CALLER_UPDATES`.
               noteUpdateCaller(req, originalDoc.id, forApiCaller(args))
             }
+            // A save made from an older copy of the invoice gets that answer, not one about the
+            // number that copy still holds (see `refuseWhenStale`).
+            refuseWhenStale('invoice', args)
             const stored: unknown = operation === 'update' ? originalDoc?.number : undefined
             const hasNumber = typeof stored === 'string' && stored.trim() !== ''
             const blank = value === null || (typeof value === 'string' && value.trim() === '')
@@ -1023,7 +1028,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               return undefined
             }
             if (!mayUndoSettlement(args)) {
-              throw settlementKept('invoice', 'paid', `setting its status to ${value}`)
+              throw settlementKept('invoice', 'paid', `setting its status to ${value}`, args)
             }
             return undefined
           },
@@ -1262,6 +1267,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             if (!numbering || !forApiCaller(args) || value === null || value === undefined || value === '') {
               return undefined
             }
+            refuseWhenStale('invoice', args)
             const date = new Date(value as string)
             if (Number.isNaN(date.getTime())) {
               throw refusal('The date of issue is not a valid date', { path: 'issuedAt' })
@@ -1321,7 +1327,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
       hooks: {
         // As for `paidAt`: an overlapping save keeps the link the payment has just stored.
         beforeChange: [leaveUnchangedOut(sameDocument), writeWithPendingStatus('payment')],
-        beforeValidate: [keepWhatThePaymentRecorded('payment', 'removing its payment')],
+        beforeValidate: [
+          keepWhatThePaymentRecorded('payment', 'removing its payment'),
+          refuseLinkCallerMayNotMake({ backField: 'invoice', field: 'payment', targetSlug: paymentsSlug, what: 'invoice' }),
+        ],
         // The payment paid the original; a copy linked to it would look paid.
         beforeDuplicate: [clearOnDuplicate],
       },
@@ -1548,7 +1557,7 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
             try {
               await ensureUniqueIndex(req.payload, invoicesSlug, 'number')
             } catch (error) {
-              if (await isInvoiceNumberTaken(req, invoicesSlug, data.number)) {
+              if (await isInvoiceNumberTaken(req, invoicesSlug, data.number, originalDoc?.id)) {
                 throw refusal('Another invoice has this number', { path: 'number', status: 409 })
               }
               req.payload.logger.error(String(error))

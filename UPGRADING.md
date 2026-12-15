@@ -54,6 +54,11 @@ What you have to do:
    there is no migration; Payload creates the collection and its unique index on `key` when it
    starts.
 
+   Then create and run the second migration, which trims invoice numbers that 0.16.0 stored
+   with white space around them, before the new version serves requests: see "Repairing both
+   kinds at once" under [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema).
+   On MongoDB, run `trimInvoiceNumbers.run(payload)` from a script at the same point.
+
    Without the migration the plugin's collections do not work on Postgres and SQLite. Creating
    an invoice fails with the database's error about the missing `billing_sequences` table, and
    every read of invoices fails on the missing columns, the list in the admin panel included.
@@ -133,7 +138,7 @@ Other things that changed with it:
   status, `paidAt` and `payment` there, and when the status change is refused the other fields
   of that update have been stored. When a hook of yours throws before that statement, the
   invoice keeps its old status and gets no paid date; a payment that had succeeded settles it
-  the next time it is reported or saved as `succeeded`.
+  the next time the provider reports it (a webhook delivered again, `syncPaymentFromProvider`).
 - A number is never replaced by a `DRAFT-` placeholder, and never removed: such an update is
   refused (409, or 400 for an empty number), also through the Local API. Code of yours that
   resets an invoice to a placeholder passes `context: { billingReleaseInvoiceNumber: true }`
@@ -184,6 +189,21 @@ Two rules now hold for REST, GraphQL, the admin panel and the Local API with
   update is refused with a 400. The same holds for emptying `paidAt` or `payment` of an
   invoice, and `invoice` of such a payment.
 
+Two more rules hold for a payment that is `succeeded`, `partially_refunded` or `refunded`,
+for the same callers, and the current `updatedAt` does not lift them:
+
+- Its `invoice` and its `amount` cannot be changed (400). 0.16.0 accepted both. Sending back
+  the values the payment has is no change, so a form that sends every field saves as before.
+- A payment whose `succeeded` refunds add up to its amount cannot be set back to `succeeded`
+  (400). That change of status would mark its invoice paid again with money that went back.
+
+A payment marks its invoice paid when its status changes to `succeeded` and when the plugin
+stores a provider's report of it, as before. Saving a payment that already is `succeeded`
+never does, also when the save sends `status: 'succeeded'`, which the admin panel's form
+always does: an invoice you reopened stays open while you edit its payment. It is paid again
+when the provider reports the payment again
+([When a payment marks its invoice paid](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#when-a-payment-marks-its-invoice-paid)).
+
 What to change:
 
 - **Reopening a paid invoice in the admin panel** works as before on a page that is up to date:
@@ -196,7 +216,15 @@ What to change:
   was read from. Do it per invoice, or in your own code.
 - **Your own code through the Local API** is not affected: `payload.update` overrides access by
   default. If you call it with `overrideAccess: false`, pass
-  `context: { billingAllowStatusBack: true }` for the update that may set the status back.
+  `context: { billingAllowStatusBack: true }` for the update that may set the status back, or
+  that changes the `invoice` or `amount` of a collected payment.
+- **A client or an admin that moves a collected payment to another invoice, or corrects its
+  amount,** gets a 400 now. Do it from your own code, and set the invoice it should pay to
+  `paid` with its `payment` there too: moving the payment marks no invoice paid.
+- **Code that sends `status: 'succeeded'` a second time to have the invoice marked paid**
+  (after a hook of yours failed the first time, on SQLite or MongoDB without a replica set)
+  no longer has that effect. Call `syncPaymentFromProvider`, or set the invoice to `paid`
+  with its `payment` yourself.
 - **A client that sends `updatedAt` it did not read** (a fixed value, the present time, one
   from a cache, one cut down to whole seconds) gets the 409 unless that value happens to be the
   stored one. Leave the field out or send the one you read. A client that saves twice sends
@@ -226,6 +254,62 @@ for invoices that are not `paid` with a `succeeded` payment of the same amount. 
 payments that your provider's dashboard shows as paid while the site says `pending`.
 [A form saved after the payment](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#a-form-saved-after-the-payment)
 has the details.
+
+### Breaking: an API caller links only payments and invoices they can read
+
+Creating an invoice with a `payment` writes the invoice into that payment. In 0.16.0 that
+worked for any payment id, so a user who was allowed to create invoices, and not to read or
+update a payment, could still point that payment at their own invoice; the invoice the
+payment was collected for was then never marked paid.
+
+For a caller of the API (REST, GraphQL, the admin panel, the Local API with
+`overrideAccess: false`), `invoice.payment` and `payment.invoice` now refuse, with HTTP 400 at
+the field, on create and on update:
+
+- a document the caller cannot read by your `read` access for its collection, or that does
+  not exist;
+- for `invoice.payment`, a payment that belongs to another invoice.
+
+What to change:
+
+- **A client that creates a payment for an invoice** needs `read` access to that invoice, and
+  one that creates an invoice with a `payment` needs `read` access to that payment.
+- **A client or an admin that gives an invoice the payment of another invoice** empties
+  `invoice` on that payment first, or you do it from your own code (the Local API with
+  default access), which is not held to the rule. `context: { billingAllowStatusBack: true }`
+  lifts it for one call with `overrideAccess: false`.
+
+The rule cannot tell whose payment it is when the payment has no invoice yet, because a
+payment has no customer field. If customers sign in to the admin collection, the default
+access lets each of them read every payment; set `access` as the
+[README](https://github.com/xtr-dev/payload-billing#set-access-before-customers-can-sign-in)
+shows.
+
+### Breaking: an API caller cannot mark a refund as paid out
+
+A refund with status `succeeded` marks its payment `refunded` or `partially_refunded`. In
+0.16.0 anyone with `create` or `update` access to refunds could store that status over REST,
+GraphQL or the admin panel, without any refund at the provider.
+
+For a caller of the API (also the Local API with `overrideAccess: false`):
+
+- `status: 'succeeded'` is refused with HTTP 400, on create and on update, also for a `manual`
+  refund and one with a `providerId`;
+- a refund that is `succeeded` cannot get another status (400);
+- the `payment` of a refund cannot be changed after it is created (400).
+
+What to change:
+
+- **Staff who record a refund made by hand (bank transfer, cash) in the admin panel** can
+  still create it with **Manual** ticked, as `pending`. Setting it to `succeeded` is for your
+  own code: `payload.update({ collection: 'refunds', id, data: { status: 'succeeded' } })`
+  from an endpoint or a job of yours, or with `context: { billingAllowStatusBack: true }`
+  when that code calls with `overrideAccess: false`. To keep it in the admin panel for some
+  staff, see [Refund from the admin panel or REST](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#refund-from-the-admin-panel-or-rest).
+- **A client that records a refund made in the provider's dashboard** sends the `providerId`
+  without a status. The refund becomes `succeeded` when the provider reports it.
+- `refundPayment`, `processRefund`, the sweeps, the refund jobs and the webhooks are not
+  affected.
 
 ### Breaking: tax rates on invoice lines, and new columns in the schema
 
@@ -376,7 +460,11 @@ An empty `discountAmount` is not a leftover. It is stored today as well when a r
 was sent, so a number that was typed or pasted with a space, or imported from a file with its
 line ending, is stored that way (`"INV-2026-0007 "`). This version trims a number when it is
 written. Such an invoice works as before: it can be read, saved, paid and voided, and a save
-that sends the number without the white space stores it trimmed. To find them on SQLite or
+that sends the number without the white space stores it trimmed. The new series does not hand
+its number out again: it compares numbers without the white space around them, with or
+without the step below (see
+[Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
+for how soon it sees a padded number that a 0.16.0 instance stores during the deploy). To find them on SQLite or
 Postgres (plain spaces; the step below also finds tabs and line endings):
 
 ```sql
@@ -391,18 +479,23 @@ its trimmed form is not written, because two invoices would share a number then:
 logs a warning that names both invoices, leaves the number as it is, and `check` keeps
 counting it until you have given one of the two another number (from your own code:
 `payload.update({ collection: 'invoices', id, data: { number } })`). `run` returns how many
-numbers it changed. The step is optional; the migration below runs it after the figures.
+numbers it changed. Run the step as part of the upgrade, before the new version serves
+requests: the migration below does, after the figures. Until it has run, the invoice shows and
+prints the number with its white space, a search for the number does not find it, and the
+unique index does not see that `"INV-2026-0007 "` and `INV-2026-0007` are one number, so your
+own code could store the second next to the first. The plugin warns at every start while such
+numbers exist.
 
 **Repairing both kinds at once.** The upgrade step `repairUnreadableInvoiceFigures` writes 0
 into every `taxAmount` and `discountAmount` that is not a number and into every empty
 `taxAmount`, and changes nothing else: no total moves, no hook runs, `updatedAt` stays. The
-step is optional, because the plugin counts these figures as 0 anyway; what it changes is what
+plugin counts these figures as 0 anyway; what the step changes is what
 your own SQL and reports read from the columns, and the PDF of an invoice with an unreadable
 figure, which is refused until the figure is 0. When Payload starts and such invoices exist,
 the plugin logs one warning that names the step and the number of invoices; it never runs the
 step by itself.
 
-To run it as a migration, create an empty migration file with
+To run both steps as a migration, which is part of the upgrade on Postgres and SQLite, create an empty migration file with
 `pnpm payload migrate:create repair_invoice_figures --force-accept-warning` and replace its
 content with the code below. Without `--force-accept-warning` Payload asks "No schema changes
 detected. Would you like to create a blank migration file?", and without a terminal to answer

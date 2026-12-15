@@ -260,10 +260,10 @@ describe('the amount of a refund', () => {
     const refund = await record(payment, 1000, { status: 'processing' })
     const whole = (await rest('GET', `/refunds/${String(refund.id)}?depth=0`)).body
 
-    const response = await rest('PATCH', `/refunds/${String(refund.id)}`, { ...whole, status: 'succeeded' })
+    const response = await rest('PATCH', `/refunds/${String(refund.id)}`, { ...whole, status: 'failed' })
 
     expect(response.status, JSON.stringify(response.body)).toBe(200)
-    expect(response.body.doc).toMatchObject({ amount: 1000, status: 'succeeded', taxAmount: refund.taxAmount })
+    expect(response.body.doc).toMatchObject({ amount: 1000, status: 'failed', taxAmount: refund.taxAmount })
   })
 })
 
@@ -275,7 +275,6 @@ describe('a split the caller supplies', () => {
       currency: 'EUR',
       payment: payment.id,
       providerId: `re_supplied_${process.pid}_${++sequence}`,
-      status: 'succeeded',
       ...extra,
     })
 

@@ -241,7 +241,7 @@ describe('payments and refunds', () => {
 
     await expectRefusedCreate(
       'refunds',
-      { amount, currency: 'EUR', payment: payment.id, providerId: `re_validation_${String(amount)}`, status: 'succeeded' },
+      { amount, currency: 'EUR', payment: payment.id, providerId: `re_validation_${String(amount)}` },
       'amount',
     )
   })

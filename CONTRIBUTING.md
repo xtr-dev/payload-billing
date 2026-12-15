@@ -89,6 +89,60 @@ SQLite. When you write to the database around Payload's operations (`payload.db.
 statement of your own), or add a `where` with an operator the plugin does not use yet, run the
 tests that cover it with this command as well.
 
+## Adding an upgrade step
+
+An upgrade step is a one-off change to stored data that a release asks hosts to run.
+[docs/upgrade-steps.md](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md)
+describes what a host sees. Add one when a release changes what stored documents have to look
+like and cannot read the old form for ever.
+
+The code is in two places. `src/upgradeSteps/` is the part that knows nothing about billing:
+the types, the engine that reads the status and runs steps, the record collection, the lock,
+the endpoints and the admin view. It imports nothing from the rest of `src/`, and has to stay
+that way, so that it can move to a package of its own for the other plugins. The steps of this
+plugin are in `src/upgrade.ts`.
+
+To add a step:
+
+1. Write an `UpgradeStepDefinition` in `src/upgrade.ts` and add it to `billingUpgradeSteps`,
+   which is ordered oldest first. Steps run in that order.
+2. Give it an `id` in kebab case that says what it does. The id is stored in hosts' databases,
+   so it never changes afterwards.
+3. Set `sinceVersion` to the release that will contain it.
+4. Write `check`. It returns `{ pending, unchangeable? }`: how many documents still need the
+   step, and how many of those the step cannot change because a person has to decide
+   something first. It has to be cheap, because it runs at every start, and it must read only.
+   Set `decide` to what the host has to do about the ones that cannot be changed.
+5. Write `run`. It returns how many documents it changed. A second run must find nothing and
+   return 0. It must work inside `payload migrate`, where the plugin's `onInit` has not run.
+   For writes of single fields use the helpers in `src/utils/sequence.ts`, not
+   `payload.db.updateOne`, which writes whole rows on Payload before 3.47.
+6. Set `safeWhileOldInstancesRun`: whether the step may run while instances of the previous
+   version still serve requests. A step with `false` is never run automatically.
+7. Set `beforeServing` to `true` only when the new version misbehaves until the step has run.
+   Automatic running holds the start back for such a step.
+8. Set `call` to the expression a host can run for this step alone, if you export one. The
+   start-up warning prints it.
+
+A step without `check` is possible, for a change whose need cannot be seen in the data. Its
+status then comes from the record alone: pending until a run is recorded, and noted as not
+needed on a database that holds no payments, invoices or refunds at start. Prefer a `check`.
+
+Tests: `dev/upgrade-steps.spec.ts` holds the rules every step has to meet (a unique id, a
+version, a description, a second run that changes nothing) and picks up a new step by itself.
+Add a spec for what the step changes and what it leaves alone, on all three databases. If the
+step repairs what an earlier release stored, seed that in `scripts/verify-upgrade.sh` and
+raise the counts it expects.
+
+Docs: add the step to the table in `docs/upgrade-steps.md`, and say in `UPGRADING.md` what it
+changes and why. A host that calls `runUpgradeSteps` from a migration file created for an
+earlier release has to create a new migration for the new step; say so in the upgrade notes
+of the release.
+
+The version that a run records comes from `src/version.ts`. It holds a placeholder in the
+source tree, and `pnpm build` writes the version of `package.json` into `dist/version.js`.
+`pnpm test:pack` fails when the two differ.
+
 ## Pull requests and releases
 
 Pull request titles use conventional-commit form, for example `fix(refunds): ...`. Releases run

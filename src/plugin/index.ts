@@ -1,5 +1,11 @@
 import { isAdminCollectionUser, refuseApiWrites } from '../collections/access'
-import { createInvoicesCollection, createPaymentsCollection, createRefundsCollection, createSequencesCollection } from '../collections/index'
+import {
+  createInvoicesCollection,
+  createPaymentsCollection,
+  createRefundsCollection,
+  createSequencesCollection,
+  createUpgradeStepsCollection,
+} from '../collections/index'
 import type { BillingPluginConfig } from './config'
 import type { CollectionConfig, Config, Payload } from 'payload'
 import { warnIfNoTransactions } from '@xtr-dev/payload-tx'
@@ -10,7 +16,9 @@ import { createPaymentExpiryTasks, createRefundTasks } from './jobs'
 import type { PaymentProvider } from '../providers/types'
 import { resolveInvoiceNumbering } from '../utils/invoiceNumber'
 import { createContextLogger } from '../utils/logger'
-import { warnAboutPendingUpgradeSteps } from '../upgrade'
+import { UPGRADE_STEPS_ENDPOINT_PATH, UPGRADE_STEPS_VIEW_PATH, upgradeSteps } from '../upgrade'
+import type { UpgradeStepsAccess } from '../upgradeSteps/endpoints'
+import { createUpgradeStepsEndpoints } from '../upgradeSteps/endpoints'
 import { warnIfSqliteDoesNotWait } from '../utils/sequence'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
@@ -23,6 +31,45 @@ type BillingPlugin = {
 }
 
 export const useBillingPlugin = (payload: Payload) => singleton.get(payload) as BillingPlugin | undefined
+
+/**
+ * The default of `upgradeSteps.access`: nobody. A run of an upgrade step changes stored
+ * billing data, and the plugin cannot tell a host's staff from customers who signed up in the
+ * same collection, so it lets no user run one until the host names who may.
+ */
+const nobodyRunsUpgradeSteps: UpgradeStepsAccess = () => false
+
+/**
+ * Who may see and run upgrade steps on this Payload instance: the host's function, or the
+ * default. Read from the plugin as it registered itself at start, so that the admin view,
+ * which Payload loads on its own, asks the same function as the endpoints.
+ */
+export const upgradeStepsAccess = (payload: Payload): { access: UpgradeStepsAccess; setByHost: boolean } => {
+  const access = (singleton.get(payload) as BillingPlugin | undefined)?.config.upgradeSteps?.access
+  return { access: access ?? nobodyRunsUpgradeSteps, setByHost: access !== undefined }
+}
+
+/** The entry point the admin view's components are exported from, as the import map names it. */
+const ADMIN_COMPONENTS = '@xtr-dev/payload-billing/rsc'
+
+/**
+ * Adds the page that lists the upgrade steps, and the dashboard notice that points to it, to
+ * the admin panel. Payload finds the components through the host's import map.
+ */
+const addUpgradeStepsView = (config: Config): void => {
+  const components = config.admin?.components
+  config.admin = {
+    ...config.admin,
+    components: {
+      ...components,
+      beforeDashboard: [...(components?.beforeDashboard ?? []), `${ADMIN_COMPONENTS}#UpgradeStepsBanner`],
+      views: {
+        ...components?.views,
+        billingUpgradeSteps: { Component: `${ADMIN_COMPONENTS}#UpgradeStepsView`, path: UPGRADE_STEPS_VIEW_PATH },
+      },
+    },
+  }
+}
 
 const disableCollectionBehavior = (collection: CollectionConfig): CollectionConfig => ({
   ...collection,
@@ -102,6 +149,8 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
     // Registered whatever `invoiceNumbers` says, so that changing that option never changes the
     // database schema.
     createSequencesCollection(pluginConfig),
+    // Registered in every configuration as well: the record of the upgrade steps.
+    createUpgradeStepsCollection(pluginConfig),
   ]
 
   config.collections = [
@@ -127,6 +176,20 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
   (pluginConfig.providers || [])
     .filter(provider => provider?.onConfig)
     .forEach(provider => provider?.onConfig!(config, pluginConfig))
+
+  // The endpoints are there in every configuration and refuse everybody until the host says
+  // who may use them. The view is only added for a host that did, or that asks for it.
+  config.endpoints = [
+    ...(config.endpoints || []),
+    ...createUpgradeStepsEndpoints({
+      access: pluginConfig.upgradeSteps?.access ?? nobodyRunsUpgradeSteps,
+      path: UPGRADE_STEPS_ENDPOINT_PATH,
+      upgradeSteps,
+    }),
+  ]
+  if (pluginConfig.upgradeSteps?.adminView ?? pluginConfig.upgradeSteps?.access !== undefined) {
+    addUpgradeStepsView(config)
+  }
 
   const incomingOnInit = config.onInit
   config.onInit = async (payload) => {
@@ -185,8 +248,13 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
       )
     }
     // One-off data changes this version asks for after an upgrade are only announced here;
-    // the host runs them (see `UpgradeStep`).
-    await warnAboutPendingUpgradeSteps(payload)
+    // the host runs them (see `src/upgradeSteps`). A new installation notes the steps that it
+    // can never need. None of this can fail the start.
+    await upgradeSteps.noteFreshInstall(payload)
+    // Where the host turned automatic running on, the steps it takes charge of are reported
+    // by that run and left out of the lines about pending steps.
+    const runByItself = pluginConfig.upgradeSteps?.autoRun ? await upgradeSteps.autoRun(payload) : undefined
+    await upgradeSteps.warnAboutPending(payload, { except: runByItself })
     await Promise.all((pluginConfig.providers || [])
       .filter(provider => provider?.onInit)
       .map(provider => provider?.onInit!(payload)))

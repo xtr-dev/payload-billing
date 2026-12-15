@@ -1,5 +1,6 @@
 import type { CollectionConfig } from 'payload'
 import type { BillingCollectionAccess } from '../collections/access'
+import type { UpgradeStepsAccess } from '../upgradeSteps/endpoints'
 import type { FieldsOverride } from './utils'
 import type { PendingPaymentExpiryConfig, RefundJobsConfig } from './jobs'
 import type { Payload, PayloadRequest } from 'payload'
@@ -10,6 +11,7 @@ export const defaults = {
   invoicesCollection: 'invoices',
   refundsCollection: 'refunds',
   sequencesCollection: 'billing-sequences',
+  upgradeStepsCollection: 'billing-upgrade-steps',
   customerRelationSlug: 'customer'
 }
 
@@ -239,6 +241,50 @@ export interface TaxConfig {
   categories?: Record<string, TaxCategoryConfig>
 }
 
+/** The plugin's `upgradeSteps` option. */
+export interface UpgradeStepsConfig {
+  /**
+   * Who may see the status of the upgrade steps and run them from the admin panel and through
+   * the endpoints (`GET /api/payload-billing/upgrade-steps`, `POST .../run`). Asked on the
+   * server for every request, with the request, and only for a request that has a user.
+   *
+   * Default: nobody. The plugin cannot know who your staff are: on many sites customers sign
+   * up in the collection the admin panel uses, and a user of that collection must not be able
+   * to change stored data. Until you set this, the endpoints answer 403 and steps are run from
+   * a migration file or a script.
+   *
+   * Setting it also adds the admin view, unless `adminView` is `false`.
+   *
+   * @example
+   * // `role` is a field of your own users collection
+   * billingPlugin({ upgradeSteps: { access: ({ req }) => req.user?.role === 'staff' } })
+   */
+  access?: UpgradeStepsAccess
+  /**
+   * The page in the admin panel that lists the steps (`/admin/billing-upgrade-steps`) and the
+   * notice on the dashboard that points to it while a step is pending.
+   *
+   * Default: on when `access` is set, off otherwise, because a page that nobody may use is
+   * not worth a change to your import map. `false` leaves both out and keeps the endpoints;
+   * `true` adds them without `access`, and the page then says which option opens it.
+   *
+   * The components come from `@xtr-dev/payload-billing/rsc` and need `react` and
+   * `@payloadcms/next` in your project, which a project with an admin panel has. Run
+   * `payload generate:importmap` after you turn the view on.
+   */
+  adminView?: boolean
+  /**
+   * Run pending steps when the application starts. Off unless set: without it nothing changes
+   * stored data unless you ask.
+   *
+   * A step that has to run before requests are served is waited for, for at most 30 seconds;
+   * every other step runs in the background after the start. Each step runs under a lock, so
+   * several instances that start together run it once. A step that must not run while
+   * instances of the previous version still serve requests is never run automatically.
+   */
+  autoRun?: boolean
+}
+
 // Plugin configuration
 export interface BillingPluginConfig {
   collections?: {
@@ -251,6 +297,13 @@ export interface BillingPluginConfig {
      * GraphQL; only the plugin writes it.
      */
     sequences?: string
+    /**
+     * Slug of the collection that records which upgrade steps ran, when, and by which version
+     * of the plugin. Default: `billing-upgrade-steps`. The collection is hidden from the admin
+     * panel and closed to REST and GraphQL; only the plugin writes it. On Postgres and SQLite
+     * it is a table that a migration adds.
+     */
+    upgradeSteps?: string
   }
   customerInfoExtractor?: CustomerInfoExtractor // Callback to extract customer info from relationship
   customerRelationSlug?: string // Customer collection slug for relationship
@@ -332,4 +385,11 @@ export interface BillingPluginConfig {
    * cron calling `/api/payload-jobs/run`). Adds Payload's jobs collection to the schema.
    */
   refundJobs?: boolean | RefundJobsConfig
+  /**
+   * The one-off data changes an upgrade of the plugin asks for: who may run them from the
+   * admin panel, whether the admin view is shown, and whether they run by themselves at
+   * start. Without it the plugin only reports pending steps in the log, and you run them from
+   * a migration file or a script with `runUpgradeSteps`.
+   */
+  upgradeSteps?: UpgradeStepsConfig
 }

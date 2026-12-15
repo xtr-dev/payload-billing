@@ -23,7 +23,8 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@payload-config": ["./dev/payload.config.ts"]
+      "@payload-config": ["./dev/payload.config.ts"],
+      "@xtr-dev/payload-billing/rsc": ["./src/exports/rsc.tsx"]
     },
     "declaration": true,
     "outDir": "./dist"

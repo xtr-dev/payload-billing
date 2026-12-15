@@ -1,6 +1,6 @@
 
 export { billingPlugin } from './plugin/index'
-export type { BillingPluginConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, InvoicePdfOption, TaxCategoryConfig, TaxConfig } from './plugin/config'
+export type { BillingPluginConfig, UpgradeStepsConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, InvoicePdfOption, TaxCategoryConfig, TaxConfig } from './plugin/config'
 export type { Invoice, InvoiceTaxBreakdownRow, Payment, Refund } from './plugin/types/index'
 export { calculateInvoiceTotals, calculateRefundTax } from './utils/tax'
 export type { EarlierRefund, InvoiceTotals, InvoiceTotalsInput, RefundTax, RefundTaxOptions, RefundTaxSource, TaxableLine, TaxBreakdownRow } from './utils/tax'
@@ -11,8 +11,26 @@ export { refundPayment, processRefund, processPendingRefunds, syncPaymentRefunds
 export type { RefundPaymentArgs } from './refunds'
 export { syncPaymentFromProvider, expirePendingPayments } from './payments'
 export { redactProviderData } from './utils/redactProviderData'
-export { linkRecordedPayments, removeStoredPaymentRefunds, repairUnreadableInvoiceFigures, trimInvoiceNumbers } from './upgrade'
-export type { UpgradeStep } from './upgrade'
+export {
+  getUpgradeStatus,
+  linkRecordedPayments,
+  removeStoredPaymentRefunds,
+  repairUnreadableInvoiceFigures,
+  runUpgradeSteps,
+  trimInvoiceNumbers,
+} from './upgrade'
+export type { RunUpgradeStepsOptions, UpgradeStep } from './upgrade'
+export type { UpgradeStepsAccess, UpgradeStepsRunResponse } from './upgradeSteps/endpoints'
+export type {
+  UpgradeStatus,
+  UpgradeStepCheck,
+  UpgradeStepDefinition,
+  UpgradeStepResult,
+  UpgradeStepRun,
+  UpgradeStepState,
+  UpgradeStepStatus,
+  UpgradeStepTrigger,
+} from './upgradeSteps/index'
 export { PAYMENT_EXPIRY_TASK_SLUG, REFUND_SWEEP_TASK_SLUG, REFUND_TASK_SLUG } from './plugin/jobs'
 export type { PendingPaymentExpiryConfig, RefundJobsConfig } from './plugin/jobs'
 export type { ExpirePendingPaymentsResult } from './providers/expiry'

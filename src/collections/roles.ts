@@ -1,7 +1,7 @@
 import type { CollectionConfig, CollectionSlug, Payload } from 'payload'
 
 /** What a collection of the plugin holds. */
-export type BillingCollectionRole = 'invoices' | 'payments' | 'refunds' | 'sequences'
+export type BillingCollectionRole = 'invoices' | 'payments' | 'refunds' | 'sequences' | 'upgradeSteps'
 
 /** The key in a collection's `custom` object under which the plugin notes the role. */
 const ROLE_KEY = '@xtr-dev/payload-billing/role'

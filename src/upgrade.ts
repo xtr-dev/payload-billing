@@ -1,8 +1,23 @@
 import type { Payload } from 'payload'
 import { resolveSqlTable, sqlIdLiteral, sqlLiteral, toSnakeCase } from '@xtr-dev/payload-tx'
+import type { RunStepsOptions, UpgradeStatus, UpgradeStepDefinition, UpgradeStepResult } from './upgradeSteps/index'
+
 import { collectionSlugByRole } from './collections/roles'
+import { createUpgradeSteps } from './upgradeSteps/index'
 import { createContextLogger } from './utils/logger'
 import { paddedInvoiceNumbers, withoutPadding } from './utils/paddedNumbers'
+import { PACKAGE_VERSION } from './version'
+
+/**
+ * The upgrade steps of this plugin: what each one changes, the registry that lists them, and
+ * the functions a host calls. How steps are reported, locked, run and recorded is the same
+ * for every plugin and lives in `src/upgradeSteps`, which knows nothing about billing.
+ *
+ * Each step is written once, as an `UpgradeStepDefinition`. The exports that 0.17 and older
+ * gave a host (`removeStoredPaymentRefunds`, and the three objects with `check` and `run`)
+ * are thin wrappers around the definitions, with the signatures and return values they always
+ * had. A run through any of them takes the step's lock and is recorded.
+ */
 
 /** The part of a Mongoose model this file uses: the MongoDB driver's collection behind it. */
 type MongoModel = {
@@ -39,39 +54,65 @@ type MongoModel = {
  * Payload config, not the plugin's `onInit`, which `payload migrate` does not run.
  */
 export async function removeStoredPaymentRefunds(payload: Payload): Promise<number> {
+  return (await upgradeSteps.runStep(payload, removeStoredPaymentRefundsStep)).count
+}
+
+/**
+ * The MongoDB collections that can still hold the stored list, each with the path of the list
+ * in its documents: the payments, and their stored versions, which keep the document's fields
+ * under `version`. Empty on any other database.
+ */
+const storedRefundLists = (payload: Payload): [MongoModel, string][] => {
   const db = payload.db as unknown as {
     collections?: Record<string, MongoModel | undefined>
     name?: string
     versions?: Record<string, MongoModel | undefined>
   }
   if (db.name !== 'mongoose') {
-    return 0
+    return []
   }
-
   // Asked of the config, not of the running plugin: inside a migration file the plugin has
   // not been started (see `collectionSlugByRole`).
   const paymentsSlug = collectionSlugByRole(payload, 'payments')
-  // A stored version keeps the document's fields under `version`
   const targets: [MongoModel | undefined, string][] = [
     [db.collections?.[paymentsSlug], 'refunds'],
     [db.versions?.[paymentsSlug], 'version.refunds'],
   ]
+  return targets.filter((target): target is [MongoModel, string] => target[0] !== undefined)
+}
 
-  let removed = 0
-  for (const [model, path] of targets) {
-    if (!model) {
-      continue
+const removeStoredPaymentRefundsStep: UpgradeStepDefinition = {
+  id: 'remove-stored-payment-refunds',
+  beforeServing: false,
+  call: 'removeStoredPaymentRefunds(payload)',
+  check: async (payload) => {
+    let pending = 0
+    for (const [model, path] of storedRefundLists(payload)) {
+      pending += await model.collection.countDocuments({ [path]: { $exists: true } })
     }
-    const result = await model.collection.updateMany({ [path]: { $exists: true } }, { $unset: { [path]: '' } })
-    removed += result.modifiedCount
-  }
-  return removed
+    return { pending }
+  },
+  description:
+    'MongoDB only. Removes the list of refund ids that 0.7.0 and older stored on every payment. ' +
+    'The field is a join now, and the stored list is never read again.',
+  run: async (payload) => {
+    let removed = 0
+    for (const [model, path] of storedRefundLists(payload)) {
+      const result = await model.collection.updateMany({ [path]: { $exists: true } }, { $unset: { [path]: '' } })
+      removed += result.modifiedCount
+    }
+    return removed
+  },
+  safeWhileOldInstancesRun: true,
+  sinceVersion: '0.8.0',
 }
 
 /**
- * A one-off change to stored data that an upgrade of the plugin asks for. The plugin never
+ * A one-off change to stored data that an upgrade of the plugin asks for, in the shape the
+ * steps of 0.17 are exported in. Unless the host turns automatic running on, the plugin never
  * runs a step by itself: at start it logs one warning per step whose `check` finds work, and
- * the host calls `run`, from a migration file or a script.
+ * the host calls `run`, or `runUpgradeSteps` for all of them, from a migration file or a
+ * script.
  *
  * `check` and `run` need a Payload instance that is connected to the database and has
  * `billingPlugin` in its config. They do not need the plugin's `onInit` to have run, which
@@ -88,7 +129,9 @@ export interface UpgradeStep {
   id: string
   /**
    * Changes the documents that need the step and returns how many it changed. Safe to run
-   * again: a second run finds nothing and returns 0.
+   * again: a second run finds nothing and returns 0. The run is recorded in the
+   * `billing-upgrade-steps` collection. While another run of the step is in progress, on this
+   * or another instance, it waits for that run to end first.
    */
   run: (payload: Payload) => Promise<number>
   /**
@@ -180,28 +223,38 @@ const invoiceStore = (payload: Payload): { model?: MongoModel; sql?: { db: Requi
  * found. The step may run while instances of 0.16.0 are still up. They can store new such
  * figures, so run it again once they are gone.
  */
-export const repairUnreadableInvoiceFigures: UpgradeStep = {
+export const repairUnreadableInvoiceFigures: UpgradeStep = legacyStep(() => repairUnreadableInvoiceFiguresStep)
+
+/** How many invoices hold a figure that `repairUnreadableInvoiceFigures` replaces by 0. */
+const unreadableFigures = async (payload: Payload): Promise<number> => {
+  const { model, sql } = invoiceStore(payload)
+  if (model) {
+    return model.collection.countDocuments({ $or: LEGACY_FIGURES.map(mongoNeedsRepair) })
+  }
+  if (!sql) {
+    return 0
+  }
+  const result = await sql.db.execute({
+    drizzle: sql.db.drizzle,
+    raw: `SELECT count(*) AS "pending" FROM ${sql.table} WHERE ${LEGACY_FIGURES.map(sqlNeedsRepair).join(' OR ')}`,
+  })
+  return Number((result.rows?.[0] as { pending?: unknown } | undefined)?.pending ?? 0)
+}
+
+const repairUnreadableInvoiceFiguresStep: UpgradeStepDefinition = {
   id: 'repair-unreadable-invoice-figures',
-  check: async (payload) => {
-    const { model, sql } = invoiceStore(payload)
-    if (model) {
-      return model.collection.countDocuments({ $or: LEGACY_FIGURES.map(mongoNeedsRepair) })
-    }
-    if (!sql) {
-      return 0
-    }
-    const result = await sql.db.execute({
-      drizzle: sql.db.drizzle,
-      raw: `SELECT count(*) AS "pending" FROM ${sql.table} WHERE ${LEGACY_FIGURES.map(sqlNeedsRepair).join(' OR ')}`,
-    })
-    return Number((result.rows?.[0] as { pending?: unknown } | undefined)?.pending ?? 0)
-  },
+  beforeServing: false,
+  call: 'repairUnreadableInvoiceFigures.run(payload)',
+  check: async (payload) => ({ pending: await unreadableFigures(payload) }),
+  description:
+    'Writes 0 into every invoice tax or discount that 0.16.0 stored as "not a number", and into every empty tax. ' +
+    'The plugin counts these figures as 0 already, so no total changes.',
   run: async (payload) => {
     const { model, sql } = invoiceStore(payload)
     const changed = new Set<string>()
     if (model) {
       // Counted before the writes: an invoice with both figures in need is one invoice.
-      const pending = await repairUnreadableInvoiceFigures.check(payload)
+      const pending = await unreadableFigures(payload)
       for (const figure of LEGACY_FIGURES) {
         await model.collection.updateMany(mongoNeedsRepair(figure), { $set: { [figure.field]: 0 } })
       }
@@ -255,9 +308,24 @@ const MONGO_DUPLICATE_KEY = 11000
  * The step may run while instances of 0.16.0 are still up. They can store new such numbers, so run it again once
  * they are gone.
  */
-export const trimInvoiceNumbers: UpgradeStep = {
+export const trimInvoiceNumbers: UpgradeStep = legacyStep(() => trimInvoiceNumbersStep)
+
+const trimInvoiceNumbersStep: UpgradeStepDefinition = {
   id: 'trim-invoice-numbers',
-  check: async (payload) => (await paddedInvoiceNumbers(payload, collectionSlugByRole(payload, 'invoices'))).length,
+  // The upgrade notes ask for this step before the new version serves requests: until it has
+  // run, the unique index does not see that a padded number and its trimmed form are one.
+  beforeServing: true,
+  call: 'trimInvoiceNumbers.run(payload)',
+  check: async (payload) => {
+    const pending = (await paddedInvoiceNumbers(payload, collectionSlugByRole(payload, 'invoices'))).length
+    // Which of them the step cannot change takes a query per number, so it is only asked
+    // when there are any.
+    return { pending, unchangeable: pending > 0 ? await numbersToRename(payload) : 0 }
+  },
+  decide: 'Without the white space around it, the number of such an invoice is the number of another invoice (or nothing is left of it): give one of the two another number',
+  description:
+    'Stores invoice numbers without the white space that 0.16.0 and older kept around them. ' +
+    'A number that another invoice already has in its trimmed form is left as it is.',
   run: async (payload) => {
     const { model, sql } = invoiceStore(payload)
     const logger = createContextLogger(payload, 'Upgrade')
@@ -406,9 +474,20 @@ const unlinkedRecordings = async (payload: Payload): Promise<UnlinkedRecording[]
  * The step may run while instances of 0.16.0 are still up. They can store new such
  * invoices, so run it again once they are gone.
  */
-export const linkRecordedPayments: UpgradeStep = {
+export const linkRecordedPayments: UpgradeStep = legacyStep(() => linkRecordedPaymentsStep)
+
+const linkRecordedPaymentsStep: UpgradeStepDefinition = {
   id: 'link-recorded-payments',
-  check: async (payload) => (await unlinkedRecordings(payload)).length,
+  beforeServing: false,
+  call: 'linkRecordedPayments.run(payload)',
+  check: async (payload) => {
+    const pending = (await unlinkedRecordings(payload)).length
+    return { pending, unchangeable: pending > 0 ? await recordingsToDecide(payload) : 0 }
+  },
+  decide: 'Such a payment is recorded by two invoices, or points at another invoice than the one that records it: empty `payment` on the invoice it did not pay',
+  description:
+    'Writes the invoice into every payment that an invoice records and that does not point back at it, where 0.16.0 and older left that link out. ' +
+    'A payment that two invoices record is left as it is.',
   run: async (payload) => {
     const logger = createContextLogger(payload, 'Upgrade')
     const paymentsSlug = collectionSlugByRole(payload, 'payments')
@@ -488,64 +567,133 @@ const recordingsToDecide = async (payload: Payload): Promise<number> => {
   return recordings.filter(({ payment, pointsAt }) => pointsAt !== null || (perPayment.get(String(payment)) ?? 0) > 1).length
 }
 
+/** The path of the status endpoint of the upgrade steps, below the API route. The run endpoint is `/run` under it. */
+export const UPGRADE_STEPS_ENDPOINT_PATH = '/payload-billing/upgrade-steps'
+
+/** The path of the admin view of the upgrade steps, below the admin route. */
+export const UPGRADE_STEPS_VIEW_PATH = '/billing-upgrade-steps'
+
 /**
- * The upgrade steps a start checks, with the call the warning tells the host to make. A step
- * that leaves some documents for a person to settle also says how many of the documents it
- * counts are of that kind (`leftToDecide`) and what to do about them (`decide`).
+ * The registry: every upgrade step of the plugin, oldest first. A new step is added here and
+ * nowhere else; CONTRIBUTING.md has the convention.
+ *
+ * @internal Exported for the tests, which add steps of their own; not part of the package's API.
  */
-const UPGRADE_STEPS: { call: string; decide?: string; leftToDecide?: (payload: Payload) => Promise<number>; step: UpgradeStep }[] = [
-  { call: 'repairUnreadableInvoiceFigures.run(payload)', step: repairUnreadableInvoiceFigures },
-  {
-    call: 'trimInvoiceNumbers.run(payload)',
-    decide: 'Without the white space around it, the number of such an invoice is the number of another invoice (or nothing is left of it): give one of the two another number',
-    leftToDecide: numbersToRename,
-    step: trimInvoiceNumbers,
-  },
-  {
-    call: 'linkRecordedPayments.run(payload)',
-    decide: 'Such a payment is recorded by two invoices, or points at another invoice than the one that records it: empty `payment` on the invoice it did not pay',
-    leftToDecide: recordingsToDecide,
-    step: linkRecordedPayments,
-  },
+export const billingUpgradeSteps: UpgradeStepDefinition[] = [
+  removeStoredPaymentRefundsStep,
+  repairUnreadableInvoiceFiguresStep,
+  trimInvoiceNumbersStep,
+  linkRecordedPaymentsStep,
 ]
 
 /**
- * Logs one warning for every upgrade step whose `check` finds documents that still need it.
- * Called when Payload starts. It changes nothing. A check that fails (the tables of a new
- * version do not exist before the migration has run) is not a reason to keep the application
- * from starting, and says nothing about whether the step is needed, so it is skipped.
- *
- * The warning tells to run the step only while running it would change something. Documents
- * that the step leaves for a person to settle keep its `check` above 0 after it has run; for
- * those the warning says what to do instead, because running the step again does not help.
+ * Whether the database holds no payment, invoice or refund. On such a database no upgrade
+ * step has anything to change, which is what the engine needs to know for a step whose need
+ * cannot be seen in the data.
  */
-export async function warnAboutPendingUpgradeSteps(payload: Payload): Promise<void> {
-  const logger = createContextLogger(payload, 'Upgrade')
-  for (const { call, decide, leftToDecide, step } of UPGRADE_STEPS) {
-    try {
-      const pending = await step.check(payload)
-      if (pending <= 0) {
-        continue
-      }
-      const undecided = leftToDecide && decide ? Math.min(pending, await leftToDecide(payload)) : 0
-      if (undecided === 0) {
-        logger.warn(
-          `Upgrade step "${step.id}" (since ${step.sinceVersion}) is pending for ${pending} document(s). ` +
-            `Run ${call} from @xtr-dev/payload-billing once; see UPGRADING.md.`,
-        )
-      } else if (undecided < pending) {
-        logger.warn(
-          `Upgrade step "${step.id}" (since ${step.sinceVersion}) is pending for ${pending} document(s). ` +
-            `Run ${call} from @xtr-dev/payload-billing once. It cannot change ${undecided} of them. ${decide}; see UPGRADING.md.`,
-        )
-      } else {
-        logger.warn(
-          `Upgrade step "${step.id}" (since ${step.sinceVersion}) still counts ${pending} document(s) that it cannot change, ` +
-            `so running it again does not help. ${decide}; see UPGRADING.md.`,
-        )
-      }
-    } catch (error) {
-      logger.debug(`Could not check upgrade step "${step.id}": ${error instanceof Error ? error.message : String(error)}`)
+const holdsNoBillingDocuments = async (payload: Payload): Promise<boolean> => {
+  for (const role of ['payments', 'invoices', 'refunds'] as const) {
+    const { docs } = await payload.find({ collection: collectionSlugByRole(payload, role), depth: 0, limit: 1, pagination: false })
+    if (docs.length > 0) {
+      return false
     }
   }
+  return true
+}
+
+/**
+ * The engine for this plugin's steps. Exported for the plugin's own start-up code, its
+ * endpoints and the tests; hosts use `getUpgradeStatus` and `runUpgradeSteps`.
+ */
+export const upgradeSteps = createUpgradeSteps({
+  guide: 'UPGRADING.md',
+  isFreshInstall: holdsNoBillingDocuments,
+  logger: (payload) => createContextLogger(payload, 'Upgrade'),
+  packageName: '@xtr-dev/payload-billing',
+  packageVersion: PACKAGE_VERSION,
+  // Asked of the config, not of the running plugin: inside a migration file the plugin has
+  // not been started (see `collectionSlugByRole`).
+  recordCollection: (payload) => collectionSlugByRole(payload, 'upgradeSteps'),
+  runFunction: 'runUpgradeSteps',
+  steps: billingUpgradeSteps,
+})
+
+/**
+ * A registered step in the shape 0.17 exported its steps in. The definition is looked up when
+ * a function is called, because the exports stand above the definitions in this file.
+ */
+function legacyStep(definition: () => UpgradeStepDefinition): UpgradeStep {
+  return {
+    get id() {
+      return definition().id
+    },
+    check: async (payload) => (await definition().check!(payload)).pending,
+    run: async (payload) => (await upgradeSteps.runStep(payload, definition())).count,
+    get safeWhileOldInstancesRun() {
+      return definition().safeWhileOldInstancesRun
+    },
+    get sinceVersion() {
+      return definition().sinceVersion
+    },
+  }
+}
+
+/**
+ * Where every upgrade step of the plugin stands on this database: whether documents still
+ * need it, how many, how many of those it cannot change, whether a run is in progress, and
+ * when, by which version and by what it last ran.
+ *
+ * Whether a step is needed is asked of the data each time, so the answer is also right for a
+ * database restored from an old backup and for a step that was run by hand. `pendingSteps`
+ * lists the ids of the steps that running would change something for. The function reads and
+ * never writes, and it does not throw when the `billing-upgrade-steps` table is missing:
+ * `recordStore` then says so, and the steps are reported from the data alone.
+ *
+ * Works in a migration file as well as in a script or a request handler: it needs the
+ * database connection and the Payload config, not the plugin's `onInit`.
+ */
+export const getUpgradeStatus = (payload: Payload): Promise<UpgradeStatus> => upgradeSteps.getStatus(payload)
+
+/** What `runUpgradeSteps` takes next to the Payload instance. */
+export interface RunUpgradeStepsOptions {
+  /**
+   * The ids of the steps to run. Without it every step runs, in the order of their versions.
+   * An id that is not a step of the plugin is an error, before anything runs.
+   */
+  ids?: string[]
+  /** Where the call comes from, for the record of the run. Without it the record says `function`. */
+  trigger?: 'migration' | 'script'
+}
+
+/**
+ * Runs upgrade steps, one after another, and returns what each came to: its id, how many
+ * documents it changed, and whether the run was recorded. Every step is safe to run twice, so
+ * a step that has nothing to do runs as well, changes nothing and returns 0.
+ *
+ * Each step runs under its lock. While another run of a step is in progress, on this or
+ * another instance, this call waits for it to end and then runs the step, which finds nothing
+ * left. A step that throws stops the call with its error; the steps before it stay done.
+ *
+ * The steps write outside of any transaction of the caller, as they always did. On Postgres
+ * and SQLite, call this from a migration file that runs after the migration that creates the
+ * `billing-upgrade-steps` table. Before that table exists the steps run all the same, without
+ * a lock and without a record, and each says so in the log.
+ *
+ * Works in a migration file as well as in a script: it needs the database connection and the
+ * Payload config, not the plugin's `onInit`, which `payload migrate` does not run.
+ */
+export const runUpgradeSteps = (payload: Payload, { ids, trigger }: RunUpgradeStepsOptions = {}): Promise<UpgradeStepResult[]> => {
+  const options: RunStepsOptions = { ids, ifBusy: 'wait', trigger: trigger ?? 'function' }
+  return upgradeSteps.run(payload, options)
+}
+
+/**
+ * Logs one warning for every upgrade step that still has work, and one when the table of the
+ * record collection is missing. Called when Payload starts. It changes nothing and never
+ * throws; the wording is the engine's, see `warnAboutPending` in `src/upgradeSteps/engine.ts`.
+ *
+ * @internal Exported for the spec files; not part of the package's API.
+ */
+export async function warnAboutPendingUpgradeSteps(payload: Payload): Promise<void> {
+  await upgradeSteps.warnAboutPending(payload)
 }

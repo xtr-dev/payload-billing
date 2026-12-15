@@ -96,6 +96,14 @@ it for an invoice paid outside the provider, such as by bank transfer.
 `value`, the last number handed out. It is hidden in the admin panel and closed to
 REST and GraphQL. See [What each database guarantees](./invoices.md#what-each-database-guarantees).
 
+### Upgrade steps
+
+`billing-upgrade-steps` holds one document per [upgrade step](./upgrade-steps.md): `step` (its
+id), `runs`, the last run (`lastRunAt`, `lastRunVersion`, `lastRunCount`, `lastRunBy`,
+`lastRunUser`), the last failure (`lastErrorAt`, `lastError`) and the lock of a run in progress
+(`lockedAt`, `lockedBy`). It is hidden in the admin panel and closed to REST and GraphQL. Read
+it through `getUpgradeStatus`.
+
 ### Refunds
 
 | Field | Notes |
@@ -132,8 +140,10 @@ From `@xtr-dev/payload-billing`:
 | `expirePendingPayments` | `payload`, `{ afterHours? }`. Defaults to the `pendingPaymentExpiry` option's `afterHours`, and to 24 without that option | `Promise<ExpirePendingPaymentsResult>`: `{ canceled: Payment[], updated: Payment[], skipped: { paymentId, reason }[], failed: { paymentId, error }[] }`, see [Expire pending payments](./payments.md#expire-pending-payments). A payment whose check throws is logged, listed in `failed` and tried again by the next run | `afterHours` is not a positive number |
 | `isAdminCollectionUser` | Payload's access arguments: `{ req }` | `boolean`: whether the request's user signed in through the admin collection (`admin.user`). The default `read` access of the three collections, and the default of every operation up to 0.16.0. Pass it as `access` to allow the writes again, see [The check of 0.16.0](./configuration.md#the-check-of-0160) | |
 | `redactProviderData` | `providerData`, `payment: { provider?, returnToken? }` | A copy of `providerData` with the payment's return token replaced by `{returnToken}` and, for a `stripe` payment, without any `client_secret` and with every `next_action` reduced to its `type`. The payments collection applies it to every write. For provider data you keep elsewhere, and to clean rows from before it existed, see the [upgrade notes](../UPGRADING.md) | |
+| `getUpgradeStatus` | `payload` | `Promise<UpgradeStatus>`: `{ pendingSteps, steps, recordStore, version }`. Every upgrade step with what the data says about it (`state`, `pending`, `unchangeable`) and the record of its last run. Reads only. See [See what is pending](./upgrade-steps.md#see-what-is-pending) | |
+| `runUpgradeSteps` | `payload`, `{ ids?, trigger? }`. `ids` names the steps, default all; `trigger` is `'migration'` or `'script'`, for the record | `Promise<UpgradeStepResult[]>`: `{ id, count, outcome, recorded }` per step, in the order they ran. `outcome` is `ran`, or `skipped` when another run finished the work while this call waited. Can be called from a migration file or a script, see [Run the steps](./upgrade-steps.md#run-the-steps) | An id is not a step of the plugin (before anything runs); a step throws (the steps before it stay done) |
 | `removeStoredPaymentRefunds` | `payload` | `Promise<number>`. A one-time MongoDB cleanup after upgrading from 0.7.0 or older, see the [upgrade notes](../UPGRADING.md). Can be called from a migration file or a script | |
-| `repairUnreadableInvoiceFigures` | An upgrade step, not a function: `{ id, sinceVersion, safeWhileOldInstancesRun, check(payload), run(payload) }` | `check` resolves to the number of invoices whose `taxAmount` or `discountAmount` 0.16.0 stored as "not a number" (Postgres and SQLite) or whose `taxAmount` it stored empty (every database); `run` writes 0 there and resolves to the number of invoices it changed. Running it again changes nothing. Both can be called from a migration file or a script. See the [upgrade notes](../UPGRADING.md). Its type is exported as `UpgradeStep` | |
+| `repairUnreadableInvoiceFigures` | An upgrade step, not a function: `{ id, sinceVersion, safeWhileOldInstancesRun, check(payload), run(payload) }` | `check` resolves to the number of invoices whose `taxAmount` or `discountAmount` 0.16.0 stored as "not a number" (Postgres and SQLite) or whose `taxAmount` it stored empty (every database); `run` writes 0 there and resolves to the number of invoices it changed. Running it again changes nothing. Both can be called from a migration file or a script. See the [upgrade notes](../UPGRADING.md). Its type is exported as `UpgradeStep`. `runUpgradeSteps` runs this step and the next two with one call, and a run through `run` is recorded like any other | |
 | `trimInvoiceNumbers` | An upgrade step, like `repairUnreadableInvoiceFigures` | `check` resolves to the number of invoices whose stored number has white space around it, by what JavaScript's `trim()` removes (0.16.0 stored a number as it was sent); `run` stores those numbers trimmed and resolves to the number it changed. A number that another invoice has in its trimmed form is logged and left as it is, see the [upgrade notes](../UPGRADING.md) | |
 | `linkRecordedPayments` | An upgrade step, like `repairUnreadableInvoiceFigures` | `check` resolves to the number of invoices that record a payment which does not point back at them (0.16.0 did not write that link when an update gave an invoice its payment); `run` writes the invoice into the payment where one invoice records it and the payment points nowhere, and resolves to the number of payments it changed. A payment that two invoices record, or that points at another invoice, is logged and left as it is, see the [upgrade notes](../UPGRADING.md) | |
 | `getPluginLogger` | `payload` | The plugin's logger: a child of `payload.logger`, at that logger's level unless `PAYLOAD_BILLING_LOG_LEVEL` names another. For a custom provider that should log like the built-in ones | |
@@ -194,7 +204,21 @@ Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `In
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,
 `TestProviderConfig`, `TestProviderConfigResponse`, `PaymentScenario`,
-`PaymentOutcome`, `PaymentMethod`, `RefundScenarioId`. `AdvancedTestProviderConfig` is another name
+`PaymentOutcome`, `PaymentMethod`, `RefundScenarioId`, `UpgradeStep`, `UpgradeStepsConfig`,
+`UpgradeStepsAccess`, `UpgradeStatus`, `UpgradeStepStatus`, `UpgradeStepState`, `UpgradeStepRun`,
+`UpgradeStepTrigger`, `UpgradeStepResult`, `RunUpgradeStepsOptions`, `UpgradeStepsRunResponse`,
+`UpgradeStepDefinition`, `UpgradeStepCheck`. `AdvancedTestProviderConfig` is another name
 for `TestProviderConfig`. `RefundPaymentArgs` is the second argument of `refundPayment`.
 
-There are no `/client` or `/rsc` entry points.
+`@xtr-dev/payload-billing/rsc` exports `UpgradeStepsView` and `UpgradeStepsBanner`, the server
+components of the admin page of the [upgrade steps](./upgrade-steps.md#from-the-admin-panel).
+Payload loads them through the import map when `upgradeSteps.access` or `upgradeSteps.adminView`
+is set; your own code does not import them. It is the only entry that imports `react` and
+`@payloadcms/next`, which are optional peer dependencies for that reason.
+
+There is no `/client` entry point.
+
+## Endpoints of the upgrade steps
+
+`GET /api/payload-billing/upgrade-steps` and `POST /api/payload-billing/upgrade-steps/run`, for
+the users `upgradeSteps.access` allows. See [The endpoints](./upgrade-steps.md#the-endpoints).

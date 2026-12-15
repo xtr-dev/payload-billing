@@ -90,6 +90,10 @@ const buildConfigWithSQLite = () => {
             customUiRoute: '/test-payment',
           })
         ],
+        // Staff see the upgrade steps in the admin panel, at /admin/billing-upgrade-steps, and
+        // can run the pending ones there. Without `access` nobody can, and steps are run from a
+        // migration file or a script.
+        upgradeSteps: { access: ({ req }) => req.user?.role === 'staff' },
         // Two tax categories, so that an invoice made in the admin panel can name one on a
         // line and have its tax calculated.
         tax: {

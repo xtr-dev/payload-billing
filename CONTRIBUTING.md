@@ -12,7 +12,7 @@ pnpm test:oldest-payload  # the tests on the oldest Payload of the peer range, s
 pnpm typecheck
 pnpm lint
 pnpm test:pack      # build and check the packed exports
-pnpm test:upgrade   # build, then upgrade a database that 0.16.0 filled, with the steps of UPGRADING.md
+pnpm test:upgrade   # build, then upgrade databases that 0.16.0 and the latest release filled, see below
 ```
 
 The repository uses pnpm 9 or 10. See [dev/README.md](./dev/README.md) for the demo app.
@@ -32,14 +32,6 @@ docker stop billing-test-postgres
 
 The Postgres connections of the tests set `lock_timeout`, so a write that waits on a lock held by
 its own request fails after a few seconds instead of hanging the run.
-
-`pnpm test:upgrade` runs on SQLite by default and needs the npm registry, from which it downloads
-0.16.0. With `DATABASE_ADAPTER=postgres` and the same `DATABASE_URI` it runs on the Postgres
-server, in two databases named `billing_upgrade_…` that it drops when it is done:
-
-```bash
-DATABASE_ADAPTER=postgres DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:upgrade
-```
 
 ## Tests on MongoDB
 
@@ -89,6 +81,50 @@ SQLite. When you write to the database around Payload's operations (`payload.db.
 statement of your own), or add a `where` with an operator the plugin does not use yet, run the
 tests that cover it with this command as well.
 
+## The upgrade test
+
+`pnpm test:upgrade` installs a host application with a published version of the plugin, creates
+the schema and stores data with it, installs this build in its place and upgrades the database
+the way UPGRADING.md says. Then it does the upgrade a second time, which must find nothing left
+to do. The tests in `dev/` start on empty databases and cannot show a migration or a step that
+fails on what an earlier version stored.
+
+The runner is shared by the xtr-dev plugins.
+[Its README](https://github.com/xtr-dev/.github/blob/main/upgrade-test/README.md) describes the
+phases of a run and the files a plugin supplies. `upgrade-test/run.mjs` downloads it, so the
+test needs the network: for the runner, and for the npm registry.
+
+```bash
+pnpm test:upgrade                              # SQLite, with migrations and with schema push
+pnpm test:upgrade --mode migrations            # one mode: migrations or push
+pnpm test:upgrade --from one-call              # one version or scenario of upgrade-test/config.json
+DATABASE_ADAPTER=mongodb pnpm test:upgrade     # starts an in-memory replica set
+DATABASE_ADAPTER=postgres pnpm test:upgrade    # starts a Postgres container with Docker
+DATABASE_ADAPTER=postgres DATABASE_URI=postgres://postgres:postgres@127.0.0.1:5432/postgres pnpm test:upgrade
+```
+
+With `DATABASE_URI` the test creates databases of its own on that server, named
+`upgrade_test_…`, and drops them when it is done. A failure names the phase it happened in,
+for example `seed`, `upgrade-schema`, `upgrade-steps` or `assert`.
+
+What this plugin supplies is in `upgrade-test/`:
+
+- `config.json` lists the databases and the versions to upgrade from. 0.16.0 is there twice,
+  once for each form UPGRADING.md gives for the upgrade steps: `named-steps` is the
+  `repair_invoice_figures` migration that names the three steps of 0.17, `one-call` the
+  migration that calls `runUpgradeSteps`. `latest` is the newest version on npm.
+- `seed.mjs` runs with the old version. On 0.16 it stores what only that version could: empty
+  and unreadable figures, numbers with white space behind them, a payment without its invoice.
+- `assert.mjs` runs with this build, before the upgrade steps (`beforeSteps`) and after them.
+- `steps.mjs` hands the runner the upgrade steps: the migration files cut out of UPGRADING.md,
+  the same calls from a script for a database without migrations, and the pending steps
+  from `getUpgradeStatus`. The test fails when a step is pending after the steps ran, or when
+  the second run changes a document.
+
+On SQLite with schema push the result of an upgrade from 0.16.0 carries a note: the second
+start of Payload failed once on `index … already exists`. That is the fault of Payload's schema
+push that UPGRADING.md describes, and the runner accepts it once.
+
 ## Adding an upgrade step
 
 An upgrade step is a one-off change to stored data that a release asks hosts to run.
@@ -130,9 +166,23 @@ needed on a database that holds no payments, invoices or refunds at start. Prefe
 
 Tests: `dev/upgrade-steps.spec.ts` holds the rules every step has to meet (a unique id, a
 version, a description, a second run that changes nothing) and picks up a new step by itself.
-Add a spec for what the step changes and what it leaves alone, on all three databases. If the
-step repairs what an earlier release stored, seed that in `scripts/verify-upgrade.sh` and
-raise the counts it expects.
+Add a spec for what the step changes and what it leaves alone, on all three databases.
+
+The upgrade test picks up a new step by itself as far as "nothing is pending after the steps
+ran, and a second run changes nothing" goes. That only means something when the database of
+the old version holds documents the step has to change, so add the case:
+
+1. In `upgrade-test/seed.mjs`, store what the step repairs, with the version that could still
+   store it. If only a version older than `latest` could, add that version to `from` in
+   `upgrade-test/config.json`, and branch on `from.version` in the seed as `isLegacy` does.
+2. In `upgrade-test/assert.mjs`, add the step to the list of ids in the default export, and
+   check its count before and after the steps (`statusPending`, and the `counts` of the runs
+   that were recorded).
+3. If the step is one a host calls by name, add it to `run` in `upgrade-test/steps.mjs`.
+   Steps that only run through `runUpgradeSteps` need nothing there.
+4. Run `pnpm test:upgrade` on SQLite, Postgres and MongoDB. MongoDB cannot hold every value
+   the other two can ("not a number", for one), so the counts can differ there:
+   `unreadableFigures` in `upgrade-test/shared.mjs` shows how the test deals with that.
 
 Docs: add the step to the table in `docs/upgrade-steps.md`, and say in `UPGRADING.md` what it
 changes and why. A host that calls `runUpgradeSteps` from a migration file created for an

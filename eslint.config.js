@@ -20,6 +20,9 @@ export const defaultESLintIgnores = [
   '**/node_modules/',
   '**/temp/',
   '**/dev/**', // Ignore dev demo directory
+  // The scripts of the upgrade test run inside a host application that the test installs,
+  // against the plugin as a package, and are not part of the TypeScript project.
+  '**/upgrade-test/**',
 ]
 
 export default [

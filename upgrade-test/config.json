@@ -1,0 +1,9 @@
+{
+  "adapters": ["sqlite", "postgres", "mongodb"],
+  "from": [
+    { "version": "0.16.0", "scenario": "named-steps" },
+    { "version": "0.16.0", "scenario": "one-call" },
+    "latest"
+  ],
+  "forbidTableRebuild": true
+}

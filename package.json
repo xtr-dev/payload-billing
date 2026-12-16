@@ -120,7 +120,7 @@
     "react-dom": "19.3.1",
     "rimraf": "6.1.5",
     "sharp": "0.35.6",
-    "stripe": "^22.5.0",
+    "stripe": "^23.3.0",
     "tailwindcss": "^4.1.17",
     "tsc-alias": "^1.8.16",
     "typescript": "5.9.3",

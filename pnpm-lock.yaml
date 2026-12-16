@@ -105,8 +105,8 @@ importers:
         specifier: 0.35.6
         version: 0.35.6(@types/node@22.20.8)
       stripe:
-        specifier: ^22.5.0
-        version: 22.6.2(@types/node@22.20.8)
+        specifier: ^23.3.0
+        version: 23.3.0(@types/node@22.20.8)
       tailwindcss:
         specifier: ^4.1.17
         version: 4.3.5
@@ -5043,11 +5043,11 @@ packages:
     resolution: {integrity: sha512-ErcwpJBYr8EfX/Br7JauOIGXoRE92w0hVtuS9j92UFgbATxA+WRSIZksSUDzEeItfWB/0QCEprTZT55RSINUHQ==}
     engines: {node: '>=22'}
 
-  stripe@22.6.2:
-    resolution: {integrity: sha512-PwRE2scocvXqDKPiskMa5vRJEAEkq46W69XyUYmAwrNSLr675lQnfqLwnsndAWizwgihOWw/irLmoFRo3ez7ew==}
-    engines: {node: '>=18'}
+  stripe@23.3.0:
+    resolution: {integrity: sha512-bRi5Ow6G0/d+S+lOhlLnpMUqg5j0ZmW/64/GO+Y37VuJghaRctpF0ypnUcC9WKlFczzyFOgZImZsEfR6PPXG6w==}
+    engines: {node: '>=20'}
     peerDependencies:
-      '@types/node': '>=18'
+      '@types/node': '>=20'
     peerDependenciesMeta:
       '@types/node':
         optional: true
@@ -10968,7 +10968,7 @@ snapshots:
 
   strip-json-comments@5.1.0: {}
 
-  stripe@22.6.2(@types/node@22.20.8):
+  stripe@23.3.0(@types/node@22.20.8):
     optionalDependencies:
       '@types/node': 22.20.8
 

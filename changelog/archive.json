@@ -3,6 +3,36 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.11.2",
+      "date": "2026-12-11",
+      "commit": "b88c56c",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep status required in the generated types (#149)",
+            "commit": "c3bd112",
+            "hash": "c3bd11244620ccf48d465ae55ed89f8e52e35eb0",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.11.2 section and say what 0.11.1 contained (#150)",
+            "commit": "b88c56c",
+            "hash": "b88c56cb7eaa4e98410805fb5109e115f9b4750e",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.11.1",
       "date": "2026-12-11",
       "commit": "0baa1f7",

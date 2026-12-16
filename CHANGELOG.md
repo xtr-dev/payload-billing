@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.18.0](https://github.com/xtr-dev/payload-billing/compare/v0.17.1...v0.18.0) - 2026-12-16
+
+### Features
+- track upgrade steps, with a status, one call to run them, an admin view and optional automatic running ([#223](https://github.com/xtr-dev/payload-billing/issues/223)) ([f27636d](https://github.com/xtr-dev/payload-billing/commit/f27636d012cc817ebb438c7e7ef3ae2ff45d7435))
+
+### Other
+- run the shared upgrade test in place of scripts/verify-upgrade.sh ([#225](https://github.com/xtr-dev/payload-billing/issues/225)) ([1f2e1ee](https://github.com/xtr-dev/payload-billing/commit/1f2e1eebafe180c3fc47162c3d23a15e72bee1b9))
+- **deps-dev:** force mongodb 7.10.0 and bson 7.3.4 in the dev tree ([#224](https://github.com/xtr-dev/payload-billing/issues/224)) ([d65b59c](https://github.com/xtr-dev/payload-billing/commit/d65b59ceb355b7fef6c0138610a861fa306c6a1f))
+- resolve pdfmake from the Next.js config file in the standalone setup ([#222](https://github.com/xtr-dev/payload-billing/issues/222)) ([fda514d](https://github.com/xtr-dev/payload-billing/commit/fda514dde43bf7c869e336c787419a40ef27a1b8))
+
 ## [0.17.1](https://github.com/xtr-dev/payload-billing/compare/v0.17.0...v0.17.1) - 2026-12-15
 
 ### Features

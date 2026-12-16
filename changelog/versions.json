@@ -3,6 +3,54 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.18.0",
+      "date": "2026-12-16",
+      "commit": "1f2e1ee",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "track upgrade steps, with a status, one call to run them, an admin view and optional automatic running (#223)",
+            "commit": "f27636d",
+            "hash": "f27636d012cc817ebb438c7e7ef3ae2ff45d7435",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "test",
+            "scope": null,
+            "description": "run the shared upgrade test in place of scripts/verify-upgrade.sh (#225)",
+            "commit": "1f2e1ee",
+            "hash": "1f2e1eebafe180c3fc47162c3d23a15e72bee1b9",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "build",
+            "scope": "deps-dev",
+            "description": "force mongodb 7.10.0 and bson 7.3.4 in the dev tree (#224)",
+            "commit": "d65b59c",
+            "hash": "d65b59ceb355b7fef6c0138610a861fa306c6a1f",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "resolve pdfmake from the Next.js config file in the standalone setup (#222)",
+            "commit": "fda514d",
+            "hash": "fda514dde43bf7c869e336c787419a40ef27a1b8",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.17.1",
       "date": "2026-12-15",
       "commit": "4676ea5",
@@ -919,36 +967,6 @@
             "description": "make the README's warnings findable (#152)",
             "commit": "165a030",
             "hash": "165a030b4f10c627fd26545f4c9faf456870bc23",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.11.2",
-      "date": "2026-12-11",
-      "commit": "b88c56c",
-      "breaking": false,
-      "groups": {
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "keep status required in the generated types (#149)",
-            "commit": "c3bd112",
-            "hash": "c3bd11244620ccf48d465ae55ed89f8e52e35eb0",
-            "breaking": false,
-            "notes": []
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "name the 0.11.2 section and say what 0.11.1 contained (#150)",
-            "commit": "b88c56c",
-            "hash": "b88c56cb7eaa4e98410805fb5109e115f9b4750e",
             "breaking": false,
             "notes": []
           }

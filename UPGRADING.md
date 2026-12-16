@@ -4,7 +4,115 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
-## Unreleased
+## To 0.18.0
+
+### New: upgrade steps are tracked, and the schema has a new table
+
+An upgrade step is a one-off change to stored data that a version asks for:
+`repairUnreadableInvoiceFigures`, `trimInvoiceNumbers` and `linkRecordedPayments` of
+[To 0.17.0](#to-0170), and `removeStoredPaymentRefunds` for MongoDB. The plugin now keeps them
+in one list, records when each ran, and has one call that runs them all.
+[Upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md)
+describes all of it.
+
+Nothing you already did has to be done again, and nothing in your code has to change. The
+migration file and the script of [To 0.17.0](#to-0170) keep working as written, and the four
+functions return what they returned.
+
+**What to do: one schema migration on Postgres and SQLite.** The record of the steps is a new
+hidden collection, `billing-upgrade-steps`. With migrations, create and run one as for any new
+collection:
+
+```bash
+pnpm payload migrate:create billing_upgrade_steps
+pnpm payload migrate
+```
+
+On Payload 3.96 the migration creates one table, `billing_upgrade_steps`, and changes no
+other table. On Payload 3.37 it also adds a column for the collection to
+`payload_locked_documents_rels`, as for any new collection; which version in between stopped
+doing that was not checked. In development, where Payload pushes the schema, and on MongoDB
+there is nothing to run.
+`collections.upgradeSteps` gives the collection another slug.
+
+**What you see if you change nothing:**
+
+- Until the table exists (Postgres and SQLite with migrations), Payload starts and serves
+  requests as before, and the plugin logs one warning at every start that names the
+  collection and the two commands. The steps can still be run from a migration file or a
+  script, without a record. Nothing else of the plugin reads the table.
+- The warning at start for a step that has work is worded differently: one line per step, with
+  its id, the version it came with, the number of documents and the call that runs it. As
+  before, there is none when no step has work, and no step runs by itself.
+- The first start of a new installation, one without payments, invoices and refunds, writes
+  nothing. A start on a database with billing documents writes nothing either.
+- Each run of a step writes one document to the new collection, also a run through the
+  functions of 0.17.
+- Two endpoints are added, `GET /api/payload-billing/upgrade-steps` and
+  `POST /api/payload-billing/upgrade-steps/run`. They answer 401 without a signed-in user and
+  403 to every user until you set `upgradeSteps.access`.
+- Nothing is added to the admin panel, and your import map does not change, until you set
+  `upgradeSteps.access` or `upgradeSteps.adminView`.
+- The package has two more optional peer dependencies, `react` and `@payloadcms/next`, for
+  the admin page. They are imported only by the new `@xtr-dev/payload-billing/rsc` entry, and
+  a project with an admin panel has both.
+
+**One call for every step.** From this version on, the migration file of an upgrade can call
+`runUpgradeSteps` and no longer has to name the steps. Create an empty migration with
+`pnpm payload migrate:create run_billing_upgrade_steps --force-accept-warning` and replace its
+content with:
+
+```typescript
+import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
+
+import { runUpgradeSteps } from '@xtr-dev/payload-billing'
+
+export async function up({ payload }: MigrateUpArgs): Promise<void> {
+  for (const { id, count } of await runUpgradeSteps(payload, { trigger: 'migration' })) {
+    payload.logger.info(`Upgrade step ${id} changed ${count} document(s)`)
+  }
+}
+
+export async function down(_args: MigrateDownArgs): Promise<void> {
+  // The steps replace values that carried no information, so there is nothing to put back.
+}
+```
+
+Then run `pnpm payload migrate`. Keep the file apart from the migration that changes the
+schema, and after it: Payload commits one migration before it starts the next, and the steps
+write outside the migration's transaction. For a project that comes from 0.16.0 this file
+takes the place of the `repair_invoice_figures` migration of [To 0.17.0](#to-0170). A project
+that already ran that one does not need this one: all its steps find nothing to do.
+
+Without migrations, and on MongoDB, the same call from a script:
+
+```typescript
+import config from '@payload-config'
+import { runUpgradeSteps } from '@xtr-dev/payload-billing'
+import { getPayload } from 'payload'
+
+const payload = await getPayload({ config })
+for (const { id, count } of await runUpgradeSteps(payload, { trigger: 'script' })) {
+  payload.logger.info(`Upgrade step ${id} changed ${count} document(s)`)
+}
+await payload.db.destroy?.()
+process.exit(0)
+```
+
+`getUpgradeStatus(payload)` returns which steps are pending, read from the data, with the
+record of their last run. It reports nothing pending once the steps have run.
+
+`pnpm test:upgrade` in the plugin's repository runs both forms on a database that 0.16.0
+filled, on SQLite and on Postgres: the `repair_invoice_figures` migration as written in
+[To 0.17.0](#to-0170), and the one-call file of this section on a second copy. After each,
+`getUpgradeStatus` reports no pending step.
+
+**Optional: the admin panel and automatic running.** `upgradeSteps.access` says who may see and
+run the steps in the admin panel, and `upgradeSteps.autoRun` lets the plugin run pending steps
+when the application starts. Both are off by default. See
+[Upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md).
+
+## To 0.17.0
 
 ### Breaking: the API refuses writes to payments, invoices and refunds until you set `access`
 
@@ -988,112 +1096,6 @@ Three things to know before customers use the endpoint:
 Everything for PDFs is exported from `@xtr-dev/payload-billing/pdf`, and only that entry point's
 types use pdfmake's. Install `@types/pdfmake` as a dev dependency when you import it. A project
 that does not use the PDFs needs neither package, also with `skipLibCheck: false`.
-
-### New: upgrade steps are tracked, and the schema has a new table
-
-An upgrade step is a one-off change to stored data that a version asks for:
-`repairUnreadableInvoiceFigures`, `trimInvoiceNumbers` and `linkRecordedPayments` above, and
-`removeStoredPaymentRefunds` for MongoDB. The plugin now keeps them in one list, records when
-each ran, and has one call that runs them all.
-[Upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md)
-describes all of it.
-
-Nothing you already did has to be done again, and nothing in your code has to change. The
-migration file and the script of the sections above keep working as written, and the four
-functions return what they returned.
-
-**What to do: one schema migration on Postgres and SQLite.** The record of the steps is a new
-hidden collection, `billing-upgrade-steps`. With migrations, create and run one as for any new
-collection:
-
-```bash
-pnpm payload migrate:create billing_upgrade_steps
-pnpm payload migrate
-```
-
-On Payload 3.96 the migration creates one table, `billing_upgrade_steps`, and changes no
-other table. On Payload 3.37 it also adds a column for the collection to
-`payload_locked_documents_rels`, as for any new collection; which version in between stopped
-doing that was not checked. In development, where Payload pushes the schema, and on MongoDB
-there is nothing to run.
-`collections.upgradeSteps` gives the collection another slug.
-
-**What you see if you change nothing:**
-
-- Until the table exists (Postgres and SQLite with migrations), Payload starts and serves
-  requests as before, and the plugin logs one warning at every start that names the
-  collection and the two commands. The steps can still be run from a migration file or a
-  script, without a record. Nothing else of the plugin reads the table.
-- The warning at start for a step that has work is worded differently: one line per step, with
-  its id, the version it came with, the number of documents and the call that runs it. As
-  before, there is none when no step has work, and no step runs by itself.
-- The first start of a new installation, one without payments, invoices and refunds, writes
-  nothing. A start on a database with billing documents writes nothing either.
-- Each run of a step writes one document to the new collection, also a run through the
-  functions of 0.17.
-- Two endpoints are added, `GET /api/payload-billing/upgrade-steps` and
-  `POST /api/payload-billing/upgrade-steps/run`. They answer 401 without a signed-in user and
-  403 to every user until you set `upgradeSteps.access`.
-- Nothing is added to the admin panel, and your import map does not change, until you set
-  `upgradeSteps.access` or `upgradeSteps.adminView`.
-- The package has two more optional peer dependencies, `react` and `@payloadcms/next`, for
-  the admin page. They are imported only by the new `@xtr-dev/payload-billing/rsc` entry, and
-  a project with an admin panel has both.
-
-**One call for every step.** From this version on, the migration file of an upgrade can call
-`runUpgradeSteps` and no longer has to name the steps. Create an empty migration with
-`pnpm payload migrate:create run_billing_upgrade_steps --force-accept-warning` and replace its
-content with:
-
-```typescript
-import type { MigrateDownArgs, MigrateUpArgs } from '@payloadcms/db-postgres' // or '@payloadcms/db-sqlite'
-
-import { runUpgradeSteps } from '@xtr-dev/payload-billing'
-
-export async function up({ payload }: MigrateUpArgs): Promise<void> {
-  for (const { id, count } of await runUpgradeSteps(payload, { trigger: 'migration' })) {
-    payload.logger.info(`Upgrade step ${id} changed ${count} document(s)`)
-  }
-}
-
-export async function down(_args: MigrateDownArgs): Promise<void> {
-  // The steps replace values that carried no information, so there is nothing to put back.
-}
-```
-
-Then run `pnpm payload migrate`. Keep the file apart from the migration that changes the
-schema, and after it: Payload commits one migration before it starts the next, and the steps
-write outside the migration's transaction. For a project that comes from 0.16.0 this file
-takes the place of the `repair_invoice_figures` migration above. A project that already ran
-that one does not need this one: all its steps find nothing to do.
-
-Without migrations, and on MongoDB, the same call from a script:
-
-```typescript
-import config from '@payload-config'
-import { runUpgradeSteps } from '@xtr-dev/payload-billing'
-import { getPayload } from 'payload'
-
-const payload = await getPayload({ config })
-for (const { id, count } of await runUpgradeSteps(payload, { trigger: 'script' })) {
-  payload.logger.info(`Upgrade step ${id} changed ${count} document(s)`)
-}
-await payload.db.destroy?.()
-process.exit(0)
-```
-
-`getUpgradeStatus(payload)` returns which steps are pending, read from the data, with the
-record of their last run. It reports nothing pending once the steps above have run.
-
-`pnpm test:upgrade` in the plugin's repository runs both forms on a database that 0.16.0
-filled, on SQLite and on Postgres: the `repair_invoice_figures` migration as written above,
-and the one-call file of this section on a second copy. After each, `getUpgradeStatus` reports
-no pending step.
-
-**Optional: the admin panel and automatic running.** `upgradeSteps.access` says who may see and
-run the steps in the admin panel, and `upgradeSteps.autoRun` lets the plugin run pending steps
-when the application starts. Both are off by default. See
-[Upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md).
 
 ### Going back to 0.16.0
 

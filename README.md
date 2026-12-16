@@ -117,7 +117,7 @@ All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 | Payload | `^3.37.0`. The test suite runs on 3.96, and most of it on 3.37.0 with Postgres and MongoDB as well |
 | Node.js | `^22.23.5`, `^24.22.3` or `>=26.13.1` |
 | Database | SQLite, Postgres or MongoDB. Use one with transactions in production: Postgres, MongoDB as a replica set, or SQLite with `transactionOptions`. [Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions) explains what changes without them |
-| `stripe` | `>=18.5.0 <23`, only if you use Stripe |
+| `stripe` | `>=18.5.0 <24`, only if you use Stripe |
 | `@mollie/api-client` | `^4.0.0`, only if you use Mollie |
 
 `stripe` and `@mollie/api-client` are optional peer dependencies: installing the plugin does not
@@ -446,9 +446,10 @@ missing, is not `https://` or points at localhost.
 
 ## Go live with Stripe
 
-1. `pnpm add stripe@22`, and in your frontend `@stripe/stripe-js`, the package that loads
-   Stripe.js. The plugin supports `stripe` 18.5 up to and including 22; without a version,
-   `pnpm add stripe` installs a newer major and pnpm warns about the peer dependency.
+1. `pnpm add stripe@23`, and in your frontend `@stripe/stripe-js`, the package that loads
+   Stripe.js. The plugin supports `stripe` 18.5 up to and including 23. Without a version,
+   `pnpm add stripe` installs the newest major, and pnpm warns about the peer dependency when
+   that major is newer than 23.
 2. In the Stripe dashboard, under Developers > Webhooks, add the endpoint
    `https://<your site>/api/payload-billing/stripe/webhook` with the events
    `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` and
@@ -774,7 +775,7 @@ options, the hook with examples, fonts for other scripts and what was not tested
   with `enabled: false`.
 - **`The Stripe provider needs the "stripe" package, which is not installed`**, or the same for
   Mollie and `@mollie/api-client`. Payload fails to start with this error when a provider is in
-  `providers` and its SDK is not in your project. Run `pnpm add stripe@22` or
+  `providers` and its SDK is not in your project. Run `pnpm add stripe@23` or
   `pnpm add @mollie/api-client`.
 - **Payload fails to start with an error about `testProvider`.** The test provider is enabled
   while `NODE_ENV` is `production`.

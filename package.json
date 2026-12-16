@@ -64,7 +64,7 @@
     "test:postgres": "cross-env DATABASE_ADAPTER=postgres vitest run",
     "test:oldest-payload": "sh scripts/test-oldest-payload.sh",
     "test:pack": "pnpm build && sh scripts/verify-packed-exports.sh",
-    "test:upgrade": "pnpm build && sh scripts/verify-upgrade.sh",
+    "test:upgrade": "pnpm build && node upgrade-test/run.mjs",
     "test:int": "vitest",
     "typecheck": "tsc --noEmit"
   },

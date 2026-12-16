@@ -53,13 +53,6 @@ jobs:
             mongodb: true
           - name: Build and verify packed exports
             run: pnpm test:pack
-          # The upgrade UPGRADING.md documents, run for real: a SQLite database made by the
-          # previous release (from npm) is migrated with this build and read back, and the
-          # repair migration printed in UPGRADING.md is run with `payload migrate`. The tests
-          # start on empty databases and cannot show a migration that fails on existing data,
-          # nor code that fails inside `payload migrate`.
-          - name: Upgrade from the previous release (SQLite)
-            run: pnpm test:upgrade
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -133,15 +126,6 @@ jobs:
         env:
           # Only used to reach the server: the tests create their own databases on it and
           # drop them afterwards (dev/helpers/globalSetup.ts).
-          DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres
-
-      # The same upgrade as "Upgrade from the previous release (SQLite)" above, on this job's
-      # Postgres server: the two databases differ in how they store the figures the repair
-      # migration is for, and in how a migration is run (in a transaction here).
-      - name: Upgrade from the previous release (Postgres)
-        run: pnpm test:upgrade
-        env:
-          DATABASE_ADAPTER: postgres
           DATABASE_URI: postgres://postgres:postgres@127.0.0.1:5432/postgres
 
   # The tests on Postgres once more, on the oldest Payload the package's peer dependency range
@@ -220,3 +204,19 @@ jobs:
         env:
           DATABASE_ADAPTER: mongodb
           MONGOMS_DOWNLOAD_DIR: ${{ runner.temp }}/mongodb-binaries
+
+  # The upgrades UPGRADING.md documents, run for real: a database that a published version
+  # filled (0.16.0, and the latest release) is upgraded with this build and read back, with
+  # migrations and with the schema push of development on SQLite and Postgres, and on a
+  # MongoDB replica set, one job each. The tests start on empty databases and cannot show a
+  # migration that fails on existing data, nor code that fails inside `payload migrate`.
+  # What is seeded and checked is in upgrade-test/; the runner is shared by the xtr-dev
+  # plugins. The commit pinned here and as `runner-ref` becomes `v1` once that tag includes
+  # the upgrade test; upgrade-test/run.mjs pins the same commit for local runs.
+  upgrade:
+    name: Upgrade
+    uses: xtr-dev/.github/.github/workflows/plugin-upgrade-test.yml@b42d50a39052b6dc0f1c4bbbd1c30c1481fa4070
+    permissions:
+      contents: read
+    with:
+      runner-ref: b42d50a39052b6dc0f1c4bbbd1c30c1481fa4070

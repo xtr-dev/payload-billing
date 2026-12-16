@@ -170,7 +170,7 @@ stripeProvider({
 |---|---|---|---|
 | `secretKey` | `string` | required | `stripeProvider()` throws without it |
 | `webhookSecret` | `string` | none | Without it the plugin registers no webhook endpoint, logs a warning at startup, and no payment ever leaves `pending` |
-| `apiVersion` | `string` | `'2025-08-27.basil'` | The Stripe API version the SDK is created with, whichever SDK version is installed. The test suite runs with `stripe` 22 |
+| `apiVersion` | `string` | `'2025-08-27.basil'` | The Stripe API version the SDK is created with, whichever SDK version is installed. The test suite runs with `stripe` 23 |
 | `returnUrl` | `string` | none | Stored as the payment's `redirectUrl` when it has none. `{returnToken}` is filled in |
 
 - The plugin creates a PaymentIntent with `automatic_payment_methods` enabled. It does not create

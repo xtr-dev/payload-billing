@@ -1,5 +1,7 @@
 
 export { billingPlugin } from './plugin/index'
+export { getBillingCollections } from './plugin/billingCollections'
+export type { BillingCollections } from './plugin/billingCollections'
 export type { BillingPluginConfig, UpgradeStepsConfig, CustomerInfoExtractor, ExtractedCustomerInfo, AdvancedTestProviderConfig, RefundHook, RefundHookArgs, DuplicatePaymentHook, DuplicatePaymentHookArgs, InvoiceNumberConfig, InvoiceNumberFormatArgs, InvoiceNumberSeriesArgs, InvoicePdfOption, TaxCategoryConfig, TaxConfig } from './plugin/config'
 export type { Invoice, InvoiceTaxBreakdownRow, Payment, Refund } from './plugin/types/index'
 export { calculateInvoiceTotals, calculateRefundTax } from './utils/tax'

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.19.0](https://github.com/xtr-dev/payload-billing/compare/v0.18.1...v0.19.0) - 2026-12-18
+
+### Features
+- credit lines, invoice lines with a negative amount ([#233](https://github.com/xtr-dev/payload-billing/issues/233)) ([aa96806](https://github.com/xtr-dev/payload-billing/commit/aa96806724e121b2b9f74289c64fa2f5f026ea94))
+- getBillingCollections, the slugs billing registered, for plugins that build on it ([#232](https://github.com/xtr-dev/payload-billing/issues/232)) ([6dac3bb](https://github.com/xtr-dev/payload-billing/commit/6dac3bb4e81378043973d6781483d12894b71fea))
+
+### Fixes
+- test provider status answers the stored outcome after a restart ([#230](https://github.com/xtr-dev/payload-billing/issues/230)) ([d24ff7b](https://github.com/xtr-dev/payload-billing/commit/d24ff7b32c512c3efefe2ef5f1a7c832cbf7c9ad))
+- log the logger set-up, the test provider start and created documents at debug ([#229](https://github.com/xtr-dev/payload-billing/issues/229)) ([b028900](https://github.com/xtr-dev/payload-billing/commit/b02890078612140f8495d723a45da48e74ab597d))
+
+### Other
+- **deps:** move @xtr-dev/payload-tx to ^0.3.0 ([#231](https://github.com/xtr-dev/payload-billing/issues/231)) ([9dacf8d](https://github.com/xtr-dev/payload-billing/commit/9dacf8d3b4cec77af5228320d275f02244d7fdb9))
+
 ## [0.18.1](https://github.com/xtr-dev/payload-billing/compare/v0.18.0...v0.18.1) - 2026-12-18
 
 ### Fixes

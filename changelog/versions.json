@@ -3,6 +3,65 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.19.0",
+      "date": "2026-12-18",
+      "commit": "aa96806",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "credit lines, invoice lines with a negative amount (#233)",
+            "commit": "aa96806",
+            "hash": "aa96806724e121b2b9f74289c64fa2f5f026ea94",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "getBillingCollections, the slugs billing registered, for plugins that build on it (#232)",
+            "commit": "6dac3bb",
+            "hash": "6dac3bb4e81378043973d6781483d12894b71fea",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "test provider status answers the stored outcome after a restart (#230)",
+            "commit": "d24ff7b",
+            "hash": "d24ff7b32c512c3efefe2ef5f1a7c832cbf7c9ad",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "log the logger set-up, the test provider start and created documents at debug (#229)",
+            "commit": "b028900",
+            "hash": "b02890078612140f8495d723a45da48e74ab597d",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "chore",
+            "scope": "deps",
+            "description": "move @xtr-dev/payload-tx to ^0.3.0 (#231)",
+            "commit": "9dacf8d",
+            "hash": "9dacf8d3b4cec77af5228320d275f02244d7fdb9",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.18.1",
       "date": "2026-12-18",
       "commit": "e9de5e4",
@@ -913,58 +972,6 @@
             "description": "name the 0.14.0 section in UPGRADING (#159)",
             "commit": "9f8ae92",
             "hash": "9f8ae925dfdfe97bdd459c6577b239709e3180b0",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.13.0",
-      "date": "2026-12-12",
-      "commit": "5cb0803",
-      "breaking": true,
-      "groups": {
-        "breaking": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
-            "commit": "81121ec",
-            "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "features": [
-          {
-            "type": "feat",
-            "scope": "stripe",
-            "description": "syncPayment, so syncPaymentFromProvider and the expiry sweep cover Stripe (#154)",
-            "commit": "ec814f1",
-            "hash": "ec814f1904fc28d0de5512943425dbff01ad8819",
-            "breaking": false,
-            "notes": []
-          }
-        ],
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "store an authorised Stripe payment that waits for capture as pending (#155)",
-            "commit": "81121ec",
-            "hash": "81121ec945f045ccfd6c0142b282c5bd20b7f39b",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "name the 0.13.0 section in UPGRADING (#156)",
-            "commit": "5cb0803",
-            "hash": "5cb0803dd9c4d0cb54cc3b816f2ed8b18b17defc",
             "breaking": false,
             "notes": []
           }

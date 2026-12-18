@@ -765,7 +765,9 @@ export const testProvider = (testConfig: TestProviderConfig) => {
         )
       }
 
-      logWebhookEvent('Test Provider', 'Test payment provider initialized', undefined, payload)
+      // Debug, not info: a start is not an event a reader acts on. The test mode warning below
+      // is the line that tells the host something, and it has its own switch.
+      createContextLogger(payload, 'Test Provider').debug('Test payment provider initialized')
 
       // Log test mode warnings if enabled
       if (testConfig.testModeIndicators?.consoleWarnings !== false && !hasGivenTestModeWarning()) {

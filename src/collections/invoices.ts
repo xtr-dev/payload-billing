@@ -1485,7 +1485,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           }
 
           if (operation === 'create') {
-            logger.info(`Invoice created: ${doc.number}`)
+            // Debug: the caller that created the invoice knows it did, and at info a seed that
+            // creates many invoices would print one line for each.
+            logger.debug(`Invoice created: ${doc.number}`)
 
             // A new invoice that records a payment is written into that payment, now that it
             // has an id. Creating the invoice locks the payment row until this request's

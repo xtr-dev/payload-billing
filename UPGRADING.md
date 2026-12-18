@@ -4,6 +4,25 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
+## To the version after 0.18.1
+
+### New: `recurring` on payments, and three new columns
+
+Payments have a new group of fields, `recurring`, for
+[saved payment methods](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#saved-payment-methods).
+Nothing changes for payments that do not use it.
+
+**What to do: one schema migration on Postgres and SQLite.** With migrations, create and run one:
+
+```bash
+pnpm payload migrate:create billing_recurring
+pnpm payload migrate
+```
+
+It adds the columns `recurring_mode`, `recurring_customer_id` and `recurring_mandate_id` to the
+payments table, and on Postgres an enum type for `recurring_mode`. In development, where Payload
+pushes the schema, and on MongoDB there is nothing to run.
+
 ## To 0.18.0
 
 ### New: upgrade steps are tracked, and the schema has a new table

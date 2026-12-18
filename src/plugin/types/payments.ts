@@ -45,6 +45,16 @@ export interface Payment {
    */
   linkCounter?: number | null;
   /**
+   * A payment that saves the payment method for later charges (`first`), or that charges a
+   * saved one without the customer (`renewal`). Set by the host's own code; the provider fills
+   * in `customerId` and `mandateId` when a first payment succeeds.
+   */
+  recurring?: {
+    mode?: ('first' | 'renewal') | null;
+    customerId?: string | null;
+    mandateId?: string | null;
+  };
+  /**
    * Additional metadata for the payment
    */
   metadata?:

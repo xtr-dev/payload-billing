@@ -56,8 +56,9 @@ export type CustomerInfo = NonNullable<InvoiceType['customerInfo']>
 export { getPluginLogger, createContextLogger } from './utils/logger'
 
 // Export test provider (always available)
-export { testProvider } from './providers/test'
+export { settleTestPayment, testProvider } from './providers/test'
 export type {
+  TestPaymentSettlement,
   TestProviderConfig,
   TestProviderConfigResponse,
   PaymentOutcome,

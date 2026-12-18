@@ -199,6 +199,24 @@ const PAYMENT_STATUSES = PAYMENT_STATUS_OPTIONS.map((option) => option.value)
 /** The payment statuses that say money was received, in full or with part or all of it refunded. */
 const MONEY_RECEIVED: string[] = ['succeeded', 'partially_refunded', 'refunded']
 
+/**
+ * Refuses `recurring` from a caller of the API (REST, GraphQL, the admin panel, the Local API
+ * with `overrideAccess: false`) when it differs from what is stored.
+ */
+const refuseRecurringFromApi: FieldHook = ({ originalDoc, overrideAccess, value }) => {
+  if (overrideAccess === true) {
+    return value
+  }
+  const comparable = (recurring: unknown) => {
+    const record = (typeof recurring === 'object' && recurring !== null ? recurring : {}) as Record<string, unknown>
+    return JSON.stringify(['mode', 'customerId', 'mandateId'].map((key) => record[key] ?? null))
+  }
+  if (comparable(value) !== comparable((originalDoc as Payment | undefined)?.recurring)) {
+    throw refusal("recurring is set by the host's own code only", { path: 'recurring' })
+  }
+  return value
+}
+
 export function createPaymentsCollection(pluginConfig: BillingPluginConfig): CollectionConfig {
   // Get slugs for relationships - these need to be determined before building fields
   const invoicesSlug = extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection)
@@ -489,6 +507,31 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       },
     },
     {
+      // A payment that saves the customer's payment method for later charges ('first'), or
+      // that charges a saved one without the customer ('renewal'). Only the host's own code
+      // sets it: a caller of the API that may create payments must not be able to charge
+      // someone else's saved payment method by naming its mandate.
+      name: 'recurring',
+      type: 'group',
+      admin: {
+        description: 'Saved payment method: set by your code, and by the provider when a first payment succeeds',
+        readOnly: true,
+      },
+      fields: [
+        {
+          name: 'mode',
+          type: 'select',
+          options: [
+            { label: 'First payment, saves the payment method', value: 'first' },
+            { label: 'Renewal, charges the saved payment method', value: 'renewal' },
+          ],
+        },
+        { name: 'customerId', type: 'text', admin: { description: "The customer at the provider" } },
+        { name: 'mandateId', type: 'text', admin: { description: 'The mandate or saved payment method at the provider' } },
+      ],
+      hooks: { beforeValidate: [refuseRecurringFromApi] },
+    },
+    {
       name: 'providerData',
       type: 'json',
       admin: {
@@ -567,6 +610,11 @@ export function createPaymentsCollection(pluginConfig: BillingPluginConfig): Col
       }
 
       const provider = resolvePaymentProvider(req.payload, data)
+
+      const recurringMode = data.recurring?.mode ?? null
+      if (recurringMode !== null && provider.supportsRecurring !== true) {
+        throw refusal(`The provider ${String(data.provider)} cannot save or charge payment methods`, { path: 'recurring.mode' })
+      }
 
       // Everything that can refuse the document has to happen before the provider is called:
       // once it is called, a payment exists there that the customer can pay.

@@ -276,9 +276,13 @@ export default async (context) => {
   }
 
   if (mode === 'migrations' && migration) {
-    // The record of the upgrade steps is a collection of the build, so its table has to be
-    // part of what `payload migrate:create` wrote.
-    assert.match(migration.up, /CREATE TABLE.*billing_upgrade_steps/, "the upgrade migration does not create the table of the upgrade steps' record")
+    // The record of the upgrade steps is a collection since 0.18, so its table has to be
+    // part of what `payload migrate:create` wrote when coming from an older version.
+    if (isLegacy(from)) {
+      assert.match(migration.up, /CREATE TABLE.*billing_upgrade_steps/, "the upgrade migration does not create the table of the upgrade steps' record")
+    }
+    // The fields of saved payment methods are new after 0.18.1.
+    assert.match(migration.up, /recurring_mandate_id/, 'the upgrade migration does not add the columns of payments.recurring')
   }
   if (!isLegacy(from)) {
     // `beforeSteps` is not called when the steps ran in the same `payload migrate` as the

@@ -40,7 +40,7 @@ units for currencies without decimals such as JPY.
 | `billingAddress` | `{ line1, line2?, city, state?, postalCode, country }`. `country` is two letters |
 | `status` | `draft` (default), `open`, `paid`, `void`, `uncollectible` |
 | `currency` | ISO 4217 code. Defaults to `USD` |
-| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is a whole number of at least 1, `unitAmount` a whole number of at least 0, see [Amounts](./invoices.md#amounts). `totalAmount` is calculated. Optional per line: `taxCategory` (a key of the `tax.categories` option) or `taxRate` (percent), with `taxLabel` and `taxReason`. See [Tax](./invoices.md#tax) |
+| `items` | At least one `{ description, quantity, unitAmount }`. `quantity` is a whole number of at least 1, `unitAmount` a whole number, negative for a [credit line](./invoices.md#credit-lines), see [Amounts](./invoices.md#amounts). `totalAmount` is calculated. Optional per line: `taxCategory` (a key of the `tax.categories` option) or `taxRate` (percent), with `taxLabel` and `taxReason`. See [Tax](./invoices.md#tax) |
 | `pricesIncludeTax` | Whether `unitAmount` and `discountAmount` include tax. Defaults to `false` |
 | `subtotal` | Sum of the items' `totalAmount`. Calculated |
 | `discountAmount` | A whole number from 0 up to `subtotal`. Defaults to 0 |

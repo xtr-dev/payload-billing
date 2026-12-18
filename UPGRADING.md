@@ -4,7 +4,7 @@ What to do when moving between versions of `@xtr-dev/payload-billing`, newest fi
 [changelog](https://github.com/xtr-dev/payload-billing/blob/main/CHANGELOG.md) lists every change.
 Until 1.0, a minor version can contain breaking changes.
 
-## To the version after 0.18.1
+## To the version after 0.19.0
 
 ### New: `recurring` on payments, and three new columns
 

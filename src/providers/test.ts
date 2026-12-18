@@ -172,7 +172,8 @@ function outcomeOfStatus(status: Payment['status'] | null | undefined): PaymentO
 async function findTestSession(
   payload: Payload,
   paymentId: string,
-  pluginConfig: BillingPluginConfig
+  pluginConfig: BillingPluginConfig,
+  scenarios: PaymentScenario[]
 ): Promise<TestPaymentSession | undefined> {
   // Only initPayment and this function put sessions in the map, so one found there is a test payment
   const known = testPaymentSessions.get(paymentId)
@@ -184,11 +185,21 @@ async function findTestSession(
     if (!payment || payment.provider !== 'test') {
       return undefined
     }
+    // A rebuilt session reports what the payment is, so a checkout page that polls after a
+    // restart sees a paid payment as paid. The scenario and method come from the provider data
+    // the last processed choice wrote; a payment that was never processed has neither.
+    const raw = (payment.providerData as ProviderData | null | undefined)?.raw as Record<string, unknown> | undefined
+    const scenario = scenarios.find((candidate) => candidate.name === raw?.scenario)
+    const method = typeof raw?.method === 'string' && raw.method in PAYMENT_METHODS ? (raw.method as PaymentMethod) : undefined
+    const applied = scenario && method ? { method, scenario } : undefined
     const session: TestPaymentSession = {
       id: paymentId,
       payment,
       createdAt: new Date(payment.createdAt || Date.now()),
-      status: 'pending'
+      status: outcomeOfStatus(payment.status),
+      scenario: applied?.scenario,
+      method: applied?.method,
+      applied,
     }
     testPaymentSessions.set(paymentId, session)
     return session
@@ -447,7 +458,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               })
             }
 
-            const session = await findTestSession(req.payload, paymentId, pluginConfig)
+            const session = await findTestSession(req.payload, paymentId, pluginConfig, scenarios)
 
             if (!session) {
               return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -523,7 +534,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
                 })
               }
 
-              const session = await findTestSession(req.payload, providerId, pluginConfig)
+              const session = await findTestSession(req.payload, providerId, pluginConfig, scenarios)
 
               if (!session) {
                 return new Response(JSON.stringify({ error: 'Payment session not found' }), {
@@ -690,7 +701,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
               })
             }
 
-            const session = await findTestSession(req.payload, paymentId, pluginConfig)
+            const session = await findTestSession(req.payload, paymentId, pluginConfig, scenarios)
 
             if (!session) {
               return new Response(JSON.stringify({ error: 'Payment session not found' }), {

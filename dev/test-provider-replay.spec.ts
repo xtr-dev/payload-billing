@@ -353,3 +353,38 @@ describe('the body of POST /payload-billing/test/process', () => {
     expect(((await missing.json()) as { error: string }).error).toMatch(/providerId is required/)
   })
 })
+
+// Sessions live in memory: a restart, or the hourly clean-up, loses them, and the status
+// endpoint then rebuilds one from the stored payment. A payment written straight to the database
+// has no session, which is the state after a restart. The rebuilt session must report what the
+// payment is, or a checkout page that polls keeps showing "pending" for a paid payment.
+describe('GET /payload-billing/test/status/:id for a payment without a session in memory', () => {
+  const storedPayment = async (status: Payment['status'], raw?: Record<string, unknown>) => {
+    const providerId = `test_pay_restart_${status}_${Date.now()}`
+    await payload.db.create({
+      collection: 'payments',
+      data: {
+        amount: 2500,
+        currency: 'EUR',
+        provider: 'test',
+        providerData: raw ? { provider: 'test', raw, timestamp: new Date().toISOString() } : undefined,
+        providerId,
+        status,
+      },
+    })
+    return { providerId } as Payment
+  }
+
+  test('reports a succeeded payment as paid, with the scenario and method it was paid with', async () => {
+    const payment = await storedPayment('succeeded', { method: 'ideal', scenario: 'Instant Success', status: 'paid' })
+    expect(await sessionReport(payment)).toEqual({ method: 'iDEAL', scenario: 'Instant Success', status: 'paid' })
+  })
+
+  test('reports a failed payment as failed', async () => {
+    expect((await sessionReport(await storedPayment('failed'))).status).toBe('failed')
+  })
+
+  test('reports a pending payment as pending, without a scenario', async () => {
+    expect(await sessionReport(await storedPayment('pending'))).toEqual({ status: 'pending' })
+  })
+})

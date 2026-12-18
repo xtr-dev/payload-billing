@@ -87,8 +87,11 @@ unknown id.
 From `process` until the delay has passed, `status` answers `pending` with the scenario and method
 that were just sent. When that scenario is not applied because the payment had already settled,
 `status` answers with the outcome the payment has, and with the scenario and method that were
-applied last. Both are left out when the server has no record of them: before any scenario was
-applied, and after a restart.
+applied last. Both are left out before any scenario was applied.
+
+The server keeps these sessions in memory. After a restart, or an hour after the payment was
+created, `status` reads the stored payment instead. It then answers the outcome of the payment's
+status, and the scenario and method from its provider data.
 
 On the built-in checkout page the methods and scenarios are two groups of radio buttons in a
 form, so the page works with the keyboard: Tab moves between the groups and the button, the arrow

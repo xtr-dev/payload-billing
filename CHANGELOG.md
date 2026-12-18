@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.18.1](https://github.com/xtr-dev/payload-billing/compare/v0.18.0...v0.18.1) - 2026-12-18
+
+### Fixes
+- allow stripe 23 ([#228](https://github.com/xtr-dev/payload-billing/issues/228)) ([6a588d7](https://github.com/xtr-dev/payload-billing/commit/6a588d79c584d435ba20c898f443d641df7c60be))
+
+### Other
+- name the 0.17.0 and 0.18.0 sections in the upgrade guide ([#227](https://github.com/xtr-dev/payload-billing/issues/227)) ([e9de5e4](https://github.com/xtr-dev/payload-billing/commit/e9de5e409cc634ff55a5b744753e15c90494b871))
+- **deps-dev:** bump postcss from 8.5.34 to 8.5.35 in the development group across 1 directory ([#203](https://github.com/xtr-dev/payload-billing/issues/203)) ([8a38d67](https://github.com/xtr-dev/payload-billing/commit/8a38d67e609791205c594178ffbba0c5acb23594))
+- pin the upgrade test to the v1 tag of the shared workflows ([#226](https://github.com/xtr-dev/payload-billing/issues/226)) ([30bb0f8](https://github.com/xtr-dev/payload-billing/commit/30bb0f82fb706f9a56e2f6f7f2bca69430c22390))
+
 ## [0.18.0](https://github.com/xtr-dev/payload-billing/compare/v0.17.1...v0.18.0) - 2026-12-16
 
 ### Features

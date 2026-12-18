@@ -3,6 +3,54 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.18.1",
+      "date": "2026-12-18",
+      "commit": "e9de5e4",
+      "breaking": false,
+      "groups": {
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "allow stripe 23 (#228)",
+            "commit": "6a588d7",
+            "hash": "6a588d79c584d435ba20c898f443d641df7c60be",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.17.0 and 0.18.0 sections in the upgrade guide (#227)",
+            "commit": "e9de5e4",
+            "hash": "e9de5e409cc634ff55a5b744753e15c90494b871",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "chore",
+            "scope": "deps-dev",
+            "description": "bump postcss from 8.5.34 to 8.5.35 in the development group across 1 directory (#203)",
+            "commit": "8a38d67",
+            "hash": "8a38d67e609791205c594178ffbba0c5acb23594",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "ci",
+            "scope": null,
+            "description": "pin the upgrade test to the v1 tag of the shared workflows (#226)",
+            "commit": "30bb0f8",
+            "hash": "30bb0f82fb706f9a56e2f6f7f2bca69430c22390",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.18.0",
       "date": "2026-12-16",
       "commit": "1f2e1ee",
@@ -917,56 +965,6 @@
             "description": "name the 0.13.0 section in UPGRADING (#156)",
             "commit": "5cb0803",
             "hash": "5cb0803dd9c4d0cb54cc3b816f2ed8b18b17defc",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.12.0",
-      "date": "2026-12-12",
-      "commit": "d3eb60c",
-      "breaking": true,
-      "groups": {
-        "breaking": [
-          {
-            "type": "feat",
-            "scope": null,
-            "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
-            "commit": "eeffdea",
-            "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "features": [
-          {
-            "type": "feat",
-            "scope": null,
-            "description": "refuse a payment for a settled invoice, report double payments, expire pending payments (#151)",
-            "commit": "eeffdea",
-            "hash": "eeffdeadfaaa8b5c42883207eb3d21bdd5c8fd1d",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "name the 0.12.0 section in UPGRADING (#153)",
-            "commit": "d3eb60c",
-            "hash": "d3eb60c531829d33417d69bae99f183ce118cb41",
-            "breaking": false,
-            "notes": []
-          },
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "make the README's warnings findable (#152)",
-            "commit": "165a030",
-            "hash": "165a030b4f10c627fd26545f4c9faf456870bc23",
             "breaking": false,
             "notes": []
           }

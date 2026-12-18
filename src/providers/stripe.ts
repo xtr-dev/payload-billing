@@ -194,6 +194,40 @@ export async function getStripeClientSecret(
  * and settles the invoice when the payment became `succeeded`. Returns what became of the status
  * write and throws when a write fails. `refused` and `conflict` leave the invoice alone.
  */
+/** The id of an expandable Stripe field: an id, an expanded object, or nothing. */
+function idOfStripeObject(value: { id: string } | null | string | undefined): null | string {
+  if (typeof value === 'string') {
+    return value
+  }
+  return value?.id ?? null
+}
+
+/**
+ * Charges a saved payment method without the customer (`off_session`), confirmed at once.
+ * Stripe answers a declined charge with an error that carries the PaymentIntent: that is a
+ * payment that `failed`, or `pending` when the bank wants the customer to confirm it
+ * (`authentication_required`), which they do with the PaymentIntent's client secret.
+ * Any other error is thrown.
+ */
+async function chargeOffSession(
+  stripe: Stripe,
+  params: Stripe.PaymentIntentCreateParams,
+): Promise<{ paymentIntent: Stripe.PaymentIntent; status: Payment['status'] }> {
+  try {
+    const paymentIntent = await stripe.paymentIntents.create(params)
+    return { paymentIntent, status: mapPaymentIntentStatus(paymentIntent, false) }
+  } catch (error) {
+    const declined = error as { code?: string; payment_intent?: Stripe.PaymentIntent; type?: string }
+    if (declined.type !== 'StripeCardError' || !declined.payment_intent) {
+      throw error
+    }
+    return {
+      paymentIntent: declined.payment_intent,
+      status: declined.code === 'authentication_required' ? 'pending' : 'failed',
+    }
+  }
+}
+
 async function storePaymentIntentStatus(
   payload: Payload,
   pluginConfig: BillingPluginConfig,
@@ -207,6 +241,25 @@ async function storePaymentIntentStatus(
     timestamp: new Date().toISOString(),
     provider: 'stripe'
   }
+  // A first payment that succeeded has attached its payment method to the customer, for later
+  // charges: store it, so that renewals can charge it. Before the status write, so that
+  // whatever reacts to the payment succeeding finds it on the payment.
+  const paymentMethod = idOfStripeObject(paymentIntent.payment_method)
+  if (status === 'succeeded' && payment.recurring?.mode === 'first' && paymentMethod && payment.recurring.mandateId !== paymentMethod) {
+    await payload.update({
+      id: payment.id,
+      collection: extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection),
+      data: {
+        recurring: {
+          customerId: idOfStripeObject(paymentIntent.customer) ?? payment.recurring.customerId,
+          mandateId: paymentMethod,
+          mode: 'first',
+        },
+      } as never,
+      overrideAccess: true,
+    })
+  }
+
   const outcome = await applyPaymentStatus(payload, payment.id, status, providerData, pluginConfig)
 
   if (status === 'succeeded' && outcome === 'updated') {
@@ -451,27 +504,55 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
       // Priority: payment.redirectUrl > config.returnUrl
       const returnUrl = fillReturnToken(payment.redirectUrl || stripeConfig.returnUrl, payment)
 
-      // Create a payment intent
-      const paymentIntent = await stripe.paymentIntents.create({
+      // The payment's own metadata and nothing else. The id of the payment document cannot be
+      // added: the PaymentIntent is created before the document is inserted, so there is no
+      // id yet. The two are tied together the other way round, by the PaymentIntent's id that
+      // is stored on the payment as `providerId`.
+      const metadata = (typeof payment.metadata === 'object' &&
+          payment.metadata !== null &&
+          !Array.isArray(payment.metadata)
+          ? payment.metadata
+          : {}) as Stripe.MetadataParam
+      const base = {
         amount: payment.amount, // Stripe handles currency conversion internally
         currency: payment.currency.toLowerCase(),
         description: payment.description || undefined,
-        // The payment's own metadata and nothing else. The id of the payment document cannot be
-        // added: the PaymentIntent is created before the document is inserted, so there is no
-        // id yet. The two are tied together the other way round, by the PaymentIntent's id that
-        // is stored on the payment as `providerId`.
-        metadata: (typeof payment.metadata === 'object' &&
-            payment.metadata !== null &&
-            !Array.isArray(payment.metadata)
-            ? payment.metadata
-            : {}) as Stripe.MetadataParam,
-        automatic_payment_methods: {
-          enabled: true,
-        },
-        // No `return_url` here: Stripe only accepts it together with `confirm: true`, and this
-        // PaymentIntent is confirmed by the frontend (Stripe.js `confirmPayment` with the client
-        // secret), which takes the return URL as `confirmParams.return_url`.
-      })
+        metadata,
+      }
+
+      let paymentIntent: Stripe.PaymentIntent
+      if (payment.recurring?.mode === 'renewal') {
+        const { customerId, mandateId } = payment.recurring
+        if (!customerId || !mandateId) {
+          throw refusal('A Stripe renewal needs the customer and payment method that a first payment saved', { path: 'recurring.mandateId' })
+        }
+        const charged = await chargeOffSession(stripe, {
+          ...base,
+          confirm: true,
+          customer: customerId,
+          off_session: true,
+          payment_method: mandateId,
+        })
+        paymentIntent = charged.paymentIntent
+        payment.status = charged.status
+      } else {
+        // A first payment keeps its payment method on a Stripe customer for later charges.
+        let customer: string | undefined
+        if (payment.recurring?.mode === 'first') {
+          customer = payment.recurring.customerId || (await stripe.customers.create({})).id
+          payment.recurring = { ...payment.recurring, customerId: customer }
+        }
+        paymentIntent = await stripe.paymentIntents.create({
+          ...base,
+          automatic_payment_methods: {
+            enabled: true,
+          },
+          ...(customer ? { customer, setup_future_usage: 'off_session' as const } : {}),
+          // No `return_url` here: Stripe only accepts it together with `confirm: true`, and this
+          // PaymentIntent is confirmed by the frontend (Stripe.js `confirmPayment` with the client
+          // secret), which takes the return URL as `confirmParams.return_url`.
+        })
+      }
 
       // Store the resolved return URL (with {returnToken} filled in) on the payment, so the
       // frontend can pass `payment.redirectUrl` to `confirmPayment` even when it came from the
@@ -490,5 +571,6 @@ export const stripeProvider = (stripeConfig: StripeProviderConfig) => {
 
       return payment
     },
+    supportsRecurring: true,
   } satisfies PaymentProvider
 }

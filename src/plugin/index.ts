@@ -20,6 +20,7 @@ import { UPGRADE_STEPS_ENDPOINT_PATH, UPGRADE_STEPS_VIEW_PATH, upgradeSteps } fr
 import type { UpgradeStepsAccess } from '../upgradeSteps/endpoints'
 import { createUpgradeStepsEndpoints } from '../upgradeSteps/endpoints'
 import { warnIfSqliteDoesNotWait } from '../utils/sequence'
+import { recordBillingCollections } from './billingCollections'
 
 const singleton = createSingleton(Symbol.for('@xtr-dev/payload-billing'))
 
@@ -152,6 +153,13 @@ export const billingPlugin = (pluginConfig: BillingPluginConfig = {}) => (config
     // Registered in every configuration as well: the record of the upgrade steps.
     createUpgradeStepsCollection(pluginConfig),
   ]
+
+  recordBillingCollections(config, {
+    disabled: pluginConfig.disabled === true,
+    invoices: extractSlug(pluginConfig.collections?.invoices, defaults.invoicesCollection),
+    payments: extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection),
+    refunds: extractSlug(pluginConfig.collections?.refunds, defaults.refundsCollection),
+  })
 
   config.collections = [
     ...(config.collections || []),

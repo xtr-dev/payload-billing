@@ -96,6 +96,27 @@ billingPlugin({
 admin options and access. Spread the existing hooks when adding your own: dropping them removes
 the plugin's behaviour.
 
+Code that works with the billing collections without knowing their slugs, such as another
+plugin, reads them with `getBillingCollections`. In a plugin it takes the config, and only
+works when that plugin comes after `billingPlugin` in `plugins`. On a running instance it takes
+`payload`.
+
+```typescript
+import type { Config } from 'payload'
+import { getBillingCollections } from '@xtr-dev/payload-billing'
+
+export const myPlugin = (config: Config): Config => {
+  const billing = getBillingCollections(config)
+  if (!billing) {
+    throw new Error('Add myPlugin after billingPlugin')
+  }
+  // billing.payments is 'billing-payments' with the options above
+  return config
+}
+```
+
+The plugin records the slugs in `config.custom`, under the key `@xtr-dev/payload-billing`.
+
 ## Access control
 
 Access control is asked for a caller of the API: REST, GraphQL, the admin panel, and the Local API

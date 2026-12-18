@@ -31,7 +31,7 @@ The three providers do not support the same things:
 | Status updates | From the checkout page | Webhook | Webhook, only with the provider's `webhookSecret` option set |
 | Ask the provider for a payment's current status (`syncPaymentFromProvider`) | No, the call throws | Yes. Fetches the payment from Mollie and applies it as the webhook would | Yes. Retrieves the PaymentIntent and stores its status as the webhook would. Refunds are not read |
 | Issue refunds | Simulated | Yes | No |
-| Save a payment method and charge it later (`recurring`) | Yes, simulated | No | No |
+| Save a payment method and charge it later (`recurring`) | Yes, simulated | Yes | No |
 | Refund documents for refunds made at the provider | Not applicable | Yes | No, only the payment's status changes |
 
 It does not do subscriptions or recurring billing, Stripe Checkout sessions, refunds through

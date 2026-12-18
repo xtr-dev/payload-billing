@@ -89,7 +89,7 @@
   },
   "homepage": "https://github.com/xtr-dev/payload-billing#readme",
   "dependencies": {
-    "@xtr-dev/payload-tx": "^0.2.0"
+    "@xtr-dev/payload-tx": "^0.3.0"
   },
   "devDependencies": {
     "@mollie/api-client": "^4.7.0",

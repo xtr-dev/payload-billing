@@ -193,6 +193,10 @@ The version that a run records comes from `src/version.ts`. It holds a placehold
 source tree, and `pnpm build` writes the version of `package.json` into `dist/version.js`.
 `pnpm test:pack` fails when the two differ.
 
+## Documentation style
+
+Write the README, the pages in `docs/` and code comments by [DOCS-STYLE.md](https://github.com/xtr-dev/.github/blob/main/DOCS-STYLE.md), the writing rule for all xtr-dev plugins. Run its checklist before you merge a documentation change and before every release.
+
 ## Pull requests and releases
 
 Pull request titles use conventional-commit form, for example `fix(refunds): ...`. Releases run

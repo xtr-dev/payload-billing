@@ -268,7 +268,22 @@ const renewal = await payload.create({
   may create payments could charge someone else's saved payment method by naming it.
 - A provider without `supportsRecurring` refuses a payment with `recurring.mode`, with a 400 on
   `recurring.mode`.
-- Only the test provider supports it in this version.
+- The test provider and Mollie support it. Stripe does not yet.
+
+### With Mollie
+
+- A first payment goes through Mollie's checkout page with `sequenceType: 'first'`. It needs a
+  Mollie customer: the provider creates one when you pass no `customerId`, and stores its id
+  on the payment at once.
+- When the first payment is paid, the provider stores Mollie's mandate in
+  `recurring.mandateId`. This happens in the webhook, before the payment's status changes.
+- A renewal is a Mollie payment with `sequenceType: 'recurring'`, the customer and the
+  mandate. It has no checkout page. Without `customerId` and `mandateId` it is refused with a
+  400 on `recurring.mandateId`.
+- A renewal by direct debit can stay `pending` for days. Its outcome comes through the
+  webhook, like any Mollie payment.
+- Your Mollie account needs a payment method that can be used for later charges, such as
+  cards or SEPA Direct Debit. Mollie's documentation on recurring payments lists them.
 
 ### With the test provider
 

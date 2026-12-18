@@ -22,6 +22,8 @@ import { createContextLogger } from '../utils/logger'
 import { refusal } from '../utils/refusal'
 import { fillReturnToken } from '../utils/returnToken'
 import { getServerUrlFromEnv } from './serverUrl'
+import { defaults } from '../plugin/config'
+import { extractSlug } from '../plugin/utils'
 
 const symbol = Symbol.for('@xtr-dev/payload-billing/mollie')
 export type MollieProviderConfig = Parameters<typeof createMollieClient>[0]
@@ -108,6 +110,30 @@ async function syncMolliePayment(
   // refunded / partially_refunded status our refunds put on it.
   const keepRefundStatus =
     status === 'succeeded' && (payment.status === 'refunded' || payment.status === 'partially_refunded')
+
+  // A first payment that is paid has given Mollie a mandate: store it, so that renewals can
+  // charge it. Before the status write, so that whatever reacts to the payment succeeding
+  // (a subscription becoming active) finds the mandate on it.
+  const mandateId = (molliePayment as { mandateId?: string }).mandateId
+  if (
+    status === 'succeeded' &&
+    payment.recurring?.mode === 'first' &&
+    typeof mandateId === 'string' &&
+    payment.recurring.mandateId !== mandateId
+  ) {
+    await payload.update({
+      id: payment.id,
+      collection: extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection),
+      data: {
+        recurring: {
+          customerId: (molliePayment as { customerId?: string }).customerId ?? payment.recurring.customerId,
+          mandateId,
+          mode: 'first',
+        },
+      } as never,
+      overrideAccess: true,
+    })
+  }
 
   // Update the payment status and provider data
   const providerData = toPlainData(molliePayment)
@@ -293,22 +319,64 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
       }
 
       // Validate URLs for production
-      validateProductionUrl(redirectUrl, 'Redirect', 'redirectUrl')
+      // A renewal sends the customer nowhere, so it needs no redirect URL.
+      if (payment.recurring?.mode !== 'renewal') {
+        validateProductionUrl(redirectUrl, 'Redirect', 'redirectUrl')
+      }
       validateProductionUrl(webhookUrl, 'Webhook')
 
-      const molliePayment = await singleton.get(payload).payments.create({
-        amount: {
-          value: formatAmountForProvider(payment.amount, payment.currency),
-          currency: payment.currency.toUpperCase()
-        },
-        description: payment.description || '',
-        redirectUrl,
-        webhookUrl,
-      });
+      const client = singleton.get(payload)
+      const amount = {
+        value: formatAmountForProvider(payment.amount, payment.currency),
+        currency: payment.currency.toUpperCase(),
+      }
+      let molliePayment
+      if (payment.recurring?.mode === 'renewal') {
+        // Charges the mandate a first payment saved, without the customer: no checkout page
+        // and no redirect. Mollie reports the outcome through the webhook, also when the bank
+        // takes days (a direct debit).
+        const { customerId, mandateId } = payment.recurring
+        if (!customerId || !mandateId) {
+          throw refusal('A Mollie renewal needs the customer and mandate that a first payment saved', { path: 'recurring.mandateId' })
+        }
+        molliePayment = await client.payments.create({
+          amount,
+          customerId,
+          description: payment.description || '',
+          mandateId,
+          sequenceType: 'recurring',
+          webhookUrl,
+        } as never)
+      } else if (payment.recurring?.mode === 'first') {
+        // A payment through the checkout page that also gives Mollie a mandate for later
+        // payments. Mollie keeps mandates per customer, so the payment needs one.
+        let customerId = payment.recurring.customerId
+        if (!customerId) {
+          const customer = await client.customers.create({ metadata: { billingPaymentId: payment.id } } as never)
+          customerId = customer.id
+        }
+        payment.recurring = { ...payment.recurring, customerId }
+        molliePayment = await client.payments.create({
+          amount,
+          customerId,
+          description: payment.description || '',
+          redirectUrl,
+          sequenceType: 'first',
+          webhookUrl,
+        } as never)
+      } else {
+        molliePayment = await client.payments.create({
+          amount,
+          description: payment.description || '',
+          redirectUrl,
+          webhookUrl,
+        })
+      }
       payment.providerId = molliePayment.id
       payment.providerData = toPlainData(molliePayment)
       payment.checkoutUrl = molliePayment._links?.checkout?.href || null
       return payment
     },
+    supportsRecurring: true,
   } satisfies PaymentProvider
 }

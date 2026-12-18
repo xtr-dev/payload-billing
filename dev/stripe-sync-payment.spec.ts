@@ -37,7 +37,7 @@ if (!process.env.ROOT_DIR) {
 // Where the provider keeps its Stripe client on the Payload instance (see its onInit)
 const STRIPE_SYMBOL = Symbol.for('@xtr-dev/payload-billing/stripe')
 
-const stripe = { paymentIntents: { cancel: vi.fn(), create: vi.fn(), retrieve: vi.fn() } }
+const stripe = { customers: { create: vi.fn() }, paymentIntents: { cancel: vi.fn(), create: vi.fn(), retrieve: vi.fn() } }
 
 let payload: Payload
 let sequence = 0
@@ -283,5 +283,28 @@ describe('syncPaymentFromProvider with a Stripe payment', () => {
     stripe.paymentIntents.retrieve.mockRejectedValue(new Error('Stripe is unreachable'))
 
     await expect(syncPaymentFromProvider(payload, payment.id)).rejects.toThrow('Stripe is unreachable')
+  })
+})
+
+describe('stripe syncPayment of a first payment', () => {
+  test('stores the customer and the payment method once it succeeds, and nothing before', async () => {
+    stripe.customers.create.mockResolvedValue({ id: 'cus_sync' })
+    stripe.paymentIntents.create.mockResolvedValueOnce({ id: `pi_first_${process.pid}`, amount: 5000, client_secret: 's', currency: 'eur', status: 'requires_payment_method' })
+    const payment = (await payload.create({
+      collection: 'payments',
+      data: { amount: 5000, currency: 'EUR', provider: 'stripe', recurring: { mode: 'first' } } as any,
+      depth: 0,
+    })) as unknown as Payment
+    expect(payment.recurring).toMatchObject({ customerId: 'cus_sync', mode: 'first' })
+
+    stripeReports(payment, { customer: 'cus_sync', payment_method: 'pm_saved', status: 'processing' })
+    await sync(payment)
+    expect((await stored(payment)).recurring?.mandateId ?? null).toBeNull()
+
+    stripeReports(payment, { customer: 'cus_sync', payment_method: 'pm_saved', status: 'succeeded' })
+    await sync(await stored(payment))
+    const after = await stored(payment)
+    expect(after.status).toBe('succeeded')
+    expect(after.recurring).toMatchObject({ customerId: 'cus_sync', mandateId: 'pm_saved', mode: 'first' })
   })
 })

@@ -166,6 +166,19 @@ async function syncMolliePayment(
   return outcome
 }
 
+/**
+ * `createMollieClient` from what `import('@mollie/api-client')` returns. The package has no
+ * `exports` map: Node loads its CommonJS build, where `default` is the whole `module.exports`
+ * object and the function is a named export, and a bundler that reads its `module` field loads
+ * the ES build, where `default` is the function.
+ *
+ * @internal Exported for dev/mollie-sdk-import.spec.ts; not part of the package's API.
+ */
+export const mollieClientFactory = (sdk: { createMollieClient?: unknown; default?: unknown }): typeof createMollieClient => {
+  const found = typeof sdk.default === 'function' ? sdk.default : sdk.createMollieClient
+  return found as typeof createMollieClient
+}
+
 export const mollieProvider = (mollieConfig: MollieProviderConfig & {
   webhookUrl?: string
   redirectUrl?: string
@@ -230,7 +243,7 @@ export const mollieProvider = (mollieConfig: MollieProviderConfig & {
       ]
     },
     onInit: async (payload: Payload) => {
-      const createMollieClient = (await loadProviderSdk('Mollie', '@mollie/api-client', () => import('@mollie/api-client'))).default
+      const createMollieClient = mollieClientFactory(await loadProviderSdk('Mollie', '@mollie/api-client', () => import('@mollie/api-client')))
       const mollieClient = createMollieClient(mollieConfig)
       singleton.set(payload, mollieClient)
     },

@@ -95,7 +95,7 @@ describe('creating an invoice', () => {
     ['a fractional quantity without a rate', invoiceWith([line({ quantity: 1.5, unitAmount: 333 })]), 'items.0.quantity'],
     ['a fractional unit amount with a rate', invoiceWith([line({ taxRate: 21, unitAmount: 0.5 })]), 'items.0.unitAmount'],
     ['a fractional unit amount without a rate', invoiceWith([line({ unitAmount: 0.5 })]), 'items.0.unitAmount'],
-    ['a negative unit amount, on that line', invoiceWith([line(), line({ unitAmount: -500 })]), 'items.1.unitAmount'],
+    ['a fractional credit line, on that line', invoiceWith([line(), line({ unitAmount: -0.5 })]), 'items.1.unitAmount'],
     ['a quantity of 0', invoiceWith([line({ quantity: 0 })]), 'items.0.quantity'],
     ['a fractional discount with a rate', invoiceWith([line({ taxRate: 21 })], { discountAmount: 0.5 }), 'discountAmount'],
     ['a fractional discount without a rate', invoiceWith([line()], { discountAmount: 0.5 }), 'discountAmount'],

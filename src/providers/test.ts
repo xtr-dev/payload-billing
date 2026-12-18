@@ -4,6 +4,7 @@ import type { BillingPluginConfig } from '../plugin/config'
 import type { Endpoint, Payload } from 'payload'
 import { defaults } from '../plugin/config'
 import { extractSlug } from '../plugin/utils'
+import { useBillingPlugin } from '../plugin/index'
 import { findPaymentByProviderId, logWebhookEvent, updateInvoiceOnPaymentSuccess, updatePaymentStatus } from './utils'
 import { isValidAmount, isValidCurrencyCode } from './currency'
 import { createContextLogger } from '../utils/logger'
@@ -89,6 +90,69 @@ function validatePaymentId(paymentId: string): { isValid: boolean; error?: strin
 }
 
 /**
+ * What a first payment saves at the test provider when it succeeds: a customer (the one the
+ * payment named, or a new one) and a mandate. Renewals of the test provider charge a mandate
+ * that starts with `test_mdt_`.
+ */
+async function saveTestMandate(payload: Payload, payment: Payment, pluginConfig: BillingPluginConfig): Promise<void> {
+  const suffix = randomBytes(8).toString('hex')
+  await payload.update({
+    id: payment.id,
+    collection: extractSlug(pluginConfig.collections?.payments, defaults.paymentsCollection),
+    data: {
+      recurring: {
+        customerId: payment.recurring?.customerId || `test_cst_${suffix}`,
+        mandateId: `test_mdt_${suffix}`,
+        mode: 'first',
+      },
+    } as never,
+    overrideAccess: true,
+  })
+}
+
+/** What {@link settleTestPayment} can make of a pending test payment. */
+export type TestPaymentSettlement = 'canceled' | 'failed' | 'paid'
+
+/**
+ * Settles a pending payment of the test provider without its checkout page, as if the
+ * customer had chosen that outcome there. For the host's own tests and scripts: a first
+ * payment that succeeds this way saves its mandate, and an invoice it pays is marked paid,
+ * as through the page.
+ *
+ * Throws when the payment does not exist or is not a payment of the test provider.
+ */
+export async function settleTestPayment(
+  payload: Payload,
+  { outcome, paymentId }: { outcome: TestPaymentSettlement; paymentId: Payment['id'] },
+): Promise<Payment> {
+  const plugin = useBillingPlugin(payload)
+  if (!plugin) {
+    throw new Error('Billing plugin not initialized')
+  }
+  const slug = extractSlug(plugin.config.collections?.payments, defaults.paymentsCollection)
+  const payment = (await payload.findByID({ id: paymentId, collection: slug, depth: 0, overrideAccess: true })) as unknown as Payment
+  if (payment.provider !== 'test' || !payment.providerId) {
+    throw new Error(`Payment ${String(paymentId)} is not a payment of the test provider`)
+  }
+  const providerId = String(payment.providerId)
+  const status: Payment['status'] = outcome === 'paid' ? 'succeeded' : outcome === 'failed' ? 'failed' : 'canceled'
+  const providerData: ProviderData = {
+    raw: { id: providerId, processedAt: new Date().toISOString(), settledBy: 'settleTestPayment', status: outcome, testMode: true },
+    timestamp: new Date().toISOString(),
+    provider: 'test',
+  }
+  const result = await updatePaymentInDatabase(payload, providerId, status, providerData, plugin.config)
+  if (result.error) {
+    throw new Error(result.error)
+  }
+  const session = testPaymentSessions.get(providerId)
+  if (session && result.success) {
+    session.status = outcome === 'paid' ? 'paid' : outcome === 'failed' ? 'failed' : 'cancelled'
+  }
+  return (await payload.findByID({ id: paymentId, collection: slug, depth: 0, overrideAccess: true })) as unknown as Payment
+}
+
+/**
  * Writes the outcome of a test scenario to the payment with provider id `sessionId`, through
  * the same guarded update the Stripe and Mollie webhooks use. `/test/process` can be called
  * again for a payment that has already settled (its checkout URL keeps working), and without
@@ -119,6 +183,9 @@ async function updatePaymentInDatabase(
     // provider reads an empty `invoice.payment` that is filled once a real provider is used.
     // The payment is stored as paid by now, so a failure here is logged and the payment is
     // still reported as written; the caller would otherwise try to mark it failed.
+    if (success && status === 'succeeded' && found.recurring?.mode === 'first') {
+      await saveTestMandate(payload, found, pluginConfig)
+    }
     if (success && status === 'succeeded') {
       try {
         await updateInvoiceOnPaymentSuccess(payload, found, pluginConfig)
@@ -392,6 +459,13 @@ const PAYMENT_METHODS: Record<PaymentMethod, { name: string; icon: string }> = {
 
 // In-memory storage for test payment sessions
 const testPaymentSessions = new Map<string, TestPaymentSession>()
+
+/** The outcome a test renewal asks for in its metadata, `succeeded` by default. */
+const renewalOutcomeOf = (payment: Partial<Payment>): 'failed' | 'pending' | 'succeeded' => {
+  const metadata = payment.metadata
+  const asked = typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata) ? (metadata as Record<string, unknown>).testRenewalOutcome : undefined
+  return asked === 'failed' || asked === 'pending' ? asked : 'succeeded'
+}
 
 export const testProvider = (testConfig: TestProviderConfig) => {
   if (!testConfig.enabled) {
@@ -797,6 +871,7 @@ export const testProvider = (testConfig: TestProviderConfig) => {
         })
       }, 10 * 60 * 1000) // Clean every 10 minutes
     },
+    supportsRecurring: true,
     initPayment: (payload, payment) => {
       // No new test payments on a production server either, for the case where Payload came up
       // without running onInit (see refuseInProduction)
@@ -821,6 +896,30 @@ export const testProvider = (testConfig: TestProviderConfig) => {
       // Validate currency code
       if (!isValidCurrencyCode(payment.currency)) {
         throw refusal('Invalid currency: must be a 3-letter ISO code', { path: 'currency' })
+      }
+
+      // A renewal charges a mandate that a first payment of the test provider saved, without
+      // the customer. The outcome is `payment.metadata.testRenewalOutcome` when that is set:
+      // 'failed', or 'pending' for a bank that asks the customer to confirm, which then goes
+      // through the checkout page like any payment.
+      const renewalOutcome = renewalOutcomeOf(payment)
+      if (payment.recurring?.mode === 'renewal') {
+        if (!payment.recurring.mandateId?.startsWith('test_mdt_')) {
+          throw refusal('A renewal of the test provider needs a mandate that a first payment of the test provider saved (test_mdt_…)', {
+            path: 'recurring.mandateId',
+          })
+        }
+        if (renewalOutcome !== 'pending') {
+          const renewalId = `test_pay_${Date.now()}_${randomBytes(16).toString('hex')}`
+          payment.providerId = renewalId
+          payment.status = renewalOutcome
+          payment.providerData = {
+            raw: { id: renewalId, amount: payment.amount, currency: payment.currency, renewal: true, status: renewalOutcome, testMode: true },
+            timestamp: new Date().toISOString(),
+            provider: 'test',
+          }
+          return payment
+        }
       }
 
       // The id is the only thing the checkout page and the /test/process endpoint ask for

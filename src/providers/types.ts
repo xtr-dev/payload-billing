@@ -53,6 +53,14 @@ export type PaymentProvider = {
   onInit?: (payload: Payload) => Promise<void> | void
   initPayment: InitPayment
   /**
+   * Whether the provider handles `payment.recurring`: a `first` payment that saves the
+   * customer's payment method, and a `renewal` that charges it without the customer. A
+   * payment with `recurring.mode` for a provider without this is refused with a 400. The
+   * provider fills in `recurring.customerId` and `recurring.mandateId` when a first payment
+   * succeeds.
+   */
+  supportsRecurring?: boolean
+  /**
    * Send a refund to the provider. Optional: for payments of a provider without it, a refund
    * can only be stored as a record (with the provider's refund id, or marked `manual`);
    * `refundPayment` and creating a refund for the plugin to send are refused.

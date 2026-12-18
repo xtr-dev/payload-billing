@@ -19,7 +19,9 @@ export function getPluginLogger(payload: Payload) {
       ? payload.logger.child({ plugin: '@xtr-dev/payload-billing' }, { level: override })
       : payload.logger.child({ plugin: '@xtr-dev/payload-billing' })
 
-    pluginLogger.info(`Logger initialized with level: ${String(pluginLogger.level)}`)
+    // Debug, not info: the line reports the logger's own set-up, which every process that
+    // loads the plugin would otherwise print once.
+    pluginLogger.debug(`Logger initialized with level: ${String(pluginLogger.level)}`)
   }
 
   // Fallback to console if logger not available (shouldn't happen in normal operation)

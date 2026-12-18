@@ -399,7 +399,8 @@ export function createRefundsCollection(pluginConfig: BillingPluginConfig): Coll
             await queueRefundJob(req, pluginConfig, doc as Refund)
           }
           if (operation === 'create') {
-            logger.info(`Refund created: ${doc.id} for payment: ${paymentId}`)
+            // Debug for the same reason as `Invoice created`: one line per document is noise.
+            logger.debug(`Refund created: ${doc.id} for payment: ${paymentId}`)
           }
           if (statusChanged) {
             await callRefundStatusCallbacks(req, pluginConfig, doc as Refund, previousStatus)

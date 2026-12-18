@@ -1140,10 +1140,9 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
           name: 'unitAmount',
           type: 'number',
           admin: {
-            description: 'Amount in cents',
+            description: 'Amount in cents. Negative for a credit line',
             width: '20%',
           },
-          min: 0,
           required: true,
         },
         {
@@ -1869,8 +1868,10 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                     incomplete ||= quantity === null || unitAmount === null
                     const total =
                       BigInt(quantity === null ? 0 : requireWholeAmount(quantity, `items.${index}.quantity`, 1)) *
-                      BigInt(unitAmount === null ? 0 : requireWholeAmount(unitAmount, `items.${index}.unitAmount`))
-                    if (total > BigInt(MAX_AMOUNT)) {
+                      // A negative unit amount is a credit line, such as a credit for the unused
+                      // part of a plan. What it may do to the total is checked below.
+                      BigInt(unitAmount === null ? 0 : requireWholeAmount(unitAmount, `items.${index}.unitAmount`, -MAX_AMOUNT))
+                    if (total > BigInt(MAX_AMOUNT) || total < -BigInt(MAX_AMOUNT)) {
                       throw refusal(`items.${index}.totalAmount (quantity × unitAmount) cannot exceed ${MAX_AMOUNT}`, {
                         path: `items.${index}.totalAmount`,
                       })
@@ -1885,9 +1886,15 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
               return
             }
 
-            const subtotal = items.reduce((sum, item, index) => sum + BigInt(requireWholeAmount(item.totalAmount ?? 0, `items.${index}.totalAmount`)), 0n)
+            const subtotal = items.reduce((sum, item, index) => sum + BigInt(requireWholeAmount(item.totalAmount ?? 0, `items.${index}.totalAmount`, -MAX_AMOUNT)), 0n)
             if (subtotal > BigInt(MAX_AMOUNT)) {
               throw refusal(`subtotal cannot exceed ${MAX_AMOUNT}`, { path: 'subtotal' })
+            }
+            // Credit lines may reduce an invoice to 0 and no further: an invoice below 0 is a
+            // credit note, which no payment provider can collect.
+            const belowZero = () => refusal('The credit lines take the invoice total below 0', { path: 'amount' })
+            if (subtotal < 0n) {
+              throw belowZero()
             }
 
             // A discount is one invoice-level figure, so the lines keep showing the undiscounted
@@ -1968,12 +1975,23 @@ export function createInvoicesCollection(pluginConfig: BillingPluginConfig): Col
                 taxAmountOverride: hostTax ?? (rated ? undefined : 0),
               })
             } catch (error) {
+              // A discount is spread over the tax groups in proportion to their totals, which
+              // cannot be done when a credit line makes a group's total negative.
+              if (error instanceof RangeError && /negative total/.test(error.message)) {
+                throw refusal('A discount cannot be combined with credit lines that make the total of a tax rate negative', {
+                  path: 'discountAmount',
+                })
+              }
               // The inputs were checked above, so what is left is a total beyond the largest
               // amount: the tax pushed `amount` over it.
               if (error instanceof RangeError) {
                 throw refusal(error.message, { path: 'amount' })
               }
               throw error
+            }
+
+            if (totals.amount < 0) {
+              throw belowZero()
             }
 
             if (sentItems) {

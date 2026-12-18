@@ -475,7 +475,12 @@ export const calculateRefundTax = (
   // The invoice is stored data, not the caller's input: figures the calculation cannot use
   // (missing, negative, a fraction left by an old version) count as nothing there.
   const stored = (value: unknown): bigint => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? BigInt(value) : 0n)
-  const rows = invoice.taxBreakdown ?? []
+  // An invoice with a credit line can have a row with a negative amount or tax. What a payment
+  // paid of each row is then not a share of a positive total, so such an invoice is split by
+  // its one tax figure, as an invoice without rows is.
+  const storedRows = invoice.taxBreakdown ?? []
+  const signed = (value: unknown) => typeof value === 'number' && value < 0
+  const rows = storedRows.some((row) => signed(row.netAmount) || signed(row.taxAmount)) ? [] : storedRows
   const hasRows = rows.length > 0
   const invoiceShares: Share[] = hasRows
     ? rows.map((row) => ({ gross: stored(row.netAmount) + stored(row.taxAmount), tax: stored(row.taxAmount) }))

@@ -584,6 +584,9 @@ const invoice = await payload.create({
   payment becomes `succeeded`, the invoice becomes `paid` and gets a `paidAt`, provided the
   payment is in the invoice's currency and its `amount` is at least `invoice.amount`. Otherwise
   the payment is still `succeeded`, the invoice keeps its status and a warning is logged.
+- **A line with a negative `unitAmount` is a credit line**, for example a credit for the unused
+  part of a plan. It can bring the invoice to 0, not below. See
+  [Credit lines](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#credit-lines).
 - **Set `currency` on every invoice.** An invoice created without one is in `USD`.
 - **Do not start a second payment for an invoice while one is `pending`.** Both can be paid, and
   the plugin refunds nothing by itself: the invoice keeps the first payment, and the second is

@@ -85,15 +85,15 @@ describe('invoice discountAmount', () => {
     await expect(createInvoice({ discountAmount: -100 })).rejects.toThrow(/discountAmount|Discount Amount/i)
   })
 
-  test('still refuses a negative line amount', async () => {
+  test('refuses a negative line amount that takes the total below 0', async () => {
     await expect(
       createInvoice({
         items: [
           { description: 'Shirt', quantity: 1, unitAmount: 2500 },
-          { description: 'Discount', quantity: 1, unitAmount: -500 },
+          { description: 'Credit', quantity: 1, unitAmount: -3000 },
         ],
       }),
-    ).rejects.toThrow()
+    ).rejects.toThrow(/below 0/)
   })
 
   test('recalculates the total when an update changes only the discount', async () => {

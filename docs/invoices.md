@@ -752,7 +752,7 @@ USD, whole units for a currency without decimals such as JPY.
 | Field | Accepted |
 |---|---|
 | `items[].quantity` | A whole number from 1 |
-| `items[].unitAmount` | A whole number from 0 |
+| `items[].unitAmount` | A whole number. Negative for a [credit line](#credit-lines) |
 | `discountAmount` | A whole number from 0 up to `subtotal`. Empty counts as 0 |
 | `taxAmount` | A whole number from 0, or empty. With `pricesIncludeTax` it cannot exceed `amount` |
 
@@ -762,7 +762,7 @@ keeps whole numbers apart, and SQLite cannot return such a value at all.
 
 Anything else is refused before the invoice is written, with status 400 and the field in the
 error (`items.0.quantity`, `discountAmount`, `amount`): a fraction such as `1.5`, text or an
-object where a number belongs, a negative amount, a figure above the maximum. Nothing is stored
+object where a number belongs, a negative amount other than a credit line, a figure above the maximum. Nothing is stored
 and nothing is rounded for you. The check is in the collection's hooks, so it holds on create
 and on update, by id and in bulk, for the Local API, REST, GraphQL and the admin panel alike.
 
@@ -816,6 +816,30 @@ Nothing locks an invoice once it is issued or paid: whoever has update access ca
 its lines, discount, tax, number and date of issue, and the totals follow. A payment that paid
 the invoice keeps its own `amount`. To stop that, restrict updates with the `access` option of
 the collection or a hook of your own in `collections.invoices.extend`.
+
+### Credit lines
+
+A line with a negative `unitAmount` is a credit line. Use it for a credit that belongs on the
+same invoice as the charge, such as the unused part of a plan when a customer moves to another
+plan in the middle of a period.
+
+```typescript
+items: [
+  { description: 'Kiln plan, 18 Dec to 31 Dec', quantity: 1, unitAmount: 1355, taxRate: 21 },
+  { description: 'Credit for unused time on Studio plan', quantity: 1, unitAmount: -677, taxRate: 21 },
+]
+// subtotal 678, taxAmount 142, amount 820
+```
+
+- A credit line carries its own rate or category, and its tax is calculated with the other
+  lines of that rate. A credit at another rate than the charge gives a row with a negative
+  amount and tax in `taxBreakdown`.
+- The invoice total cannot go below 0. A credit that is larger than the rest is refused with a
+  400 on `amount`. An invoice below 0 is a credit note, which the plugin does not make.
+- A discount is refused (400 on `discountAmount`) when a credit line makes the total of a rate
+  negative: a discount is spread over the rates in proportion to their totals.
+- A refund of an invoice with a negative row in its breakdown splits its tax by the invoice's
+  tax total, and stores no rows. See [Refunds](#refunds).
 
 ## Tax
 
@@ -1069,7 +1093,7 @@ you call it:
 - a `discountAmount` below 0 or above the sum of the lines;
 - a total above the maximum.
 
-Line amounts may be negative there, which invoice lines cannot be: each group's tax is then the
+Line amounts may be negative there, as in a [credit line](#credit-lines): each group's tax is then the
 tax of the positive amount with a minus sign. A discount cannot be combined with a group whose
 total is negative.
 
@@ -1145,7 +1169,7 @@ A refund records how much of its amount is tax, in `taxAmount` and `taxBreakdown
 - It does not decide which category applies to a customer or a country. Your code sets the
   category of each line.
 - Payments carry no tax. A payment's `amount` is what was paid.
-- There are no credit notes yet. Invoice lines cannot be negative.
+- There are no credit notes yet. A [credit line](#credit-lines) can reduce an invoice to 0, not below.
 - It does not lock issued or paid invoices, see [Amounts](#amounts).
 - The admin panel shows `taxCategory` as a text field, not as a list of your categories. The
   help text under the field names the keys and rates you configured. A list would change the

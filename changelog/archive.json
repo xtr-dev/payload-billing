@@ -3,6 +3,65 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.14.0",
+      "date": "2026-12-12",
+      "commit": "9f8ae92",
+      "breaking": true,
+      "groups": {
+        "breaking": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "do not store the Stripe client secret in providerData (#158)",
+            "commit": "d10e37c",
+            "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the payment's return token out of providerData (#157)",
+            "commit": "f0fe15b",
+            "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "do not store the Stripe client secret in providerData (#158)",
+            "commit": "d10e37c",
+            "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
+            "breaking": true,
+            "notes": []
+          },
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "keep the payment's return token out of providerData (#157)",
+            "commit": "f0fe15b",
+            "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
+            "breaking": true,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "name the 0.14.0 section in UPGRADING (#159)",
+            "commit": "9f8ae92",
+            "hash": "9f8ae925dfdfe97bdd459c6577b239709e3180b0",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.13.0",
       "date": "2026-12-12",
       "commit": "5cb0803",

@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.0](https://github.com/xtr-dev/payload-billing/compare/v0.19.0...v0.20.0) - 2026-12-19
+
+### Features
+- Stripe saves a payment method with a first payment and charges it off session in renewals ([#238](https://github.com/xtr-dev/payload-billing/issues/238)) ([b46a377](https://github.com/xtr-dev/payload-billing/commit/b46a377b718db476071454255330437271e729f6))
+- Mollie saves a payment method with a first payment and charges it in renewals ([#237](https://github.com/xtr-dev/payload-billing/issues/237)) ([aeefc74](https://github.com/xtr-dev/payload-billing/commit/aeefc74f6e0dec9c06e51720ca0fb25004d457cd))
+- saved payment methods: recurring on payments, supported by the test provider ([#234](https://github.com/xtr-dev/payload-billing/issues/234)) ([33389ed](https://github.com/xtr-dev/payload-billing/commit/33389ed2d12499b1ed55804147727b6c3c9841df))
+
+### Fixes
+- the Mollie provider starts under Node as well as in a bundle ([#239](https://github.com/xtr-dev/payload-billing/issues/239)) ([d11fe7a](https://github.com/xtr-dev/payload-billing/commit/d11fe7a8470b74ac1e7da9ff6bcaeab3268fb7b1))
+
+### Other
+- the recurring columns come in the version after 0.19.0 ([#236](https://github.com/xtr-dev/payload-billing/issues/236)) ([60be56b](https://github.com/xtr-dev/payload-billing/commit/60be56b6651cf7f67cc1db94af174638efb691ce))
+- link the shared documentation style rule ([#235](https://github.com/xtr-dev/payload-billing/issues/235)) ([3ed9fbe](https://github.com/xtr-dev/payload-billing/commit/3ed9fbe19b3143513929d169c5df0d6caeac7e89))
+
 ## [0.19.0](https://github.com/xtr-dev/payload-billing/compare/v0.18.1...v0.19.0) - 2026-12-18
 
 ### Features

@@ -3,6 +3,74 @@
   "schemaVersion": 2,
   "versions": [
     {
+      "version": "0.20.0",
+      "date": "2026-12-19",
+      "commit": "d11fe7a",
+      "breaking": false,
+      "groups": {
+        "features": [
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "Stripe saves a payment method with a first payment and charges it off session in renewals (#238)",
+            "commit": "b46a377",
+            "hash": "b46a377b718db476071454255330437271e729f6",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "Mollie saves a payment method with a first payment and charges it in renewals (#237)",
+            "commit": "aeefc74",
+            "hash": "aeefc74f6e0dec9c06e51720ca0fb25004d457cd",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "feat",
+            "scope": null,
+            "description": "saved payment methods: recurring on payments, supported by the test provider (#234)",
+            "commit": "33389ed",
+            "hash": "33389ed2d12499b1ed55804147727b6c3c9841df",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "fixes": [
+          {
+            "type": "fix",
+            "scope": null,
+            "description": "the Mollie provider starts under Node as well as in a bundle (#239)",
+            "commit": "d11fe7a",
+            "hash": "d11fe7a8470b74ac1e7da9ff6bcaeab3268fb7b1",
+            "breaking": false,
+            "notes": []
+          }
+        ],
+        "other": [
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "the recurring columns come in the version after 0.19.0 (#236)",
+            "commit": "60be56b",
+            "hash": "60be56b6651cf7f67cc1db94af174638efb691ce",
+            "breaking": false,
+            "notes": []
+          },
+          {
+            "type": "docs",
+            "scope": null,
+            "description": "link the shared documentation style rule (#235)",
+            "commit": "3ed9fbe",
+            "hash": "3ed9fbe19b3143513929d169c5df0d6caeac7e89",
+            "breaking": false,
+            "notes": []
+          }
+        ]
+      }
+    },
+    {
       "version": "0.19.0",
       "date": "2026-12-18",
       "commit": "aa96806",
@@ -913,65 +981,6 @@
             "description": "fix README claims and forward references found in a copy review (#160)",
             "commit": "8d2bdf2",
             "hash": "8d2bdf2e35e8cbf1fa00f0f82e7e54182a45c260",
-            "breaking": false,
-            "notes": []
-          }
-        ]
-      }
-    },
-    {
-      "version": "0.14.0",
-      "date": "2026-12-12",
-      "commit": "9f8ae92",
-      "breaking": true,
-      "groups": {
-        "breaking": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "do not store the Stripe client secret in providerData (#158)",
-            "commit": "d10e37c",
-            "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
-            "breaking": true,
-            "notes": []
-          },
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "keep the payment's return token out of providerData (#157)",
-            "commit": "f0fe15b",
-            "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "fixes": [
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "do not store the Stripe client secret in providerData (#158)",
-            "commit": "d10e37c",
-            "hash": "d10e37c103eeed77ac345a015d64be68e8179ef8",
-            "breaking": true,
-            "notes": []
-          },
-          {
-            "type": "fix",
-            "scope": null,
-            "description": "keep the payment's return token out of providerData (#157)",
-            "commit": "f0fe15b",
-            "hash": "f0fe15be0d6187fd3548a4dbee6cd47a3b7d3457",
-            "breaking": true,
-            "notes": []
-          }
-        ],
-        "other": [
-          {
-            "type": "docs",
-            "scope": null,
-            "description": "name the 0.14.0 section in UPGRADING (#159)",
-            "commit": "9f8ae92",
-            "hash": "9f8ae925dfdfe97bdd459c6577b239709e3180b0",
             "breaking": false,
             "notes": []
           }

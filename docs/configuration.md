@@ -195,10 +195,10 @@ Restoring a version writes the document, so it follows `update` access and is re
 Payload's other access functions do not apply to these collections: `unlock` and `admin` are for
 auth collections only.
 
-### The check of 0.16.0
+### Allow writes to every user of the admin collection
 
-Up to 0.16.0 the default for the writes was the same check as for `read`: every user of the admin
-collection. The plugin exports it as `isAdminCollectionUser`:
+The default check for `read` allows every user of the admin collection. The plugin exports it as
+`isAdminCollectionUser`, and you can use it for the writes as well:
 
 ```typescript
 import { billingPlugin, isAdminCollectionUser } from '@xtr-dev/payload-billing'
@@ -317,7 +317,9 @@ billingPlugin({
 
 A customer then gets only their own payments, without `providerData` and `returnToken`, and cannot
 filter by those fields. `create`, `update` and `delete` keep the default, so nobody can write
-through the API: add them for your staff as shown above. A customer can still read the other
+through the API: add them for your staff as shown above.
+
+A customer can still read the other
 fields, `metadata` and `checkoutUrl` included. Add `metadata` to the list if you keep internal
 notes there. The Local API skips access control, so the return route from the README's quick start
 keeps working.
@@ -367,13 +369,16 @@ the one warning.
 **Two provider updates of one payment at the same moment.** When two webhooks, or a webhook and
 `syncPaymentFromProvider`, read the same payment at once, one of them is written and the other is
 refused and logged as a version conflict. A webhook that lost this way answers 500, so the
-provider delivers it again and it is then applied or refused against the status that was written. This holds on Postgres, SQLite and MongoDB, with or
+provider delivers it again and it is then applied or refused against the status that was written.
+
+This holds on Postgres, SQLite and MongoDB, with or
 without transactions. The plugin detects this with the payment's `version` field, a counter it
 raises on every update. It is not related to Payload's document versions.
 
 **A related document that no longer exists** is not a failure. When a payment succeeds and its
 invoice is gone, when an invoice is created and its payment is gone, or when a refund changes
 and its payment is gone, the plugin logs a warning, skips that update and saves your document.
+
 Refund hooks then get `payment: null`. This happens on MongoDB, which keeps the id of a deleted
 document in the documents that point at it. On Postgres and SQLite, deleting an invoice clears
 `payment.invoice`, and a payment that has refunds cannot be deleted.
@@ -387,7 +392,9 @@ Your own `payload.update` of a payment or refund is not retried: repeat the requ
 such a request on a payment is answered with a 503 that says so.
 
 Through the Local API the error depends on which write lost. A write of the plugin's own (the
-link between a payment and its invoice) fails with a 503. A save that Payload itself writes,
+link between a payment and its invoice) fails with a 503.
+
+A save that Payload itself writes,
 such as your `payload.update` of a payment's `description` while another request links that
 payment, fails with MongoDB's own error: it has no `status`, its message starts with "Write
 conflict", and `error.hasErrorLabel('TransientTransactionError')` is true. The plugin cannot

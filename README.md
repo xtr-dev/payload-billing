@@ -11,10 +11,12 @@
   <a href="https://plugins.xtr.dev/billing/"><img src="https://img.shields.io/badge/docs-plugins.xtr.dev-informational?style=flat" alt="documentation"></a>
 </p>
 
-A [Payload CMS](https://payloadcms.com) 3 plugin for one-off payments. It adds `payments`,
+A [Payload CMS](https://payloadcms.com) 3 plugin that takes payments. It adds `payments`,
 `invoices` and `refunds` collections. When your server creates a payment document, the plugin
 starts the payment at a provider, the service that collects the money: Mollie, Stripe, or a
-built-in test provider that needs no account. The plugin registers the webhook endpoint through
+built-in test provider that needs no account.
+
+The plugin registers the webhook endpoint through
 which the provider reports the result, and updates the payment from it. Invoices are optional: a
 payment that is linked to an invoice marks it paid.
 
@@ -34,8 +36,9 @@ The three providers do not support the same things:
 | Save a payment method and charge it later (`recurring`) | Yes, simulated | Yes | Yes |
 | Refund documents for refunds made at the provider | Not applicable | Yes | No, only the payment's status changes |
 
-It does not do subscriptions or recurring billing, Stripe Checkout sessions, refunds through
-Stripe, partial payments of an invoice, or emails. It calculates tax from the rates you put on
+It does not schedule subscriptions or renewals: it charges a saved payment method when your code
+creates a renewal payment. It does not do Stripe Checkout sessions, refunds through Stripe,
+partial payments of an invoice, or emails. It calculates tax from the rates you put on
 the lines, and does not decide which rate applies or check tax ids. It ships no React
 components and no frontend apart from the test provider's checkout page.
 
@@ -79,14 +82,8 @@ that Mollie can reach, see [Go live with Mollie](#go-live-with-mollie).
 in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The repository has a
 [demo app](https://github.com/xtr-dev/payload-billing/tree/main/dev).
 
-## Live demo
-
-[Kiln](https://kiln.xtr.dev/) is a demo site for a made-up ceramics studio, built on Payload with this plugin and five other xtr-dev plugins. Paying for a workshop seat on [/workshops](https://kiln.xtr.dev/workshops), a membership on [/membership](https://kiln.xtr.dev/membership) or a shop order on [/shop](https://kiln.xtr.dev/shop) goes through this plugin's test provider, so no money moves. A signed-in member sees their payments and invoices in My studio; [/login](https://kiln.xtr.dev/login) has a demo account picker. [/showcase#billing](https://kiln.xtr.dev/showcase#billing) shows how it is wired, and the plugin is configured in [`src/plugins/billing.ts`](https://github.com/xtr-dev/payload-showcase/blob/main/src/plugins/billing.ts).
-
 ## Contents
 
-- [Live demo](#live-demo)
-- [Works with](#works-with)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Set `access`: who may read and write](#set-access-who-may-read-and-write)
@@ -101,15 +98,9 @@ in the [issue tracker](https://github.com/xtr-dev/payload-billing/issues). The r
 - [Invoice PDFs](#invoice-pdfs)
 - [Limits and known caveats](#limits-and-known-caveats)
 - [Troubleshooting](#troubleshooting)
+- [Live demo](#live-demo)
+- [Works with](#works-with)
 - [More documentation](#more-documentation)
-
-## Works with
-
-- [`@xtr-dev/payload-ecommerce`](https://plugins.xtr.dev/ecommerce/): this plugin takes the payments for its orders. A hook on the payments collection moves the order to processing, cancelled or refunded as the payment changes; [Kiln](https://kiln.xtr.dev/shop)'s shop works this way. Its checkout, the order sync and its refund button write through the Local API, so they need no [`access`](#set-access-who-may-read-and-write) on the billing collections.
-- [`@xtr-dev/payload-mailing`](https://plugins.xtr.dev/mailing/): attach an invoice PDF to an email in its `beforeSend` hook, see [Attach the PDF to an email](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#attach-the-pdf-to-an-email).
-- [`@xtr-dev/payload-tx`](https://plugins.xtr.dev/tx/) is installed with this plugin and handles its database transactions.
-
-All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 
 ## Requirements
 
@@ -120,13 +111,16 @@ All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 | Database | SQLite, Postgres or MongoDB. Use one with transactions in production: Postgres, MongoDB as a replica set, or SQLite with `transactionOptions`. [Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions) explains what changes without them |
 | `stripe` | `>=18.5.0 <24`, only if you use Stripe |
 | `@mollie/api-client` | `^4.0.0`, only if you use Mollie |
+| `pdfmake` | `^0.3.14`, only if you use [invoice PDFs](#invoice-pdfs) |
 
-`stripe` and `@mollie/api-client` are optional peer dependencies: installing the plugin does not
+`stripe`, `@mollie/api-client` and `pdfmake` are optional peer dependencies: installing the plugin does not
 install them. Add the SDK of each provider you use to your own `package.json`. The test provider
 needs neither.
 
-The plugin does not import Next.js or React. It registers Payload endpoints and collections, so it
-runs wherever Payload does.
+The main entry and the provider entries do not import Next.js or React. They register Payload
+endpoints and collections, so they run wherever Payload does. Only the optional admin view for
+[upgrade steps](https://github.com/xtr-dev/payload-billing/blob/main/docs/upgrade-steps.md), from
+`@xtr-dev/payload-billing/rsc`, needs `react` and `@payloadcms/next`.
 
 ## Quick start
 
@@ -161,7 +155,7 @@ the plugin adds no admin components.
 
 **4. Add a route that creates an invoice and a payment for it**, in `src/app/checkout/route.ts`,
 next to Payload's `(payload)` folder and not inside it. Your server creates both documents through
-Payload's Local API and gives the browser only the checkout URL. The invoice is optional. It is
+Payload's Local API and gives the browser only the checkout URL. The invoice is optional, and is
 here to show how a payment marks it paid.
 
 ```typescript
@@ -254,8 +248,8 @@ answers `{"payment":"failed","invoice":"open"}`.
 
 <p align="center"><img src="https://raw.githubusercontent.com/xtr-dev/payload-billing/main/.github/assets/screenshots/admin-invoice-paid.png" width="820" alt="An invoice in the Payload admin panel with status Paid and its Payment field linked to the payment that paid it."></p>
 
-- **The plugin reads your site's URL from the environment variable `PAYLOAD_SERVER_URL`, not
-  from `serverURL` in your Payload config.** Set it when your app runs on another port or host
+- The plugin reads your site's URL from the environment variable `PAYLOAD_SERVER_URL`, not
+  from `serverURL` in your Payload config. Set it when your app runs on another port or host
   (for example `http://localhost:4000`), or `checkoutUrl` points at `http://localhost:3000`. See
   [Server URL](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#server-url).
 - On SQLite, and on MongoDB without a replica set, Payload logs a warning from the plugin at
@@ -325,18 +319,18 @@ With this config, staff read and write all three collections. A customer reads t
 `customer` is their own user and the payments of those invoices, and gets a 403 on every write and
 on refunds. Anonymous requests get a 403 on everything.
 
-- **`access` replaces only the operations it names.** An operation you leave out keeps its
+- `access` replaces only the operations it names. An operation you leave out keeps its
   default: `read` stays open to every user of the admin collection, and a write stays refused.
-- **Protect the `role` field too.** Payload's default lets a signed-in user update user documents,
+- Protect the `role` field too. Payload's default lets a signed-in user update user documents,
   so without field access on `role` a customer can make themselves staff.
-- **`status` is an ordinary writable field.** `create` and `update` access are the only things
+- `status` is an ordinary writable field. `create` and `update` access are the only things
   between a user and a payment marked `succeeded`, which marks its invoice paid. Give them to staff
   only. [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#let-customers-create-payments)
   shows what to add before you let customers create payments over REST.
-- **Leave out what nobody needs.** If staff never delete payments, do not set `delete`.
-- **More than one auth collection?** Ask for the collection, as `isStaff` and `staffOrOwner` do
+- Leave out what nobody needs. If staff never delete payments, do not set `delete`.
+- More than one auth collection? Ask for the collection, as `isStaff` and `staffOrOwner` do
   above. A check on `req.user` or on a role alone also passes users of the other collection.
-- **Versions follow `read`.** If you turn on versions for a billing collection, they are read by
+- Versions follow `read`. If you turn on versions for a billing collection, they are read by
   whoever may read the documents, see
   [Versions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#versions).
 
@@ -354,7 +348,7 @@ billingPlugin({
 })
 ```
 
-This is what 0.16.0 did by default. It is only safe while customers cannot sign up in that
+It is only safe while customers cannot sign up in that
 collection: `isAdminCollectionUser` allows every user of it.
 
 [Access control](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#access-control)
@@ -373,18 +367,18 @@ has the config for customers in an auth collection of their own, and shows how t
 
 ## Before you deploy
 
-- **Set `PAYLOAD_SERVER_URL` on the server, not `NEXT_PUBLIC_SERVER_URL` at build time.** Next.js
+- Set `PAYLOAD_SERVER_URL` on the server, not `NEXT_PUBLIC_SERVER_URL` at build time. Next.js
   fixes `NEXT_PUBLIC_*` variables at `next build`, so an image deployed under another URL sends
   Mollie the webhook URL it was built with. See
   [Server URL](https://github.com/xtr-dev/payload-billing/blob/main/docs/providers.md#server-url).
-- **Use a database with transactions.** Without them, a failed write can leave a `succeeded`
+- Use a database with transactions. Without them, a failed write can leave a `succeeded`
   payment with an unpaid invoice. See
   [Databases and transactions](https://github.com/xtr-dev/payload-billing/blob/main/docs/configuration.md#databases-and-transactions).
-- **Point Payload at the primary database**, the node that takes the writes, not at a read replica
+- Point Payload at the primary database, the node that takes the writes, not at a read replica
   or a MongoDB secondary. On a replica that lags behind, two refunds made at the same moment can
   both be paid, see
   [What this needs from the database](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md#what-this-needs-from-the-database).
-- **Run the migrations** on Postgres and SQLite, or the tables of the three collections do not
+- Run the migrations on Postgres and SQLite, or the tables of the three collections do not
   exist.
 
 ## How a payment moves
@@ -397,8 +391,8 @@ has the config for customers in an auth collection of their own, and shows how t
    payment that becomes `succeeded` marks its linked invoice `paid`, if it covers the invoice.
 4. The customer comes back to the payment's `redirectUrl`. Mollie and the test provider send the
    customer there after a failed or canceled payment too. The webhook and the customer arrive
-   independently: your return route can answer while the payment is still `pending`. Say that the
-   payment is being processed and ask again after a few seconds.
+   independently, so your return route can answer while the payment is still `pending`. In that
+   case, say that the payment is being processed and ask again after a few seconds.
 
 A payment has two ids, and this documentation keeps them apart:
 
@@ -424,7 +418,7 @@ when a webhook was missed.
 2. Give your site a public HTTPS URL and put it in the environment variable `PAYLOAD_SERVER_URL`.
    The plugin sends Mollie a webhook URL with every payment, and Mollie has to reach it. This
    holds on a development machine too: run a tunnel (for example `ngrok http 3000`) and use the
-   tunnel's `https://` URL. There is nothing to set up in the Mollie dashboard.
+   tunnel's `https://` URL. The Mollie dashboard needs no setup.
 3. Add the provider:
 
    ```typescript
@@ -549,10 +543,11 @@ billingPlugin({
 })
 ```
 
-**Do the work in the job, not in the hook.** The hook runs before the new status is committed, so
+Do the work in the job, not in the hook. The hook runs before the new status is committed, so
 an email sent from it goes out even when the update is rolled back afterwards. A hook that throws
 undoes the payment update on a database with transactions. The webhook then answers 500 and the
 provider delivers the update again later.
+
 [Run work when a payment is paid](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#run-work-when-a-payment-is-paid)
 has the task definition and the details.
 
@@ -575,36 +570,36 @@ const invoice = await payload.create({
 // invoice.amount is 600000 - 50000 + 115500 = 665500
 ```
 
-- **The plugin calculates tax from the rates on the lines.** A line takes a `taxRate` in percent,
-  or a `taxCategory` that you named once in the plugin's `tax` option. Prices can include tax
-  (`pricesIncludeTax`), and the invoice stores net and tax per rate in `taxBreakdown`. An invoice
-  without rates keeps the `taxAmount` you pass. See
+- The plugin calculates tax from the rates on the lines. A line takes a `taxRate` in percent,
+  or a `taxCategory` that you named once in the plugin's `tax` option. With `pricesIncludeTax`
+  prices include tax, and the invoice stores net and tax per rate in `taxBreakdown`. An invoice
+  without rates keeps the `taxAmount` you pass, see
   [Tax](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#tax).
 
-- **A payment marks its invoice paid only when it covers it.** Set `payment.invoice`. When that
+- A payment marks its invoice paid only when it covers it. Set `payment.invoice`. When that
   payment becomes `succeeded`, the invoice becomes `paid` and gets a `paidAt`, provided the
   payment is in the invoice's currency and its `amount` is at least `invoice.amount`. Otherwise
   the payment is still `succeeded`, the invoice keeps its status and a warning is logged.
-- **A line with a negative `unitAmount` is a credit line**, for example a credit for the unused
+- A line with a negative `unitAmount` is a credit line, for example a credit for the unused
   part of a plan. It can bring the invoice to 0, not below. See
   [Credit lines](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#credit-lines).
-- **Set `currency` on every invoice.** An invoice created without one is in `USD`.
-- **Do not start a second payment for an invoice while one is `pending`.** Both can be paid, and
+- Set `currency` on every invoice. An invoice created without one is in `USD`.
+- Do not start a second payment for an invoice while one is `pending`. Both can be paid, and
   the plugin refunds nothing by itself: the invoice keeps the first payment, and the second is
   passed to `onDuplicatePayment`, a hook you can set in the plugin's `hooks` option. See
   [Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
-- **One payment pays an invoice.** Payments below the invoice amount are not added up. After a
+- One payment pays an invoice. Payments below the invoice amount are not added up. After a
   failed or canceled payment, create a new payment for the same invoice.
-- **A `void` or `uncollectible` invoice keeps its status when a payment arrives for it.** The
+- A `void` or `uncollectible` invoice keeps its status when a payment arrives for it. The
   money was collected: the payment is `succeeded`, and the invoice records it in `payment` and
   `paidAt`. [Invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/reference.md#invoices)
   has the query that finds these invoices, so that you can refund the payment or change the status.
-- **Marking an invoice paid yourself leaves its payment alone.** Use it for an invoice paid outside
+- Marking an invoice paid yourself leaves its payment alone. Use it for an invoice paid outside
   the provider. Refunding the payment does not change the invoice either.
 - The plugin sets only `paid`. `draft` (the default) and `open` are labels for your own use.
   `void` and `uncollectible` are yours to set too, and keep a payment from marking the invoice
   paid.
-- **An invoice without a `number` gets the next one of the series**: `INV-2026-0001`,
+- An invoice without a `number` gets the next one of the series: `INV-2026-0001`,
   `INV-2026-0002`, starting at 1 again each calendar year. The format, the time zone that decides
   the year, the first number and whether drafts take a number are options, see
   [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers).
@@ -631,13 +626,13 @@ if (refund.status === 'failed') {
 }
 ```
 
-**Check `refund.status`.** The call throws when the payment cannot be refunded at all (wrong
+Check `refund.status`. The call throws when the payment cannot be refunded at all (wrong
 status, amount too high, a Stripe payment). A refund that the provider refuses does not throw: it
 is returned as `failed`. A refund for which the provider could not be reached is returned as
 `pending`, and a refund Mollie has accepted is `processing` until Mollie has paid it out.
 
-**Call `refundPayment` after the request that decided on the refund has committed, not from a hook
-inside it.** A payout cannot be rolled back.
+Call `refundPayment` after the request that decided on the refund has committed, not from a hook
+inside it. A payout cannot be rolled back.
 
 Which function to call depends on the situation and the provider. `refundPayment`,
 `processPendingRefunds` and `syncOpenRefunds` are all exported from `@xtr-dev/payload-billing`:
@@ -663,7 +658,7 @@ It registers two tasks in [Payload's jobs queue](https://payloadcms.com/docs/job
 One sends each new refund document that has no `providerId`. The other runs
 `processPendingRefunds` and `syncOpenRefunds` every five minutes.
 
-**Your app has to run the queue, or the refunds stay `pending`.** Use `jobs.autoRun`, or call
+Your app has to run the queue, or the refunds stay `pending`. Use `jobs.autoRun`, or call
 `GET /api/payload-jobs/run` from a cron. On Postgres and SQLite the option also needs a migration.
 
 [docs/refunds.md](https://github.com/xtr-dev/payload-billing/blob/main/docs/refunds.md) has the
@@ -723,16 +718,16 @@ options, the hook with examples, fonts for other scripts and what was not tested
   later. The provider's dashboard shows those deliveries as failed. On a database without
   transactions a payments hook that threw is not run again for that payment, see
   [Recover a missed webhook](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#recover-a-missed-webhook).
-- **Payments that stay `pending` are not expired** unless you turn on the `pendingPaymentExpiry`
+- Payments that stay `pending` are not expired unless you turn on the `pendingPaymentExpiry`
   option, which asks the provider before it cancels one. It cannot ask the test provider, so
   test payments stay `pending`. See
   [Expire pending payments](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#expire-pending-payments).
-- **Two payments for one open invoice can both be paid.** A new payment for an invoice that is
+- Two payments for one open invoice can both be paid. A new payment for an invoice that is
   `paid`, `void` or `uncollectible` is refused with 400, but nothing stops a double submit of
   your checkout from creating two while the invoice is open. See
   [Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
-- **A create that fails after the provider call leaves a payment at the provider that has no
-  document.** The plugin cannot cancel it there. It logs an error with the provider's payment id,
+- A create that fails after the provider call leaves a payment at the provider that has no
+  document. The plugin cannot cancel it there. It logs an error with the provider's payment id,
   see [What happens on create](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#what-happens-on-create).
 - A create that the plugin refuses (unknown provider, refund amount too high) throws Payload's
   `APIError` with status 400 and the reason as its message. REST answers with that status and
@@ -740,15 +735,15 @@ options, the hook with examples, fonts for other scripts and what was not tested
   yours, is still an HTTP 500 with Payload's generic message and the reason in the server log.
 - At most 1000 refunds per payment are counted when a refund is checked against the payment's
   amount.
-- **An issued or paid invoice can be edited by everyone who may update invoices**, lines and
+- An issued or paid invoice can be edited by everyone who may update invoices, lines and
   totals included, unless you set `invoices: { lockTotals: 'issued' }` (or `'paid'`). See
   [Locking issued invoices](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#locking-issued-invoices).
 - Invoice numbers are unique and consecutive, but a create that fails after its number was
   drawn uses the number up on MongoDB and on SQLite without transactions. On Postgres the
   number is given back. See
   [What a series without gaps needs](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#what-a-series-without-gaps-needs).
-- **On SQLite, one server process has to be the only program that writes to the database
-  file.** After another program has written to it while the server runs, Payload's SQLite
+- On SQLite, one server process has to be the only program that writes to the database
+  file. After another program has written to it while the server runs, Payload's SQLite
   adapter can answer writes that are not stored, and after a restart invoice numbers are
   handed out a second time. Use Postgres, or `invoiceNumbers: 'timestamp'`, when you cannot
   rule that out. See
@@ -790,6 +785,18 @@ options, the hook with examples, fonts for other scripts and what was not tested
   list errors specific to older versions.
 
 Set `PAYLOAD_BILLING_LOG_LEVEL=debug` for more detail in the log.
+
+## Live demo
+
+[Kiln](https://kiln.xtr.dev/) is a demo site for a made-up ceramics studio, built on Payload with this plugin and five other xtr-dev plugins. Paying for a workshop seat on [/workshops](https://kiln.xtr.dev/workshops), a membership on [/membership](https://kiln.xtr.dev/membership) or a shop order on [/shop](https://kiln.xtr.dev/shop) goes through this plugin's test provider, so no money moves. A signed-in member sees their payments and invoices in My studio; [/login](https://kiln.xtr.dev/login) has a demo account picker. [/showcase#billing](https://kiln.xtr.dev/showcase#billing) shows how it is wired, and the plugin is configured in [`src/plugins/billing.ts`](https://github.com/xtr-dev/payload-showcase/blob/main/src/plugins/billing.ts).
+
+## Works with
+
+- [`@xtr-dev/payload-ecommerce`](https://plugins.xtr.dev/ecommerce/): this plugin takes the payments for its orders. A hook on the payments collection moves the order to processing, cancelled or refunded as the payment changes; [Kiln](https://kiln.xtr.dev/shop)'s shop works this way. Its checkout, the order sync and its refund button write through the Local API, so they need no [`access`](#set-access-who-may-read-and-write) on the billing collections.
+- [`@xtr-dev/payload-mailing`](https://plugins.xtr.dev/mailing/): attach an invoice PDF to an email in its `beforeSend` hook, see [Attach the PDF to an email](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoice-pdf.md#attach-the-pdf-to-an-email).
+- [`@xtr-dev/payload-tx`](https://plugins.xtr.dev/tx/) is installed with this plugin and handles its database transactions.
+
+All xtr-dev plugins are listed on [plugins.xtr.dev](https://plugins.xtr.dev/).
 
 ## More documentation
 

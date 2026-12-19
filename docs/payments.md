@@ -153,7 +153,9 @@ invoice. See [One payment, one invoice](#one-payment-one-invoice).
 capture it: the amount is held on the customer's payment method and no money has moved. The
 plugin's own PaymentIntents capture automatically, so a payment reaches this status only when you
 switch its PaymentIntent to manual capture with the Stripe SDK. Such a payment is `pending` and
-its invoice stays unpaid. To find these payments, look for `pending` payments whose
+its invoice stays unpaid.
+
+To find these payments, look for `pending` payments whose
 `providerData.raw.status` is `requires_capture`. When you capture the PaymentIntent, Stripe sends
 `payment_intent.succeeded`, the payment becomes `succeeded` and its invoice is marked paid. When
 you cancel it, or Stripe cancels it because the authorisation ran out (after about seven days for
@@ -163,7 +165,9 @@ below.
 
 `processing` is where a Mollie status ends up that the plugin does not know, and none of the
 statuses Mollie documents today map to it. For Stripe it is the PaymentIntent status of a payment
-method that settles later, such as a SEPA direct debit. No Stripe webhook event the plugin handles
+method that settles later, such as a SEPA direct debit.
+
+No Stripe webhook event the plugin handles
 arrives with it, so only `syncPaymentFromProvider` stores it. Other Stripe events are logged and
 ignored. On every provider, a refund document that becomes `succeeded` also moves its payment to
 `partially_refunded` or `refunded`.
@@ -398,7 +402,9 @@ What follows from it:
   is decided by the database as well, although the payment's `invoice` does not change on
   the invoice's side. Both requests write the payment itself: each adds one to a counter on
   the payment, and the takeover only moves the payment while the counter still holds the
-  number it left there. One of the two has the payment afterwards, never both. An ordinary
+  number it left there.
+
+  One of the two has the payment afterwards, never both. An ordinary
   save of the payment at the same moment (a note in the admin panel, the provider's report)
   does not change who gets it, whatever the clock of the server that runs it says. The
   request that does not get the payment is answered as follows.
@@ -630,7 +636,9 @@ Three things to know before turning it on:
 
 - **The payment is not canceled at the provider.** A customer who still has the checkout open can
   pay a payment the sweep has canceled. That payment is not lost: the webhook moves it from
-  `canceled` to `succeeded` and its invoice is marked paid. If you created a new payment for the
+  `canceled` to `succeeded` and its invoice is marked paid.
+
+  If you created a new payment for the
   invoice in the meantime and both get paid, that is a double payment, see
   [Two payments for one invoice](#two-payments-for-one-invoice). Mollie closes its own payment
   after a while. Stripe does not, so a PaymentIntent the sweep canceled here stays payable until
@@ -641,6 +649,7 @@ Three things to know before turning it on:
   24 hours the sweep cancels it, and the customer sees a canceled payment until the money arrives
   and the webhook sets it to `succeeded`. If you accept such methods, set `afterHours` above the
   time the customer has to pay, for example `afterHours: 24 * 14` for a term of up to two weeks.
+
   For Mollie that term is the bank transfer's due date. Mollie expires its own payments, and the
   sweep stores that as `canceled` whatever `afterHours` is, so a high value does not keep
   abandoned Mollie payments open for longer than Mollie does. Abandoned Stripe payments do stay

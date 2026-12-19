@@ -189,7 +189,9 @@ it or record a second one.
 
 For a refund without a provider refund id, or one you want to hold back, set `manual: true` (the
 **Manual** checkbox in the admin sidebar). The plugin never sends a manual refund and never asks
-the provider about it. Its amount and the payment's status are checked as for a reserved refund,
+the provider about it.
+
+Its amount and the payment's status are checked as for a reserved refund,
 and it counts against the refundable amount while it is `pending`, `processing` or `succeeded`.
 Clearing `manual` on a pending refund releases it to be sent. Anyone who can update refunds can do
 that, so if not all staff may pay out refunds, restrict `manual` and `providerId` with field
@@ -395,7 +397,9 @@ you want.
 ## What this needs from the database
 
 The verify step uses no transactions and no locks. It needs a committed write to be visible to the
-next read. That holds for a single primary at read committed or stronger. It does not hold for
+next read.
+
+That holds for a single primary at read committed or stronger. It does not hold for
 lagging read replicas or MongoDB reads from secondaries: there, two simultaneous refunds can both
 pass verification and both be paid. Point Payload at the primary.
 
@@ -447,6 +451,7 @@ paying twice.
 `processPendingRefunds` goes through every `pending`, non-manual refund without a `providerId`,
 oldest first. When processing one of them throws, for example on a database error, the error is
 logged, that refund stays `pending` for the next run, and the run continues with the next refund.
+
 `syncOpenRefunds` polls only refunds that are `processing` and have a `providerId`, once per
 payment. When syncing one payment throws, for example because the provider does not answer, the
 error is logged and the run continues with the next payment. It resolves with
@@ -518,7 +523,9 @@ refund per payment succeeded and the provider was asked for that one only.
 At `serializable` Postgres also ends transactions that only read what another one wrote, so a
 call needs more attempts there: with four processes the slowest call took 1.9 seconds, where
 `repeatable read` stayed under 0.7. A call that uses up its ten attempts throws the database's
-error. If the provider had been asked by then, the refund is stored as `pending` and
+error.
+
+If the provider had been asked by then, the refund is stored as `pending` and
 `processPendingRefunds` or the refund jobs settle it; the provider is not asked to pay twice,
 because the retry carries the refund's idempotency key. The invoice counter has a cost of its
 own at these levels, see

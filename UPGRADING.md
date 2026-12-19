@@ -322,7 +322,9 @@ but not this package, and gets the engines message above from the plugin alone.
 
 An invoice created without a `number` used to get `INV-<unix time in ms>-<three random digits>`
 (`INV-1797001548698-790`). It now gets the next number of a series that starts at 1 each calendar
-year: `INV-2026-0001`, `INV-2026-0002`. Invoices that exist keep their number. A `number` that
+year: `INV-2026-0001`, `INV-2026-0002`.
+
+Invoices that exist keep their number. A `number` that
 your own code passes through the Local API is still stored, now without the white space around
 it: `' PAD-1 '` is stored as `PAD-1`. REST, GraphQL and the admin panel can no longer set a
 number, see "Other things that changed with it" below.
@@ -416,7 +418,9 @@ What you have to do:
 Other things that changed with it:
 
 - `issuedAt` is set on new invoices when they get their number. Existing invoices have none; use
-  `createdAt` for those. An existing draft is dated when it leaves `draft`. An issued invoice
+  `createdAt` for those.
+
+  An existing draft is dated when it leaves `draft`. An issued invoice
   that has a date cannot lose it while it stays issued (`issuedAt: null` is a 400). An update
   that sets it back to `draft` can empty the date in the same request; the invoice keeps its
   number and is dated again when it leaves `draft`.
@@ -465,7 +469,9 @@ Other things that changed with it:
   that invoice's row.
 - On SQLite the plugin warns at start when the adapter has no `busyTimeout`. A create that
   meets a backup or another reader of the file is then refused with a 503 and can be sent
-  again. SQLite is supported with one server process that is the only program writing to the
+  again.
+
+  SQLite is supported with one server process that is the only program writing to the
   file. After any other program has written to it while the server runs (a second server
   process, `payload migrate` next to the running server, a tool that writes), Payload's SQLite
   adapter can answer writes that it never stores, with or without `busyTimeout`, and after a
@@ -493,7 +499,9 @@ Two rules now hold for REST, GraphQL, the admin panel and the Local API with
 - An update that sends another `updatedAt` than the stored one, older or later, is refused
   with a 409 ("changed after you opened it. Reload it and make your change again"), on
   invoices and payments. The admin panel sends `updatedAt` with every save, and holds the one
-  the last save answered with. An admin who gets this message reloads the page and makes the
+  the last save answered with.
+
+  An admin who gets this message reloads the page and makes the
   change again. The comparison is for the same moment, to the millisecond, and does not depend
   on the servers' clocks.
 - An invoice leaves `paid`, and a payment leaves `succeeded`, `partially_refunded` or
@@ -562,7 +570,9 @@ WHERE p.status = 'succeeded' AND i.status <> 'paid' AND i.paid_at IS NULL AND p.
 `paid_at IS NULL` tells a lost invoice from one that an admin reopened on purpose: the old
 form emptied the date, a reopening from an up-to-date page keeps it. The statement does not
 find an invoice whose payment's form was saved as well (that payment says `pending`), nor one
-whose payment was refunded since (`refunded` or `partially_refunded`). On MongoDB the old form
+whose payment was refunded since (`refunded` or `partially_refunded`).
+
+On MongoDB the old form
 left `paidAt` on the invoice, so there a lost invoice and a reopened one look the same: look
 for invoices that are not `paid` with a `succeeded` payment of the same amount. Look also for
 payments that your provider's dashboard shows as paid while the site says `pending`.
@@ -631,7 +641,9 @@ has the details. What you see of it:
   lists which answer belongs to which case.
 - **Payments have a new hidden field, `linkCounter`**, which is what the database decides
   those cases by. The plugin's own statements add to it; a value for it in a document that is
-  created or saved is ignored. It is a new column on Postgres and SQLite (`link_counter` of
+  created or saved is ignored.
+
+  It is a new column on Postgres and SQLite (`link_counter` of
   `payments`). The first migration you create for this version adds it: `invoice_numbers` when
   you follow the steps above, since `migrate:create` writes every pending change of the schema
   into one migration. It shows in your generated types as `linkCounter?: number | null`. Payments from
@@ -665,7 +677,9 @@ What to change:
 
 **Documents from before the upgrade.** An invoice that 0.16.0 marked paid by an update with
 a payment records a payment that does not point back at it, and two invoices may record the
-same payment. Nothing fails because of them. The plugin adds no unique index for this rule,
+same payment. Nothing fails because of them.
+
+The plugin adds no unique index for this rule,
 so there is no schema change and no start that such data could stop. Both documents can be
 read and saved, and a further invoice that names such a payment is refused, because the
 plugin also asks the invoices whether one of them records it. To find them on SQLite or
@@ -684,6 +698,7 @@ straight to the database: no hook runs and `updatedAt` stays. A payment that two
 record, or that points at another invoice than the one that records it, is logged as a
 warning that names the documents and left as it is, because which invoice the money belongs
 to is yours to say: empty `payment` on the invoice it did not pay and run the step again.
+
 `check` counts such invoices until then, and the plugin warns at every start while it finds
 any. The repair migration under "Repairing both kinds at once" in
 [tax rates on invoice lines](#breaking-tax-rates-on-invoice-lines-and-new-columns-in-the-schema)
@@ -737,7 +752,9 @@ What you have to do:
    directory skips this step and lets Payload push the schema, see the invoice numbers above.
    One migration covers this entry and the invoice numbers above: `migrate:create` writes every schema change of the installed
    version into the file it creates. If you created `invoice_numbers` above with this version,
-   skip this step. A second `migrate:create` finds nothing to add, asks whether to create a
+   skip this step.
+
+   A second `migrate:create` finds nothing to add, asks whether to create a
    blank migration, and without a terminal to answer on creates no file; the
    `pnpm payload migrate` after it has nothing to run.
 
@@ -815,7 +832,9 @@ do:
   `data.errors[].path` instead: the error is the plugin's `APIError` now, raised before
   Payload's own validation runs.
 - Invoices that 0.16.0 stored with a fraction or a negative tax amount are not touched. They can
-  be read and have their status changed, and a payment that succeeds marks them paid. The first
+  be read and have their status changed, and a payment that succeeds marks them paid.
+
+  The first
   update that changes a figure of a line, the discount or the tax is refused until the old
   figure is corrected in the same request. Two things do not work for them, in 0.16.0 and now:
   a payment needs a whole `amount`, so no payment can be created for an invoice whose `amount`
@@ -876,7 +895,9 @@ An empty `discountAmount` is not a leftover. It is stored today as well when a r
 was sent, so a number that was typed or pasted with a space, or imported from a file with its
 line ending, is stored that way (`"INV-2026-0007 "`). This version trims a number when it is
 written. Such an invoice works as before: it can be read, saved, paid and voided, and a save
-that sends the number without the white space stores it trimmed. The new series does not hand
+that sends the number without the white space stores it trimmed.
+
+The new series does not hand
 its number out again: it compares numbers without the white space around them, with or
 without the step below (see
 [Invoice numbers](https://github.com/xtr-dev/payload-billing/blob/main/docs/invoices.md#invoice-numbers)
@@ -898,7 +919,9 @@ and stored versions of invoices are not touched. A number that another invoice a
 its trimmed form is not written, because two invoices would share a number then: the step
 logs a warning that names both invoices, leaves the number as it is, and `check` keeps
 counting it until you have given one of the two another number (from your own code:
-`payload.update({ collection: 'invoices', id, data: { number } })`). `run` returns how many
+`payload.update({ collection: 'invoices', id, data: { number } })`).
+
+`run` returns how many
 numbers it changed. Run the step as part of the upgrade, before the new version serves
 requests: the migration below does, after the figures. Until it has run, the invoice shows and
 prints the number with its white space, a search for the number does not find it, and the
@@ -1026,7 +1049,9 @@ Other changes:
   the invoice now gets 21% tax on that line on top of what you calculated yourself. Remove the
   key, or stop passing your own `taxAmount`.
 - **If you add rates to the lines of an invoice and also pass `taxAmount`**, your figure wins and
-  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate. One figure
+  the invoice has no breakdown. Leave `taxAmount` out to let the plugin calculate.
+
+  One figure
   is not taken as yours on a new invoice: `taxAmount: 0`, which the admin panel's create form
   sends for every invoice. With rates on the lines the tax is then calculated. Send
   `taxOverridden: true` with it to store a tax of 0, see
@@ -1042,7 +1067,9 @@ Other changes:
   another amount is refused with status 400. Cancel the refund or record a second one.
 - **Refunds of one payment that are created at the same moment are stored one after another**
   when the payment has an invoice, so that each split counts the refunds before it. On Postgres
-  the second waits for the first to commit. On MongoDB as a replica set the second is ended by
+  the second waits for the first to commit.
+
+  On MongoDB as a replica set the second is ended by
   the database: `refundPayment` and the plugin's own recording of provider refunds try again by
   themselves, a `payload.create` or REST request of your own gets status 503 and can be sent
   again, and the payment's `updatedAt` moves when a refund of it is created. Postgres with
@@ -1243,7 +1270,9 @@ the payment belongs to, see
 
 `providerData` is a JSON field, and field access and field rules cannot look inside JSON. A host
 that hid `returnToken` still handed the token out with `providerData` wherever a provider's answer
-repeated it. The payments collection now replaces the token with the text `{returnToken}` in
+repeated it.
+
+The payments collection now replaces the token with the text `{returnToken}` in
 everything that is stored as `providerData`: on create and on every update, for every provider,
 a provider of your own included. There is no schema change. `payment.returnToken` and
 `payment.redirectUrl` are unchanged and still hold the token.
@@ -1406,7 +1435,9 @@ Invoice 42 is already paid; another payment for it would charge the customer twi
 ### `onDuplicatePayment` hook
 
 Two payments that were both created while their invoice was open can still both be paid. As
-before, the invoice keeps the first, the second stays `succeeded`, and a warning is logged. The new
+before, the invoice keeps the first, the second stays `succeeded`, and a warning is logged.
+
+The new
 `hooks.onDuplicatePayment` option is called for the second one, so that you can refund it or tell
 someone. Nothing changes without the hook. See
 [Two payments for one invoice](https://github.com/xtr-dev/payload-billing/blob/main/docs/payments.md#two-payments-for-one-invoice).
@@ -1598,7 +1629,9 @@ payment covers the invoice. Nothing to change; code that worked around the empty
 
 The plugin added a `payloadPaymentId` key to the PaymentIntent's metadata. It was always an empty
 string, because the PaymentIntent is created before the payment document has an id, and Stripe
-drops keys with an empty value. The key is gone. To get from a PaymentIntent to its payment, find
+drops keys with an empty value.
+
+The key is gone. To get from a PaymentIntent to its payment, find
 the payment by `providerId`. A `payloadPaymentId` you put in the payment's own `metadata` is sent
 as before.
 
@@ -1809,7 +1842,9 @@ Payload loads it through the import map; your own code does not import it.
 - **Postgres, version 0.7.0 or older: creating a refund or an invoice with `payment` set hangs, or
   a refunded payment stays `succeeded`.** Upgrade. Those versions updated the payment on a second
   database connection, outside the request's transaction. That update waited for a row lock the
-  request itself held: the request never returns and two pool connections stay busy. With
+  request itself held: the request never returns and two pool connections stay busy.
+
+  With
   `lock_timeout` set you get `canceling statement due to lock timeout` in the log and a payment
   without the refund or invoice link. The payment's status was also derived without seeing the
   refund being saved, so it never became `refunded` or `partially_refunded`, on MongoDB replica

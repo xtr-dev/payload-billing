@@ -70,7 +70,7 @@ GET /api/invoices/:id/pdf
 
 The path follows the invoices collection's slug. The answer has `Content-Type: application/pdf`,
 a file name (`invoice-INV-2026-0001.pdf`) and `Cache-Control: private, no-store`. Add
-`?download=1` (or just `?download`) to make the browser save the file instead of showing it.
+`?download=1` (or `?download` without a value) to make the browser save the file instead of showing it.
 `?download=0` and `?download=false` show it, like leaving the parameter out.
 
 The endpoint reads the invoice as the requesting user, with the `read` access of the invoices
@@ -150,12 +150,16 @@ is decided before any option function, template or hook runs.
 - **A field the PDF needs is empty or of the wrong type in the stored invoice.** The message says
   what is stored: `"amount" is empty (null) in the stored invoice`, `"taxAmount" is NaN (not a
   number)`, `"amount" is a text`. The same goes for `discountAmount`, a line's `totalAmount` and
-  the figures of `taxBreakdown` when they are present and not numbers. For a `taxAmount` or
+  the figures of `taxBreakdown` when they are present and not numbers.
+
+  For a `taxAmount` or
   `discountAmount` that 0.16.0 stored as `NaN`, [UPGRADING.md](../UPGRADING.md) has the step
   that repairs them. One empty field is accepted: `taxAmount: null`, which version 0.16.0 stored
   for an invoice created without a tax amount. Such an invoice is printed without a tax row.
 - **An amount is not a whole number of the currency's smallest unit**, for example a `subtotal` of
-  `100.2` cents. Versions up to 0.16.0 stored such figures. A PDF prints whole units, and figures
+  `100.2` cents. Versions up to 0.16.0 stored such figures.
+
+  A PDF prints whole units, and figures
   that are each rounded on their own do not add up: 3 × 33.4 with tax 0.4 would print as
   `€1.00 + €0.00 = €1.01`. The plugin does not choose which figure to change; correct the invoice
   and its PDF is rendered. [UPGRADING.md](../UPGRADING.md) has a query that finds these invoices.
@@ -197,7 +201,9 @@ who gets the PDF:
 
 A render is synchronous CPU work. While it runs, the Node.js process serves nothing else, and
 its time grows with the invoice: one line takes 30 to 60 ms (about 200 ms the first time, when
-pdfmake is loaded) and 200 lines about 0.1 s. What costs time is not the number of characters
+pdfmake is loaded) and 200 lines about 0.1 s.
+
+What costs time is not the number of characters
 but the number of pieces the text is laid out in. Each word is one piece, and so is each line
 break and each character of a script that is written without spaces. Without a limit on those,
 a description of 20,000 line breaks took 22 s and 3,776 pages, and 200,000 Chinese characters
@@ -212,7 +218,9 @@ took 14 s. So the plugin does not render an invoice over these limits:
 | `wordsPerText` | 4,000 | The words of any one of those texts, and of each text of the `seller`, `footer` and `notes` options |
 
 A word is a run of letters and digits, with the punctuation around it. A line break counts as a
-word. So does each character that can end a line on its own, such as a Chinese, Japanese or
+word.
+
+So does each character that can end a line on its own, such as a Chinese, Japanese or
 Korean character, a symbol, an emoji or a hyphen inside a word, and each character of a word
 that is [too long to stay whole](#long-words), plus one for the word itself. A character is a
 UTF-16 code unit, so most emoji count as two. A text is counted as it is stored, with its
@@ -233,11 +241,14 @@ of 3,999 characters each are refused. One description may hold 3,999 of them, or
 breaks between its first and last word.
 
 At the defaults, the largest invoices we could build took 0.3 to 1.2 s and up to 1000 pages.
+
 40,000 words took 0.9 s as ten long descriptions, 0.7 s as 1000 lines of 39 words, 0.8 s as
 line breaks only, and 0.7 s in the customer's name and address. 1000 tax rows with a reason of
 39 words each took 1.2 s. 200,000 characters of ordinary words took 0.8 s, also with a no-break
 space between all the words (0.5 s), and 1.1 to 1.2 s in Hebrew or Arabic with the default
-font, which prints them as replacement characters. 1000 short lines took 0.35 s. These are
+font, which prints them as replacement characters. 1000 short lines took 0.35 s.
+
+These are
 single runs on a developer machine that was busy with other work (load average 7 to 17 on 16
 threads), so expect less on an idle server of the same speed. The process stood at 200 to
 320 MB of memory after such a render, against 200 to 230 MB before it.
@@ -271,7 +282,9 @@ invoicePdf: defineInvoicePdf({
 ```
 
 Each limit is a whole number of 1 or more; the ones you leave out keep their default. A key that
-is not one of the five stops the startup. The limits count the stored invoice and the texts of
+is not one of the five stops the startup.
+
+The limits count the stored invoice and the texts of
 the `seller`, `footer` and `notes` options. They do not count what your template or hooks add,
 and they are not a timeout: a render that has started runs to its end. Nothing is cached:
 every request renders again, unless the same user's request for the same document is being
@@ -328,7 +341,9 @@ With the same URL the customer's requests share renders, and each of them reads 
 With a different query string on every request the customer holds two places and every other
 request is refused before its read: 130 to 750 refusals a second up to 60 connections, and
 300 to 1400 with 200. With two query strings in turn the customer holds two places and the
-other requests share those two renders. The customer never holds more than two places. The
+other requests share those two renders.
+
+The customer never holds more than two places. The
 wait still grows with the number of connections, because every request costs the thread
 something before it is refused or joins a render. A rate limit in front of the endpoint is
 what bounds that.
@@ -369,6 +384,7 @@ invoice PDFs. Try again in a moment." }] }` when the queue is full, and `... "Th
 already rendering other invoice PDFs for you. Try again in a moment." ...` when the user holds
 two places already. The second is answered before the invoice is read, so a user with two
 PDFs under way gets it for any id, also one that does not exist or that they may not read.
+
 The first comes after the read: a request for an invoice the user may not read gets its 403
 or 404, takes no place in the queue and does not learn that it is full. The number of seconds
 is an estimate. While other clients keep the queue full, a retry after exactly that time can
@@ -396,14 +412,18 @@ What the queue does not do:
 - It does not limit how often one user asks. A user who keeps asking for a large invoice
   keeps the process rendering, and every other PDF then waits for one or two of that user's
   renders and the pauses after them: the table above, and 0.3 to 0.65 s when the user asks
-  once a second. Other requests are slower too. A read of the current user, 5 ms on its own,
+  once a second.
+
+  Other requests are slower too. A read of the current user, 5 ms on its own,
   took 0.1 to 0.6 s at the median and 1.7 s at most during the loops of up to 60 connections,
   and with 200 connections up to 1.1 s at the median and 20 s at most. Put a rate limit in
   front of the endpoint if that matters to you.
 - It does not limit the reads of many users together. A request that holds one of its user's
   two places reads its invoice before it gets a place in the queue or a 503. A request that
   may share a render reads its invoice too, and those read four at a time per user. So sixty
-  connections of one user cost at most six reads at a time. Sixty different users at once
+  connections of one user cost at most six reads at a time.
+
+  Sixty different users at once
   are sixty reads at once, like the same burst on `GET /api/invoices/:id`: 200 connections
   opened at the same moment by twenty customers, each for a large invoice of their own, kept
   the process from answering anything else for 5 to 6 s (SQLite).
@@ -455,7 +475,9 @@ rows than fit on one (some 45 tax rows). Nothing is left out in either case.
 
 Text is wrapped between words. A word that is too long for its place is broken where the line
 ends, without a hyphen: a URL in a description, a product key, an invoice number of 60
-characters. That goes for a run of more than 30 characters without a space in a description,
+characters.
+
+That goes for a run of more than 30 characters without a space in a description,
 name, address line or note, more than 24 in the invoice number or the status, and more than 16
 in a tax label. Amounts, quantities and dates are never broken and never cut off; a long text
 next to them gets more lines instead. An invoice number or a tax label of more than 24
@@ -470,7 +492,9 @@ non-breaking hyphen are one word, and are broken like any long word.
 
 Some invoices do not fit the page that way: figures of fifteen or more digits in every column
 next to words of wide letters, in most cases. The template then lays the invoice out a second
-time in a compact form. Every run of more than 6 characters may be broken, the invoice number,
+time in a compact form.
+
+Every run of more than 6 characters may be broken, the invoice number,
 the status and the tax labels are wrapped in narrow columns, and the figures stay whole. Your
 `beforeRender` hooks run again for that second layout, with `options.compact` set to `true`.
 An invoice with so much text that the compact form would be over the [limits](#limits) for
@@ -554,7 +578,9 @@ with `en`, `€ 1.234,56` and `13 dec 2026` with `nl-NL`. It does not translate 
 [Labels](#labels).
 
 Some locales have digits of their own (`ar-EG`, `fa-IR`). The default font has only the digits 0
-to 9, so with the default font the plugin always prints those. Set `font` to a
+to 9, so with the default font the plugin always prints those.
+
+Set `font` to a
 [font of your own](#fonts) and the locale's digits are used. The same goes for letters. A
 currency sign the font lacks is replaced by the currency's code: `ja-JP` writes yen with a
 full-width `￥` and `ar-KW` writes the dinar in Arabic, and with the default font they print
@@ -625,7 +651,7 @@ A character the font has no glyph for is printed as the replacement character `�
 character: a tax label `消費税 10%` prints as `��� 10%`. The plugin asks the font which
 characters it has and replaces the others in every text of the document before it is laid out:
 the invoice's fields, the `seller`, `notes`, `footer` and `labels` options, and what `format`
-returns. This is done because a missing glyph is not just an empty box. A PDF viewer draws it
+returns. A missing glyph is more than an empty box: a PDF viewer draws it
 about twice as wide as it was measured, so a label in Japanese was printed over the amount next
 to it. Besides that:
 
@@ -641,7 +667,9 @@ Bengali and Thai digits. The amounts, quantities and dates that the plugin forma
 contain them, but stored text can: a tax label typed as `VAT １０%` prints as `VAT ��%`, the
 same as `VAT ２０%`, and an invoice number that your code stored with such digits prints as
 `INV-����-����` like every other number of that shape. The answer is still 200 and nothing is
-logged. Numbers from the plugin's own series are written with the digits 0 to 9. Add a font
+logged.
+
+Numbers from the plugin's own series are written with the digits 0 to 9. Add a font
 that has the script if your invoices can hold such text.
 
 Text that your own template or a hook puts into the document is not replaced, apart from what
@@ -664,7 +692,9 @@ invoicePdf: defineInvoicePdf({
 ```
 
 The paths are absolute paths of TTF or OTF files on the server. The four entries may name the
-same file when the family has no bold or italic face. The replacement works with your font as
+same file when the family has no bold or italic face.
+
+The replacement works with your font as
 with Roboto, by asking the font: characters it has are printed as they are, and only the ones
 it lacks become `�` (or `?`, when the font has no `�`). A font that has the invoice's scripts
 is therefore not affected. An invoice in Japanese with an emoji in a tax label still needs
@@ -947,6 +977,7 @@ We ran the example as it is printed here with Next.js 16.5.1, built with Turbopa
 webpack, and each standalone server answered with the PDF: in a single project with pnpm, in a
 pnpm workspace and in an npm workspace with the app in a subfolder, and with `next build
 <folder>` started from another folder. In the workspaces no `outputFileTracingRoot` was needed.
+
 Next.js took the folder of the lockfile as the root of the tracing, and the standalone output
 held the workspace from its root, with the server at `app/server.js`. A project that sets
 `outputFileTracingRoot` itself was not tested; pdfmake's folder has to be inside that root.
@@ -955,7 +986,9 @@ The same code also worked as `next.config.ts`, in a project whose `package.json`
 
 **The key `'/*'`.** Next.js matches each key of `outputFileTracingIncludes` as a glob against
 the path of every route, and a key counts when it matches any part of the path. Payload's REST
-API, where the PDF endpoint is, is the route `/api/[...slug]`. `'/*'` matches it, and every
+API, where the PDF endpoint is, is the route `/api/[...slug]`.
+
+`'/*'` matches it, and every
 other route except the home page `/`. That is the reason for the key: a page or route of your
 own that calls `renderInvoicePdf` gets the fonts too. In a standalone build all routes share
 one `node_modules`, so one route with the fonts is enough. To see what a build did, look for
@@ -990,7 +1023,9 @@ A project that cannot add the import has two other ways.
 The first is to build with webpack, `next build --webpack`, which needs none of the above.
 
 The second is to copy pdfmake into the standalone output after the build, with every package it
-depends on. `outputFileTracingIncludes` cannot do that on its own. It copies the files that a
+depends on. `outputFileTracingIncludes` cannot do that on its own.
+
+It copies the files that a
 pattern matches and does not follow what those files import, so each of the sixteen packages
 would have to be listed. With pnpm that is still not enough: the packages are in directories of
 their own under `node_modules/.pnpm` and find each other through links to directories, which a

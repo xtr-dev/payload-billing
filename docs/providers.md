@@ -150,7 +150,9 @@ mollieProvider({
 - Amounts are sent as decimal strings in the currency's own precision: `5000` EUR is `"50.00"`,
   `5000` JPY is `"5000"`, `5000` KWD is `"5.000"`.
 - The webhook is `POST /api/payload-billing/mollie/webhook` with the body `id=tr_...`. Mollie does
-  not sign it. The plugin trusts nothing in the request: for a provider payment id it knows, it
+  not sign it.
+
+  The plugin trusts nothing in the request: for a provider payment id it knows, it
   fetches that payment from Mollie and applies what Mollie answers. Any other request is answered
   with 200 and ignored. When Mollie does not answer the fetch, or storing its answer fails, the
   webhook answers 500 and Mollie calls again later, see

@@ -165,7 +165,7 @@ Constants: `REFUND_TASK_SLUG`, `REFUND_SWEEP_TASK_SLUG`, `PAYMENT_EXPIRY_TASK_SL
 `TEST_REFUND_SCENARIOS`.
 
 From `@xtr-dev/payload-billing/stripe`: `stripeProvider(config)` and
-`getStripeClientSecret(payload, paymentId, { overrideAccess?, req?, user? })`, which returns a
+`getStripeClientSecret(payload, paymentId, { overrideAccess?, req?, user? })` (the options type is `GetStripeClientSecretOptions`), which returns a
 `Promise<string>`: the client secret of the payment's PaymentIntent, fetched from Stripe. It throws
 when the payment does not exist or may not be read, is not a Stripe payment, has no `providerId`,
 or Stripe does not answer with the PaymentIntent. See
@@ -199,10 +199,10 @@ Import it only in a project that has pdfmake installed.
 
 Types, from the main entry: `Payment`, `Invoice`, `Refund`, `PaymentStatus`, `InvoiceStatus`,
 `RefundStatus`, `RefundReason`, `Address`, `InvoiceItem`, `CustomerInfo`, `BillingPluginConfig`,
-`CustomerInfoExtractor`, `BillingCollectionAccess`, `InvoiceNumberConfig`,
+`CustomerInfoExtractor`, `ExtractedCustomerInfo`, `BillingCollectionAccess`, `InvoiceNumberConfig`,
 `InvoiceNumberFormatArgs`, `InvoiceNumberSeriesArgs`, `TaxConfig`, `TaxCategoryConfig`,
 `InvoiceTaxBreakdownRow`, `TaxableLine`, `TaxBreakdownRow`, `InvoiceTotals`, `InvoiceTotalsInput`,
-`RefundTax`, `RefundTaxSource`, `InvoicePdfOption`, `RefundJobsConfig`, `RefundPaymentArgs`,
+`RefundTax`, `RefundTaxOptions`, `RefundTaxSource`, `EarlierRefund`, `InvoicePdfOption`, `RefundJobsConfig`, `RefundPaymentArgs`,
 `RefundHook`, `RefundHookArgs`, `DuplicatePaymentHook`, `DuplicatePaymentHookArgs`,
 `PendingPaymentExpiryConfig`, `ExpirePendingPaymentsResult`, `PaymentProvider`, `ProviderData`,
 `InitPayment`, `ProviderRefund`, `ProviderRefundRequest`, `StripeProviderConfig`,

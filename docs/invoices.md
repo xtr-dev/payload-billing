@@ -77,7 +77,9 @@ Who may choose the date depends on how the invoice is written:
   hours ahead. Anything else is refused with a 400 on `issuedAt`. Otherwise everyone who may
   create invoices could start the series of 2027 today, and a typing error in a year would start
   a series. (Such a caller cannot choose a `number` either, see
-  [An explicit number](#an-explicit-number).) With `reset: 'never'` only the 24 hours apply. The
+  [An explicit number](#an-explicit-number).) With `reset: 'never'` only the 24 hours apply.
+
+  The
   24 hours are there because the admin panel stores a chosen day at noon in the browser's time
   zone, which for "today" can be some hours ahead. For the same reason one date outside the
   current year is accepted: a moment of the last 24 hours. On 1 January a user west of
@@ -106,7 +108,9 @@ date stays in the year of its number.
 ### An explicit number
 
 Only your own code can give an invoice a number: the Local API as it is by default
-(`overrideAccess: true`). That is how invoices from another system are imported. Through REST,
+(`overrideAccess: true`). That is how invoices from another system are imported.
+
+Through REST,
 GraphQL, the admin panel and the Local API with `overrideAccess: false`, a `number` on create is
 refused with a 400 on the field, and so is an update that sends another number than the invoice
 has, for a draft as for an issued invoice. Sending the number an invoice already has, as the
@@ -120,7 +124,9 @@ on the create form and on the edit form. It is empty on a new invoice and shows 
 the first save.
 
 A `number` your code passes is stored as it is and does not move the counter. It has to be
-unique: a number that is in use is refused with a validation error on the field. Spaces around it
+unique: a number that is in use is refused with a validation error on the field.
+
+Spaces around it
 are removed, on create and on update. Apart from that, numbers are compared as text, exactly:
 `inv-2026-0007` is another number than `INV-2026-0007`, and so is one with a space or an
 invisible character inside it. A `number` that is not text is refused with a 400.
@@ -136,7 +142,9 @@ number as it was sent, so a database from then can hold `"INV-2026-0007 "` or
 step `trimInvoiceNumbers` has trimmed them yet. White space here is what JavaScript's
 `trim()` removes, which is what the plugin removes from a number it stores: the space, the
 tab and the line endings, and also the no-break space, the byte order mark and the other
-Unicode spaces that a paste or an import can leave on a number. A character that `trim()`
+Unicode spaces that a paste or an import can leave on a number.
+
+A character that `trim()`
 keeps, such as the zero width space, is part of the number. The invoices with such numbers are read once
 and then again every 30 seconds, because finding them means looking at every invoice. This
 version never stores such a number itself, so the list only grows through another program: an
@@ -213,7 +221,9 @@ ways:
 
 - **A hook of yours throws before the plugin has looked**, on SQLite without
   `transactionOptions` or MongoDB without a replica set, with `versions` on for the invoices
-  collection. The plugin looks at the stored invoice in its `afterChange` hook. An
+  collection. The plugin looks at the stored invoice in its `afterChange` hook.
+
+  An
   `afterChange` hook on one of your fields, or a collection `afterChange` hook that
   `collections.invoices.extend` placed before the plugin's, runs earlier. When a hook of yours
   has set the status as described above and such a hook then throws, the request is answered
@@ -244,7 +254,9 @@ its update.
 A request that only saves something else on the draft at that moment (a note, a line) does not
 undo the finalizing. An update writes `number`, `issuedAt`, `status`, `paidAt` and `payment`
 only when it changes them, so the slower request cannot put back the placeholder, the empty
-date or `draft` that it read before the invoice was issued. A save answers with the invoice
+date or `draft` that it read before the invoice was issued.
+
+A save answers with the invoice
 as its own write left it. When something wrote the invoice again before the answer was put
 together (a hook of yours, or a payment), the save answers with the invoice as it is stored
 then. A payment that is stored after that is not in the answer: such a save can answer
@@ -256,11 +268,15 @@ you need its status after a save that may have overlapped a payment.
 If finalizing fails after the number was drawn (a hook of yours throws, a field is invalid): on
 Postgres the number goes back to the series with everything else. Without transactions the
 draft keeps the number it drew, stays a draft, and uses that number when it is finalized again,
-so no number is lost. That holds for a failure before the invoice is written. An `afterChange`
+so no number is lost.
+
+That holds for a failure before the invoice is written. An `afterChange`
 hook of yours that throws after it cannot undo the write on a database without transactions:
 the request is answered with a 500 and the invoice is stored as issued, with its number and
 date. (With `versions` that is every `afterChange` hook; without, the ones that run after the
-plugin's.) On MongoDB as a replica set the draft gets its placeholder back and the number is
+plugin's.)
+
+On MongoDB as a replica set the draft gets its placeholder back and the number is
 used up: a gap.
 
 A server that stops while it finalizes a draft:
@@ -276,7 +292,9 @@ A server that stops while it finalizes a draft:
   already, that number is a gap.
 - **Without transactions:** the marker stays behind, and finalizing that draft answers 409 for
   60 seconds, after which the marker is taken over. A number that the stopped server had
-  already stored on the draft is used then. A server that stops in the few milliseconds
+  already stored on the draft is used then.
+
+  A server that stops in the few milliseconds
   between drawing the number and storing it on the draft leaves that number unused: a gap. On
   MongoDB the 60 seconds are counted on the database's clock, so servers whose
   clocks differ do not take each other's markers over. A server that stopped after it had
@@ -368,7 +386,9 @@ without a replica set nothing can hold the invoice between a check and a write, 
 is written there with a statement of its own, after the other fields of the update, that only
 applies while the invoice still has the status the request read. The same statement stores
 `paidAt` and `payment` when the update changes them, and a new `updatedAt`, so an invoice is
-never stored with the date it was paid and the status of before. Of two status changes at the
+never stored with the date it was paid and the status of before.
+
+Of two status changes at the
 same moment the database applies one, and the other is judged by what that one stored. That
 covers the time from an update's read of the invoice to its write. It does not cover a
 decision made before that read: the plugin decides what a payment means for the invoice on a
@@ -386,7 +406,9 @@ separate statement on those databases:
   hook on a field, or a collection `afterChange` hook that `extend` placed before the
   plugin's), the invoice keeps its old status, without the new `paidAt` and `payment`. If the
   update was the plugin's, after a payment, the payment is stored as `succeeded` by then and
-  the failure is logged. The invoice is settled the next time the provider reports that the
+  the failure is logged.
+
+  The invoice is settled the next time the provider reports that the
   payment succeeded: when it delivers its message again, or by `syncPaymentFromProvider`. An
   update of the payment that sends `status: 'succeeded'` again does not settle it, see
   [When a payment marks its invoice paid](./payments.md#when-a-payment-marks-its-invoice-paid),
@@ -407,7 +429,9 @@ it, for callers of the API: REST, GraphQL, the admin panel, and the Local API wi
 
 **A save made from another copy is refused.** When an update sends an `updatedAt` that is not
 the invoice's stored `updatedAt`, it is answered with a 409, "This invoice was changed after
-you opened it. Reload it and make your change again", and nothing is written. The admin
+you opened it. Reload it and make your change again", and nothing is written.
+
+The admin
 panel's edit form sends `updatedAt` with every save, so this is what an admin sees who saves a
 form that a payment has overtaken. The two are compared as moments, to the millisecond: the
 same moment written with another time zone offset is the same `updatedAt`. A value that is
@@ -422,7 +446,9 @@ plus a millisecond), so a copy from before an update does not match the stored v
 The exception is two updates of one document that overlap, on servers whose clocks differ,
 or within one millisecond. The one that is written last was compared with what it read, not
 with what the other one stored in between, so it can store a time that is not later than the
-other one's. A copy from between the two could then match once more. This holds for
+other one's.
+
+A copy from between the two could then match once more. This holds for
 payments as well. Which invoice a payment belongs to is not decided by `updatedAt`, see
 [One payment, one invoice](./payments.md#one-payment-one-invoice).
 
@@ -485,7 +511,9 @@ update of the copy.
 
 The admin panel's "Edit" on a selection in the list sends one bulk update
 (`PATCH /api/invoices?where=...`) with only the fields that were chosen, and without
-`updatedAt`. Payload carries it out invoice by invoice. An invoice that refuses the change is
+`updatedAt`. Payload carries it out invoice by invoice.
+
+An invoice that refuses the change is
 left as it was, and the others are changed: a paid invoice refuses a new status (see
 [A form saved after the payment](#a-form-saved-after-the-payment)), and a locked invoice
 refuses other figures. With Payload 3.96 the answer is then a 400 whose `errors` list the
@@ -500,7 +528,9 @@ plugin assigns consecutive numbers. Whether the series stays complete also depen
 project:
 
 1. **Use Postgres** (or SQLite with `transactionOptions`, for one request at a time). There the
-   counter is rolled back together with an invoice that could not be stored. On MongoDB, and
+   counter is rolled back together with an invoice that could not be stored.
+
+   On MongoDB, and
    on SQLite without transactions, a create that fails after its number was drawn has used that
    number, see [What each database guarantees](#what-each-database-guarantees). If you have to
    prove that your numbers have no gaps, use Postgres. Use it too when anything besides one
@@ -537,7 +567,9 @@ project:
    keep in order.
 6. **Keep hooks on invoices short** on Postgres. A request holds the series from the moment it
    draws its number until its transaction ends, hooks included, so a hook that takes ten
-   seconds holds up every other invoice of that series for ten seconds. Each waiting request
+   seconds holds up every other invoice of that series for ten seconds.
+
+   Each waiting request
    also keeps a connection of the pool, so with more requests waiting than the pool has connections (10 by default in
    node-postgres), every other query of that server process waits as well. A request waits at
    most 30 seconds for its number and is then refused with a 503.
@@ -569,7 +601,9 @@ those rare. SQLite fits one server process that is the only program writing to i
   was writing (`database is locked`), its own connection stays inside a transaction that is
   never committed. From then on the server answers creates and updates with success and shows
   them in its lists, but none of them is in the file, and they are gone when the process
-  stops. The counter of the series is lost with them, so after the restart the numbers of the
+  stops.
+
+  The counter of the series is lost with them, so after the restart the numbers of the
   lost invoices are given to other invoices: two invoices were answered with the same number.
   Measured with one server process and the `sqlite3` command-line tool holding a write
   transaction for one second while one create arrived: that create was refused with the 503,
@@ -591,7 +625,9 @@ those rare. SQLite fits one server process that is the only program writing to i
     `invoiceNumbers: 'timestamp'`, which rules out the double numbers and not the lost writes.
   - When a request was answered with the 503 about a locked file and the other program may
     have written, restart the server process. In the measured runs the writes after the
-    restart were stored again. Then compare the invoices that were created since the 503
+    restart were stored again.
+
+    Then compare the invoices that were created since the 503
     with what was sent out: those that are missing from the database were lost.
 
   What the plugin does: at start it logs a warning when the SQLite adapter has no
@@ -609,7 +645,9 @@ those rare. SQLite fits one server process that is the only program writing to i
   `busyTimeout: 20000`.
 - **SQLite, one server process and another program that reads the file.** A backup,
   `sqlite3 .dump` or a reporting query holds the file for as long as it reads. With the
-  adapter's default `busyTimeout` (0) a create at that moment cannot be written. The plugin
+  adapter's default `busyTimeout` (0) a create at that moment cannot be written.
+
+  The plugin
   answers that request with a 503 that says so; no number is used, the request can be sent
   again, and the requests after it are stored as usual (measured with a read transaction of
   one and two seconds and with backups of 40 MB and 400 MB: nothing answered was missing from
@@ -627,7 +665,9 @@ those rare. SQLite fits one server process that is the only program writing to i
   request creates an invoice and then writes that row. One transaction that draws a number and
   is never ended (a hook that hangs) therefore costs every other create 30 seconds and a 503,
   for as long as it stays open; set `idle_in_transaction_session_timeout` on the database to
-  have Postgres end such a transaction. Without a transaction (`disableTransaction: true`) there
+  have Postgres end such a transaction.
+
+  Without a transaction (`disableTransaction: true`) there
   is no connection to set the limit on, and the request waits as long as the database lets it.
   The same 30 seconds hold for the invoice itself. A status change of an invoice, the delete
   of one invoice (with numbers from a series) and the plugin's update after a payment first
@@ -643,7 +683,9 @@ those rare. SQLite fits one server process that is the only program writing to i
   with a counter.
 - **MongoDB** ends one of two transactions that write the same document instead of making one
   wait. A counter inside the request's transaction would therefore refuse requests whenever
-  two of them overlap. So on MongoDB the counter is never part of a transaction, with or
+  two of them overlap.
+
+  So on MongoDB the counter is never part of a transaction, with or
   without a replica set: the draw is one update that MongoDB applies to one request at a time
   and that is final at once. No request waits for another or is refused because of the series,
   and a server that stops in the middle of a request holds nobody up. The price is the gap: the
@@ -653,7 +695,9 @@ those rare. SQLite fits one server process that is the only program writing to i
   the same document also holds for your invoices: of two updates of one invoice at the same
   moment, one is ended with a write conflict and nothing of it is stored. Over REST the plugin
   answers it with a 503 that says to try again, in place of Payload's 500; the Local API throws
-  MongoDB's error, and GraphQL reports it as Payload does. When the request that is ended had
+  MongoDB's error, and GraphQL reports it as Payload does.
+
+  When the request that is ended had
   drawn a number, that number is a gap. A request that takes a draft out of `draft` does not
   get that far: it writes to the invoice before it draws, so the one that is ended has no
   number yet. When it lost to another request that finalized the draft, it is refused with a
@@ -663,10 +707,14 @@ those rare. SQLite fits one server process that is the only program writing to i
   nothing holds an invoice between the moment a request reads it and the moment it writes.
   When an admin sets an invoice to `void` in the same few milliseconds in which the provider
   reports its payment, the plugin can decide to mark the invoice paid on a read from just
-  before the void and write `paid` just after it. The admin's request was answered 200 with
+  before the void and write `paid` just after it.
+
+  The admin's request was answered 200 with
   `status: 'void'`, and the invoice is stored `paid`, with `paidAt` and its payment: the
   payment is not lost, the void is. Measured with the two requests sent within 50 ms of each
-  other: 3 of 100 and 2 of 300 rounds. On a replica set it did not happen in 740 rounds, nor
+  other: 3 of 100 and 2 of 300 rounds.
+
+  On a replica set it did not happen in 740 rounds, nor
   on SQLite with one server process in 500. The rule that a void invoice keeps its status
   when a payment arrives holds there whenever the void was stored before the plugin read the
   invoice. If that matters to you, run MongoDB as a replica set; a single node is enough.
@@ -731,7 +779,9 @@ such an invoice can still be annotated and marked paid. Still editable are
 `payment` and `metadata`.
 
 The lock is for callers of the API. The plugin's own writes are not held to it: a payment that
-succeeds marks its invoice paid, and refunds are recorded as before. Your own code is not held
+succeeds marks its invoice paid, and refunds are recorded as before.
+
+Your own code is not held
 to it either: the Local API overrides access by default, so a script or a hook of yours can
 correct a locked invoice or set it back to `draft`. One exception: a hook of yours that updates
 the very invoice a caller of the API is updating, in that caller's request (`req` passed on), is
@@ -913,7 +963,9 @@ These are refused with status 400 and the line's field in the error (`items.1.ta
   rate for you, because the line would then show another number than the one you sent. This
   matters for a rate you calculate: in JavaScript `0.1 + 0.2` is 0.30000000000000004 and
   `0.07 * 100` is 7.000000000000001, and both are refused, while `0.21 * 100` happens to be
-  exactly 21. The error repeats the value it got. Round a calculated rate before you send it:
+  exactly 21.
+
+  The error repeats the value it got. Round a calculated rate before you send it:
   `Number((0.07 * 100).toFixed(4))` is 7.
 
 ### What a line stores
@@ -924,7 +976,9 @@ long as it keeps its category. Changing a rate in the options, or removing a cat
 does not change invoices that exist. This also holds for drafts: to give a draft's line the new
 rate, remove the line and add it again.
 
-The plugin recognises a stored line by its row `id`. The admin panel sends the ids back. With the
+The plugin recognises a stored line by its row `id`. The admin panel sends the ids back.
+
+With the
 Local API or REST, an update that sends `items` without ids replaces the lines, and those get the
 rates of the current options. If one of them names a category that has been removed from the
 options, the update is refused with status 400 and `Unknown tax category "low"`. Code that reads
@@ -982,8 +1036,11 @@ All amounts are whole cents.
 1. **Lines are grouped.** Lines with the same category and rate are one group. Lines with a plain
    rate are one group per rate. A category and a plain rate of the same percentage are separate
    groups. When at least one line has a rate, the lines without one form a group at 0%.
-2. **The discount is spread over the groups** in proportion to their line totals. Each group's
-   share is rounded down to the cent. The cents that are left go, one each, to the groups whose
+
+   2. **The discount is spread over the groups** in proportion to their line totals. Each group's
+   share is rounded down to the cent.
+
+   The cents that are left go, one each, to the groups whose
    share lost the largest fraction. Between equal fractions the group with the lowest rate gets
    the cent; between groups of the same rate, the plain rate comes before a category, and
    categories go by their key. The shares always add up to `discountAmount`.

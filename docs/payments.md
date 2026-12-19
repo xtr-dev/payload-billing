@@ -251,13 +251,15 @@ export default buildConfig({
       {
         slug: 'fulfilOrder',
         inputSchema: [{ name: 'paymentId', type: 'json', required: true }],
+        // Payload does not retry a task that has no `retries`
+        retries: { attempts: 5, backoff: { type: 'exponential', delay: 30_000 } },
         handler: async ({ input, req }) => {
           const payment = await req.payload.findByID({
             collection: 'payments',
             id: input.paymentId as number, // string on MongoDB
             depth: 1, // payment.invoice is the invoice document
           })
-          // Ship the order, send the receipt. A failed job runs again, so make this safe to repeat.
+          // Ship the order, send the receipt. A failed attempt runs again, so make this safe to repeat.
           req.payload.logger.info(`Fulfilling payment ${payment.id}`)
           return { output: {} }
         },
@@ -301,6 +303,32 @@ The hook runs after the plugin's own hook, so an invoice the payment covers is a
 read with `req`. It fires once per change of status: a provider that reports `succeeded` twice does
 not trigger it again. It also fires when a payment is created as `succeeded`. Marking an invoice
 paid by hand does not change the payment, so the hook does not fire then.
+
+Payload retries a task only when the task sets `retries`. The default is no retry: a task that
+throws once fails for good. With the settings above, a task that throws is tried up to five more
+times, the first after 30 seconds and each later one after twice the pause before it. Every retry
+runs the whole handler again, so the handler must be safe to repeat.
+
+After the last attempt the job stays in the `payload-jobs` collection with `hasError: true` and the
+error in `error`, and Payload logs `max retries reached`. Nothing runs it again. Find such jobs
+with:
+
+```typescript
+const { docs: failed } = await payload.find({
+  collection: 'payload-jobs',
+  where: { taskSlug: { equals: 'fulfilOrder' }, hasError: { equals: true } },
+})
+```
+
+Fix the cause, then queue a new job for each with
+`payload.jobs.queue({ task: 'fulfilOrder', input: job.input })`. A webhook that arrives again does
+not queue one, because the payment's status does not change.
+
+`autoRun` runs the queue only on a long-running server, and only once Payload is loaded with its
+crons. On serverless hosting, call `GET /api/payload-jobs/run` from a cron instead. To start the
+crons when a Next.js server starts, see
+[Start the job runner when the server starts](https://github.com/xtr-dev/payload-mailing/blob/main/docs/queue.md#start-the-job-runner-when-the-server-starts)
+in the Mailing docs.
 
 Adding `jobs` to a config adds Payload's jobs collections, which needs a migration on Postgres and
 SQLite.

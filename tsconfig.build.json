@@ -5,7 +5,7 @@
     "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo",
     "declaration": true,
     "declarationMap": false,
-    "sourceMap": true,
+    "sourceMap": false,
     "outDir": "./dist",
     "rootDir": "./src",
     "moduleResolution": "bundler",
